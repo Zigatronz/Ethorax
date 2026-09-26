@@ -1,0 +1,97 @@
+{
+    "extension": {
+        "categories": [
+            "entertainment",
+            "utility",
+            "productivity",
+            "system"
+        ]
+    },
+    "default_settings": {
+        "main_model": "phi4-mini:latest",
+        "main_model_timeout": 30,
+        "ollama_url": "http://localhost:11434",
+        "max_tool_steps" : 5,
+        "slm_model": "phi4-mini:latest",
+        "slm_timeout": 5,
+        "slm_debounce_ms": 500,
+        "global_hotkey": "Ctrl+Alt+C",
+        "log_level": "INFO",
+        "enabled_extensions": [
+            "cookiejar",
+            "jumpingsheep",
+            "datetime"
+        ]
+    },
+    "core_tools": [
+        {
+            "name": "open_settings",
+            "description": "Opens the Ethorax settings GUI configuration window.",
+            "module": "core.settings",
+            "handler": "show_settings_ui",
+            "persist_chat": false,
+            "parameters": {
+                "type": "object",
+                "properties": {},
+                "required": []
+            }
+        },
+        {
+            "name": "change_setting",
+            "description": "Updates a specific core setting in settings.json.",
+            "module": "core.settings",
+            "handler": "update_setting_key",
+            "persist_chat": true,
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "key": {
+                        "type": "string",
+                        "description": "The core setting key to update.",
+                        "enum": [
+                            "main_model",
+                            "slm_model",
+                            "slm_debounce_ms",
+                            "global_hotkey",
+                            "log_level"
+                        ]
+                    },
+                    "value": {
+                        "type": "string",
+                        "description": "The new value to assign to the key. Ensure proper format for numbers or choices ('DEBUG', 'INFO', 'WARNING', 'ERROR')."
+                    }
+                },
+                "required": [
+                    "key",
+                    "value"
+                ]
+            }
+        },
+        {
+            "name": "read_setting",
+            "description": "Reads a specific core setting from settings.json.",
+            "module": "core.settings",
+            "handler": "get_setting_key",
+            "persist_chat": true,
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "key": {
+                        "type": "string",
+                        "description": "The core setting key to read.",
+                        "enum": [
+                            "main_model",
+                            "slm_model",
+                            "slm_debounce_ms",
+                            "global_hotkey",
+                            "log_level"
+                        ]
+                    }
+                },
+                "required": [
+                    "key"
+                ]
+            }
+        }
+    ]
+}

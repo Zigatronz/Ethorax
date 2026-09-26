@@ -1,0 +1,42 @@
+{
+    "name": "cookiejar",
+    "version": "1.0.0",
+    "author": "Zigatronz",
+    "description": "Manages local virtual cookie jar counter and GUI interface",
+    "enabled": true,
+    "entry_point": "main.py",
+    "tools": [
+        {
+            "name": "add_cookie",
+            "description": "Add one or more cookies to the cookie jar.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "amount": {
+                        "type": "integer",
+                        "description": "Number of cookies to add"
+                    }
+                },
+                "required": [
+                    "amount"
+                ]
+            }
+        },
+        {
+            "name": "check_cookies",
+            "description": "Check how many cookies are currently inside the jar.",
+            "parameters": {
+                "type": "object",
+                "properties": {}
+            }
+        },
+        {
+            "name": "open_cookie_gui",
+            "description": "Open interactive GUI window for managing the cookie jar.",
+            "parameters": {
+                "type": "object",
+                "properties": {}
+            }
+        }
+    ]
+}

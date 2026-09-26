@@ -1,0 +1,34 @@
+{
+    "name": "jumpingsheep",
+    "version": "1.0.0",
+    "author": "Zigatronz",
+    "description": "Generates animated and formatted sheep jumping sequences",
+    "enabled": true,
+    "entry_point": "main.py",
+    "tools": [
+        {
+            "name": "count_sheep",
+            "description": "Count a specified number of sheep jumping over a fence.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "count": {
+                        "type": "integer",
+                        "description": "Number of sheep to count (max 20)"
+                    }
+                },
+                "required": [
+                    "count"
+                ]
+            }
+        },
+        {
+            "name": "open_sheep_gui",
+            "description": "Open GUI window with animated jumping sheep display.",
+            "parameters": {
+                "type": "object",
+                "properties": {}
+            }
+        }
+    ]
+}
