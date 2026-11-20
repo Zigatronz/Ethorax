@@ -1,0 +1,235 @@
+{
+    "id": "weather",
+    "name": "Weather Forecast",
+    "version": "1.0.0",
+    "author": "Zigatronz",
+    "type": "utility",
+    "description": "Live current weather, hourly/daily forecasts, rain & storm tracking, air quality & haze, and historical weather via Open-Meteo.",
+    "persist_chat": true,
+    "tools": [
+        {
+            "type": "function",
+            "function": {
+                "name": "get_current_weather",
+                "description": "Gets live current weather conditions including temperature, feels-like temp, humidity, wind speed/direction/gusts, pressure, and condition for a city or coordinates.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "location": {
+                            "type": "string",
+                            "description": "City or place name (e.g., 'Kuala Lumpur', 'Tokyo', 'London')."
+                        },
+                        "latitude": {
+                            "type": "number",
+                            "description": "Optional latitude if coordinates are known."
+                        },
+                        "longitude": {
+                            "type": "number",
+                            "description": "Optional longitude if coordinates are known."
+                        },
+                        "units": {
+                            "type": "string",
+                            "description": "Unit system: 'metric' (C, km/h) or 'imperial' (F, mph).",
+                            "enum": [
+                                "metric",
+                                "imperial"
+                            ]
+                        }
+                    },
+                    "required": [
+                        "location"
+                    ]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "get_hourly_forecast",
+                "description": "Gets the hourly weather forecast including temperature, feels-like temperature, cloud cover percentage, wind speed, and rain probability.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "location": {
+                            "type": "string",
+                            "description": "City or place name."
+                        },
+                        "hours": {
+                            "type": "integer",
+                            "description": "Number of upcoming hours to forecast (default 24, max 72)."
+                        },
+                        "latitude": {
+                            "type": "number",
+                            "description": "Optional latitude."
+                        },
+                        "longitude": {
+                            "type": "number",
+                            "description": "Optional longitude."
+                        },
+                        "units": {
+                            "type": "string",
+                            "enum": [
+                                "metric",
+                                "imperial"
+                            ]
+                        }
+                    },
+                    "required": [
+                        "location"
+                    ]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "get_daily_forecast",
+                "description": "Gets the multi-day daily weather forecast including daily min/max temperatures, sunrise/sunset times, UV index max, and precipitation totals.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "location": {
+                            "type": "string",
+                            "description": "City or place name."
+                        },
+                        "days": {
+                            "type": "integer",
+                            "description": "Number of forecast days (default 7, max 16)."
+                        },
+                        "latitude": {
+                            "type": "number",
+                            "description": "Optional latitude."
+                        },
+                        "longitude": {
+                            "type": "number",
+                            "description": "Optional longitude."
+                        },
+                        "units": {
+                            "type": "string",
+                            "enum": [
+                                "metric",
+                                "imperial"
+                            ]
+                        }
+                    },
+                    "required": [
+                        "location"
+                    ]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "get_rain_storm_tracking",
+                "description": "Tracks live and upcoming rain, showers, snowfall, precipitation probability, wind gusts, CAPE storm energy, and thunderstorm risk alerts.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "location": {
+                            "type": "string",
+                            "description": "City or place name."
+                        },
+                        "hours": {
+                            "type": "integer",
+                            "description": "Number of upcoming hours to inspect for rain/storms (default 24, max 72)."
+                        },
+                        "latitude": {
+                            "type": "number",
+                            "description": "Optional latitude."
+                        },
+                        "longitude": {
+                            "type": "number",
+                            "description": "Optional longitude."
+                        },
+                        "units": {
+                            "type": "string",
+                            "enum": [
+                                "metric",
+                                "imperial"
+                            ]
+                        }
+                    },
+                    "required": [
+                        "location"
+                    ]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "get_air_quality",
+                "description": "Gets live Air Quality Index (US AQI & European AQI), PM2.5, PM10, dust, haze, ozone, nitrogen dioxide, carbon monoxide, and sulphur dioxide readings.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "location": {
+                            "type": "string",
+                            "description": "City or place name."
+                        },
+                        "hours": {
+                            "type": "integer",
+                            "description": "Optional upcoming hours of air quality forecast (default 12, max 48)."
+                        },
+                        "latitude": {
+                            "type": "number",
+                            "description": "Optional latitude."
+                        },
+                        "longitude": {
+                            "type": "number",
+                            "description": "Optional longitude."
+                        }
+                    },
+                    "required": [
+                        "location"
+                    ]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "get_historical_weather",
+                "description": "Gets historical weather archive data (daily min/max/mean temperatures, precipitation, rain, wind max, sunrise/sunset) for a date range.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "location": {
+                            "type": "string",
+                            "description": "City or place name."
+                        },
+                        "start_date": {
+                            "type": "string",
+                            "description": "Start date in YYYY-MM-DD format."
+                        },
+                        "end_date": {
+                            "type": "string",
+                            "description": "End date in YYYY-MM-DD format."
+                        },
+                        "latitude": {
+                            "type": "number",
+                            "description": "Optional latitude."
+                        },
+                        "longitude": {
+                            "type": "number",
+                            "description": "Optional longitude."
+                        },
+                        "units": {
+                            "type": "string",
+                            "enum": [
+                                "metric",
+                                "imperial"
+                            ]
+                        }
+                    },
+                    "required": [
+                        "location",
+                        "start_date",
+                        "end_date"
+                    ]
+                }
+            }
+        }
+    ]
+}
