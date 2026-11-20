@@ -1,0 +1,27 @@
+{
+    "id": "nordic_frost",
+    "name": "Nordic Frost",
+    "author": "Zigatronz",
+    "description": "Calm arctic slate palette with soft glacial blue highlights.",
+    "colors": {
+        "bg_overlay": "rgba(36, 41, 51, 0.94)",
+        "bg_pane_side": "rgba(29, 33, 42, 0.72)",
+        "bg_input": "#1e222a",
+        "bg_input_focus": "#252a34",
+        "bg_user_bubble": "#5e81ac",
+        "bg_assistant_bubble": "#2e3440",
+        "bg_tool_bubble": "#242933",
+        "accent": "#88c0d0",
+        "accent_hover": "#81a1c1",
+        "accent_muted": "rgba(136, 192, 208, 0.16)",
+        "border": "rgba(216, 222, 233, 0.12)",
+        "text_primary": "#eceff4",
+        "text_secondary": "#d8dee9",
+        "text_muted": "#9099ab"
+    },
+    "sounds": {
+        "notify": "sounds/notify.wav",
+        "warning": "sounds/warning.wav",
+        "error": "sounds/error.wav"
+    }
+}

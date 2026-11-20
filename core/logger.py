@@ -1,119 +1,158 @@
-import os
+from __future__ import annotations
 import inspect
+import json
 import logging
+import os
+import sys
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Dict, Optional
 
-# Track active logger instance
-_logger_instance: Optional[logging.Logger] = None
 
-# ANSI Escape Sequences for terminal coloring
-COLOR_CODES = {
-    "DEBUG": "\033[36m",     # Cyan
-    "INFO": "\033[32m",      # Green
-    "WARNING": "\033[33m",   # Yellow
-    "ERROR": "\033[31m",     # Red
-    "CRITICAL": "\033[1;31m" # Bold Red
-}
-RESET_CODE = "\033[0m"
+# Root directory of Ethorax project
+BASE_DIR: Path = Path(__file__).resolve().parent.parent
+
+# Path to persistent settings
+SETTINGS_PATH: Path = BASE_DIR / "userdata" / "settings.json"
+
+# Path to log output folder
+LOGS_DIR: Path = BASE_DIR / "userdata" / "logs"
+
+# Ensure logs directory exists
+LOGS_DIR.mkdir(parents=True, exist_ok=True)
 
 
-class ColoredFormatter(logging.Formatter):
-    """Custom formatter to inject ANSI color codes for console output."""
+class EthoraxLogFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
-        log_level = record.levelname
-        # Apply color mapping based on level if available
-        if log_level in COLOR_CODES:
-            color = COLOR_CODES[log_level]
-            # Wrap the log level name with its matching color
-            record.levelname = f"{color}{log_level}{RESET_CODE}"
-            # Optional: You can also wrap the message string in color
-            record.msg = f"{color}{record.msg}{RESET_CODE}"
-            
-        return super().format(record)
+        # Determine relative file path with line number
+        try:
+            rel_file = str(Path(record.pathname).relative_to(BASE_DIR))
+        except Exception:
+            rel_file = record.filename
+        file_lineno: str = f"{rel_file}:{record.lineno}"
 
+        # Resolve class and function name from stack frame if possible
+        func_name: str = record.funcName
+        class_name: str = ""
 
-class PipelineContextFilter(logging.Filter):
-    """Filters and injects the 'path / class / function' string into the log record."""
-    
-    def filter(self, record: logging.LogRecord) -> bool:
-        context_str = f"{record.filename} > {record.funcName}"
-        
-        # Walk up the stack frames to find the caller's class name dynamically
-        frame = inspect.currentframe()
-        while frame:
-            if frame.f_code.co_filename == record.pathname and frame.f_code.co_name == record.funcName:
-                args, _, _, value_dict = inspect.getargvalues(frame)
-                if args:
-                    first_arg = value_dict.get(args[0])  # Fix tracking safely
-                    if first_arg is not None:
-                        if hasattr(first_arg, "__class__") and args[0] == "self":
-                            class_name = first_arg.__class__.__name__
-                            context_str = f"{record.filename} > {class_name} > {record.funcName}"
-                        elif isinstance(first_arg, type) and args[0] == "cls":
-                            class_name = first_arg.__name__
-                            context_str = f"{record.filename} > {class_name} > {record.funcName}"
+        # Inspect current call stack to locate the calling class instance
+        stack = inspect.stack()
+        for frame_info in stack:
+            frame = frame_info.frame
+            if frame.f_code.co_name == func_name and frame.f_code.co_filename == record.pathname:
+                if "self" in frame.f_locals:
+                    class_name = frame.f_locals["self"].__class__.__name__
+                elif "cls" in frame.f_locals and isinstance(frame.f_locals["cls"], type):
+                    class_name = frame.f_locals["cls"].__name__
                 break
-            frame = frame.f_back
-            
-        record.path_class_func = context_str
-        return True
+
+        # Construct class/function scope tag
+        if class_name:
+            scope_tag: str = f"{class_name} > {func_name}"
+        else:
+            scope_tag: str = func_name
+
+        timestamp: str = datetime.fromtimestamp(record.created).strftime("%Y-%m-%d %H:%M:%S")
+        record_msg: str = record.getMessage()
+
+        # Format: [date time] [log level] [file and line] [class/func] log msg
+        formatted: str = f"[{timestamp}] [{record.levelname}] [{file_lineno}] [{scope_tag}] {record_msg}"
+
+        # Append formatted traceback whenever exc_info or stack_info is attached
+        if record.exc_info:
+            if not record.exc_text:
+                record.exc_text = self.formatException(record.exc_info)
+        if record.exc_text:
+            formatted = f"{formatted}\n{record.exc_text}"
+        if record.stack_info:
+            formatted = f"{formatted}\n{self.formatStack(record.stack_info)}"
+
+        return formatted
 
 
-def init_logger(log_level_str: str = "INFO") -> logging.Logger:
-    global _logger_instance
-    if _logger_instance is not None:
-        return _logger_instance
+class FlushingFileHandler(logging.FileHandler):
+    # Immediately flushes every log record to disk so errors and debug entries are never lost in buffers
+    def emit(self, record: logging.LogRecord) -> None:
+        super().emit(record)
+        try:
+            self.flush()
+        except Exception:
+            return
 
-    # Ensure log output directory exists
-    log_dir: str = os.path.join(os.path.dirname(os.path.dirname(__file__)), "userdata", "logs")
-    os.makedirs(log_dir, exist_ok=True)
 
-    # Format timestamp for log filename
-    session_time: str = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
-    log_file_path: str = os.path.join(log_dir, f"{session_time}.log")
+def _resolve_log_level(override_level: Optional[str] = None) -> int:
+    # Default fallback log level is DEBUG for full diagnostic visibility
+    level_str: str = "DEBUG"
+    if override_level is not None and str(override_level).strip():
+        level_str = str(override_level).strip().upper()
+    elif SETTINGS_PATH.is_file():
+        try:
+            with open(SETTINGS_PATH, "r", encoding="utf-8") as file_handle:
+                data: Dict[str, Any] = json.load(file_handle)
+                level_str = str(data.get("log_level", "DEBUG")).upper()
+        except Exception:
+            level_str = "DEBUG"
 
-    # Resolve log level enum
-    log_level: int = getattr(logging, log_level_str.upper(), logging.INFO)
+    # Mapping string names to logging levels
+    mapping: Dict[str, int] = {
+        "DEBUG": logging.DEBUG,
+        "INFO": logging.INFO,
+        "WARNING": logging.WARNING,
+        "ERROR": logging.ERROR,
+        "CRITICAL": logging.CRITICAL,
+    }
+    return mapping.get(level_str, logging.DEBUG)
 
-    # Initialize logger
-    logger: logging.Logger = logging.getLogger("Ethorax")
-    logger.setLevel(log_level)
 
-    # Prevent duplicating handlers if re-initialized
-    if not logger.handlers:
-        # File Handler (Keeps clean plain-text format for storage)
-        file_handler: logging.FileHandler = logging.FileHandler(log_file_path, encoding="utf-8")
-        file_handler.setLevel(log_level)
-        file_formatter = logging.Formatter(
-            "[%(asctime)s] [%(levelname)s] [%(path_class_func)s]: %(message)s",
-            datefmt="%Y-%m-%d %H:%M:%S"
-        )
-        file_handler.setFormatter(file_formatter)
+def setup_logger(name: str = "Ethorax") -> logging.Logger:
+    # Retrieve configured severity level
+    log_level: int = _resolve_log_level()
+    logger_instance: logging.Logger = logging.getLogger(name)
+    logger_instance.propagate = False
 
-        # Console Handler (Uses custom formatting to add colors)
-        console_handler: logging.StreamHandler = logging.StreamHandler()
+    # Avoid duplicate handlers on re-initialization
+    if logger_instance.hasHandlers():
+        logger_instance.setLevel(log_level)
+        for handler in logger_instance.handlers:
+            handler.setLevel(log_level)
+        return logger_instance
+
+    logger_instance.setLevel(log_level)
+
+    # Custom structured formatter
+    formatter: EthoraxLogFormatter = EthoraxLogFormatter()
+
+    # File log path with date and time
+    timestamp_slug: str = datetime.now().strftime("%Y%m%d_%H%M%S")
+    log_file_path: Path = LOGS_DIR / f"{timestamp_slug}.log"
+
+    # Auto-flushing file handler ensures every DEBUG/ERROR line hits disk immediately
+    file_handler: FlushingFileHandler = FlushingFileHandler(
+        str(log_file_path),
+        encoding="utf-8",
+    )
+    file_handler.setLevel(log_level)
+    file_handler.setFormatter(formatter)
+    logger_instance.addHandler(file_handler)
+
+    # Guard console stream handler because pythonw.exe (.pyw) sets sys.stdout to None on Windows
+    if sys.stdout is not None:
+        console_handler: logging.StreamHandler = logging.StreamHandler(sys.stdout)
         console_handler.setLevel(log_level)
-        console_formatter = ColoredFormatter(
-            "[%(asctime)s] [%(levelname)s] [%(path_class_func)s]: %(message)s",
-            datefmt="%Y-%m-%d %H:%M:%S"
-        )
-        console_handler.setFormatter(console_formatter)
+        console_handler.setFormatter(formatter)
+        logger_instance.addHandler(console_handler)
 
-        # Attach custom contextual filter to both handlers
-        context_filter = PipelineContextFilter()
-        file_handler.addFilter(context_filter)
-        console_handler.addFilter(context_filter)
-
-        logger.addHandler(file_handler)
-        logger.addHandler(console_handler)
-
-    _logger_instance = logger
-    return logger
+    return logger_instance
 
 
-def get_logger() -> logging.Logger:
-    global _logger_instance
-    if _logger_instance is None:
-        return init_logger("INFO")
-    return _logger_instance
+# Centralized singleton logger instance
+logger: logging.Logger = setup_logger()
+
+
+def refresh_logger_level(override_level: Optional[str] = None) -> None:
+    # Dynamically updates the logger and all attached handlers when log_level changes in settings
+    new_level: int = _resolve_log_level(override_level)
+    logger.setLevel(new_level)
+    for handler in logger.handlers:
+        handler.setLevel(new_level)
+    logger.info(f"Logger severity dynamically updated to {logging.getLevelName(new_level)}")

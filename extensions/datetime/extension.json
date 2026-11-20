@@ -1,17 +1,27 @@
 {
-    "name": "datetime",
+    "id": "datetime",
+    "name": "Date & Time Utility",
     "version": "1.0.0",
     "author": "Zigatronz",
-    "description": "Provides local system date and time details",
-    "enabled": true,
-    "entry_point": "main.py",
+    "type": "utility",
+    "persist_chat": true,
+    "description": "Provides accurate local date, time, and timezone information.",
     "tools": [
         {
-            "name": "get_current_time",
-            "description": "Retrieve the current local system date and time formatted.",
-            "parameters": {
-                "type": "object",
-                "properties": {}
+            "type": "function",
+            "function": {
+                "name": "get_current_datetime",
+                "description": "Returns current date, local time, timezone, and day of week.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "timezone": {
+                            "type": "string",
+                            "description": "Optional timezone name or offset (e.g., 'UTC', 'Tokyo', 'EST')."
+                        }
+                    },
+                    "required": []
+                }
             }
         }
     ]

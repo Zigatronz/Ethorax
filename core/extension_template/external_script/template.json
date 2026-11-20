@@ -1,0 +1,13 @@
+{
+    "id": "external_script",
+    "name": "Run External Program / Python Script",
+    "description": "Executes an external command, binary, or Python script via subprocess and returns captured stdout, stderr, and exit status.",
+    "persist_chat": true,
+    "entrypoint": "main.py",
+    "manifest": "extension.json",
+    "files": [
+        "extension.json",
+        "main.py",
+        "worker_script.py"
+    ]
+}

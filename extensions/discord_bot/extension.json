@@ -1,0 +1,91 @@
+{
+    "id": "discord_bot",
+    "name": "Discord Bot",
+    "version": "1.0.0",
+    "author": "Zigatronz",
+    "type": "productivity",
+    "persist_chat": true,
+    "description": "Lightweight event-driven Discord Bot allowing authorized Admins and Members to chat with Ethorax's local Ollama LLM and run Ethorax tools remotely.",
+    "tools": [
+        {
+            "type": "function",
+            "function": {
+                "name": "discord_bot_status",
+                "description": "Returns the Discord Bot connection state, bot username, gateway latency in ms, active guild count, and configured Admin/Member counts.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {},
+                    "required": []
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "discord_bot_control",
+                "description": "Starts, stops, or restarts the background Discord Bot client.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "action": {
+                            "type": "string",
+                            "description": "Lifecycle action to perform on the Discord Bot.",
+                            "enum": [
+                                "start",
+                                "stop",
+                                "restart"
+                            ]
+                        }
+                    },
+                    "required": [
+                        "action"
+                    ]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "discord_send_message",
+                "description": "Sends a text message through the connected Discord Bot to a specific Discord channel ID or user ID.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "target_id": {
+                            "type": "string",
+                            "description": "Numeric Discord channel ID or user ID."
+                        },
+                        "message": {
+                            "type": "string",
+                            "description": "The text message content to send."
+                        },
+                        "target_type": {
+                            "type": "string",
+                            "description": "Whether target_id is a Discord channel or a user for DM (defaults to 'channel').",
+                            "enum": [
+                                "channel",
+                                "user"
+                            ]
+                        }
+                    },
+                    "required": [
+                        "target_id",
+                        "message"
+                    ]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "open_discord_bot_wizard",
+                "description": "Opens the Discord Bot Setup Wizard UI to configure bot token, prefix, Admin/Member access groups, and bot controls.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {},
+                    "required": []
+                }
+            }
+        }
+    ]
+}

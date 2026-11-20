@@ -1,0 +1,11 @@
+{
+    "peers": {
+        "2e64f9da-2b71-42b0-91d1-1b9ad4b284a4": {
+            "node_id": "2e64f9da-2b71-42b0-91d1-1b9ad4b284a4",
+            "display_name": "dell-server",
+            "hostname": "dell-server",
+            "perm_key": "gFXFTcnWhSh3onCvOpnG3w==",
+            "paired_at": "2026-11-20T08:24:09.684266"
+        }
+    }
+}

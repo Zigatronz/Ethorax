@@ -1,47 +1,40 @@
-import os
-import json
-from typing import Dict, Any
-
-# Resolve absolute storage path inside userdata directory
-ROOT_DIR: str = os.path.dirname(os.path.dirname(os.path.dirname(__file__)))
-COOKIE_FILE: str = os.path.join(ROOT_DIR, "userdata", "cookiejar.json")
-
-
-def read_jar() -> Dict[str, Any]:
-    # Reads persisted cookie count from disk
-    if not os.path.exists(COOKIE_FILE):
-        return {"count": 0}
-    try:
-        with open(COOKIE_FILE, "r", encoding="utf-8") as f:
-            return json.load(f)
-    except Exception:
-        return {"count": 0}
+from __future__ import annotations
+from typing import Any, Dict, Optional
+from PySide6.QtCore import QTimer
+from core.logger import logger
+from core.extension_manager import get_userdata_path
+from extensions.cookiejar.gui import CookieJarWidget
 
 
-def write_jar(data: Dict[str, Any]) -> None:
-    # Writes cookie count to JSON storage
-    os.makedirs(os.path.dirname(COOKIE_FILE), exist_ok=True)
-    with open(COOKIE_FILE, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2)
+def on_active() -> None:
+    # Invoked when the cookie jar extension is activated
+    logger.info("CookieJar extension activated and ready.")
 
 
-def add_cookie(amount: int = 1) -> str:
-    # Adds requested amount of cookies to storage
-    data = read_jar()
-    data["count"] = data.get("count", 0) + amount
-    write_jar(data)
-    return f"Added {amount} cookie(s) to the jar! Total cookies: {data['count']}."
+def on_deactive() -> None:
+    # Invoked when the cookie jar extension is deactivated or on app exit
+    logger.info("CookieJar extension deactivated.")
 
 
-def check_cookies() -> str:
-    # Retrieves current cookie balance
-    data = read_jar()
-    count = data.get("count", 0)
-    return f"The cookie jar currently contains {count} cookie(s)."
+def execute(custom_topic: Optional[str] = None, **kwargs: Any) -> Dict[str, Any]:
+    # Resolves isolated persistent userdata directory
+    data_dir = get_userdata_path()
+
+    # Launches the glassmorphic Fortune Cookie widget on the main GUI thread
+    def _launch() -> None:
+        widget: CookieJarWidget = CookieJarWidget(topic=custom_topic)
+        widget.show()
+
+    QTimer.singleShot(0, _launch)
+
+    return {
+        "status": "success",
+        "action": "opened_cookie_jar",
+        "topic": custom_topic or "general",
+        "storage_path": str(data_dir),
+    }
 
 
-def open_cookie_gui() -> str:
-    # Displays standalone PySide6 GUI window for cookiejar
-    from extensions.cookiejar.gui import show_cookie_window
-    show_cookie_window()
-    return "Opened Cookie Jar GUI interface."
+def run(**kwargs: Any) -> Dict[str, Any]:
+    # Standard entrypoint alias
+    return execute(**kwargs)

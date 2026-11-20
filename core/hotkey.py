@@ -1,148 +1,227 @@
+from __future__ import annotations
 import sys
-import ctypes
-import ctypes.wintypes
-from typing import Tuple, Dict
-from PySide6.QtCore import QObject, Signal, QThread
-from core.logger import get_logger
-
-# Define Win32 message and modifier constants
-WM_HOTKEY: int = 0x0312
-WM_QUIT: int = 0x0012
-MOD_ALT: int = 0x0001
-MOD_CONTROL: int = 0x0002
-MOD_SHIFT: int = 0x0004
-MOD_WIN: int = 0x0008
-
-# Setup strict C-types for Windows API
-if sys.platform == "win32":
-    user32 = ctypes.windll.user32
-    kernel32 = ctypes.windll.kernel32
-
-    user32.RegisterHotKey.argtypes = [ctypes.wintypes.HWND, ctypes.c_int, ctypes.wintypes.UINT, ctypes.wintypes.UINT]
-    user32.RegisterHotKey.restype = ctypes.wintypes.BOOL
-
-    user32.UnregisterHotKey.argtypes = [ctypes.wintypes.HWND, ctypes.c_int]
-    user32.UnregisterHotKey.restype = ctypes.wintypes.BOOL
-
-    user32.GetMessageW.argtypes = [ctypes.POINTER(ctypes.wintypes.MSG), ctypes.wintypes.HWND, ctypes.wintypes.UINT, ctypes.wintypes.UINT]
-    user32.GetMessageW.restype = ctypes.wintypes.BOOL
-
-    user32.PostThreadMessageW.argtypes = [ctypes.wintypes.DWORD, ctypes.wintypes.UINT, ctypes.wintypes.WPARAM, ctypes.wintypes.LPARAM]
-    user32.PostThreadMessageW.restype = ctypes.wintypes.BOOL
-
-    kernel32.GetCurrentThreadId.argtypes = []
-    kernel32.GetCurrentThreadId.restype = ctypes.wintypes.DWORD
-
-# Key mapping dictionary for Windows virtual keys
-VK_MAP: Dict[str, int] = {
-    "A": 0x41, "B": 0x42, "C": 0x43, "D": 0x44, "E": 0x45, "F": 0x46, "G": 0x47,
-    "H": 0x48, "I": 0x49, "J": 0x4A, "K": 0x4B, "L": 0x4C, "M": 0x4D, "N": 0x4E,
-    "O": 0x4F, "P": 0x50, "Q": 0x51, "R": 0x52, "S": 0x53, "T": 0x54, "U": 0x55,
-    "V": 0x56, "W": 0x57, "X": 0x58, "Y": 0x59, "Z": 0x5A, "SPACE": 0x20
-}
+import threading
+from typing import Optional, Dict
+from PySide6.QtCore import QObject, Signal
+from core.logger import logger
 
 
-class GlobalHotkeyWorker(QThread):
-    # Signal emitted when global key combination is pressed
-    hotkey_triggered = Signal()
+class GlobalHotkeyEngine(QObject):
+    # Emitted when the registered global shortcut is pressed
+    hotkey_triggered: Signal = Signal()
 
-    def __init__(self, hotkey_str: str) -> None:
-        super().__init__()
-        self.logger = get_logger()
+    def __init__(self, hotkey_str: str = "Alt+Space", parent: Optional[QObject] = None) -> None:
+        super().__init__(parent)
         self.hotkey_str: str = hotkey_str
-        self.running: bool = True
-        self.hotkey_id: int = 1
-        self.win_thread_id: int = 0
-
-    def parse_hotkey(self, hotkey_str: str) -> Tuple[int, int]:
-        # Converts input string into Win32 modifier and keycode integers
-        parts = [p.strip().upper() for p in hotkey_str.split("+") if p.strip()]
-        mods: int = 0
-        vk: int = 0
-
-        for part in parts:
-            if part in ["CTRL", "CONTROL"]:
-                mods |= MOD_CONTROL
-            elif part in ["WIN", "SUPER", "META"]:
-                mods |= MOD_WIN
-            elif part in ["ALT", "OPTION"]:
-                mods |= MOD_ALT
-            elif part in ["SHIFT"]:
-                mods |= MOD_SHIFT
-            else:
-                vk = VK_MAP.get(part, ord(part[0]) if len(part) == 1 else 0)
-
-        return mods, vk
-
-    def run(self) -> None:
-        # Selects appropriate OS event listener loop
-        if sys.platform == "win32":
-            self.win_thread_id = kernel32.GetCurrentThreadId()
-            self.run_windows()
-        else:
-            self.run_linux()
-
-    def run_windows(self) -> None:
-        # Native Win32 message loop unblocking cleanly on system event
-        mods, vk = self.parse_hotkey(self.hotkey_str)
-
-        if not user32.RegisterHotKey(None, self.hotkey_id, mods, vk):
-            self.logger.error(f"Failed to register Win32 global hotkey: {self.hotkey_str}")
-            return
-
-        self.logger.info(f"Registered Win32 global hotkey: {self.hotkey_str}")
-
-        msg = ctypes.wintypes.MSG()
-        while self.running:
-            # GetMessageW returns 0 on WM_QUIT, stopping loop safely
-            res = user32.GetMessageW(ctypes.byref(msg), None, 0, 0)
-            if res == 0 or res == -1:
-                break
-            if msg.message == WM_HOTKEY and msg.wParam == self.hotkey_id:
-                self.hotkey_triggered.emit()
-            user32.TranslateMessage(ctypes.byref(msg))
-            user32.DispatchMessageW(ctypes.byref(msg))
-
-        user32.UnregisterHotKey(None, self.hotkey_id)
-
-    def run_linux(self) -> None:
-        # Fallback listener for Linux platform
-        try:
-            from Xlib import X, display
-            disp = display.Display()
-            root = disp.screen().root
-            root.change_attributes(event_mask=X.KeyPressMask)
-
-            self.logger.info(f"Registered X11 global hotkey listener for: {self.hotkey_str}")
-            while self.running:
-                event = disp.next_event()
-                if event.type == X.KeyPress:
-                    self.hotkey_triggered.emit()
-        except Exception as e:
-            self.logger.error(f"Failed to register Linux X11 hotkey listener: {e}")
-
-    def stop(self) -> None:
-        # Stops loop and unblocks thread safely
-        self.running = False
-        if sys.platform == "win32" and self.win_thread_id != 0:
-            user32.PostThreadMessageW(self.win_thread_id, WM_QUIT, 0, 0)
-        self.quit()
-
-
-class HotkeyManager(QObject):
-    # High-level QT wrapper for global hotkey engine
-    triggered = Signal()
-
-    def __init__(self, hotkey_str: str) -> None:
-        super().__init__()
-        self.worker: GlobalHotkeyWorker = GlobalHotkeyWorker(hotkey_str)
-        self.worker.hotkey_triggered.connect(self.triggered.emit)
+        self._is_running: bool = False
+        self._worker_thread: Optional[threading.Thread] = None
 
     def start(self) -> None:
-        # Starts background worker thread
-        self.worker.start()
+        # Launches the background native event listener
+        if self._is_running:
+            return
+        self._is_running = True
+        self._worker_thread = threading.Thread(
+            target=self._run_listener,
+            daemon=True,
+            name="Ethorax-GlobalHotkeyThread",
+        )
+        self._worker_thread.start()
+        logger.info(f"Global hotkey engine started for '{self.hotkey_str}'")
 
     def stop(self) -> None:
-        # Stops background worker thread cleanly
-        self.worker.stop()
-        self.worker.wait()
+        # Halts the background hotkey listener
+        self._is_running = False
+
+    def _run_listener(self) -> None:
+        # Chooses the platform-specific zero-CPU hotkey mechanism
+        if sys.platform == "win32":
+            self._run_windows_hotkey()
+        else:
+            self._run_linux_hotkey()
+
+    def _parse_hotkey_windows(self) -> tuple[int, int]:
+        # Maps textual shortcut strings to Win32 modifier and virtual key codes
+        mod_alt: int = 0x0001
+        mod_ctrl: int = 0x0002
+        mod_shift: int = 0x0004
+        mod_win: int = 0x0008
+        mod_norepeat: int = 0x4000
+
+        vk_space: int = 0x20
+        vk_return: int = 0x0D
+        vk_escape: int = 0x1B
+
+        modifiers: int = mod_norepeat
+        vk_code: int = vk_space
+
+        parts: list[str] = [p.strip().lower() for p in self.hotkey_str.split("+")]
+        for p in parts:
+            if p == "alt":
+                modifiers |= mod_alt
+            elif p in ("ctrl", "control"):
+                modifiers |= mod_ctrl
+            elif p == "shift":
+                modifiers |= mod_shift
+            elif p in ("win", "super", "cmd"):
+                modifiers |= mod_win
+            elif p == "space":
+                vk_code = vk_space
+            elif p == "enter":
+                vk_code = vk_return
+            elif p == "esc":
+                vk_code = vk_escape
+            elif len(p) == 1:
+                vk_code = ord(p.upper())
+
+        return modifiers, vk_code
+
+    def _run_windows_hotkey(self) -> None:
+        # Win32 RegisterHotKey loop blocking on GetMessageW for zero CPU utilization
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.windll.user32
+        hotkey_id: int = 101
+        modifiers, vk_code = self._parse_hotkey_windows()
+
+        success: int = user32.RegisterHotKey(None, hotkey_id, modifiers, vk_code)
+        if not success:
+            logger.error(f"Failed to register Windows global hotkey '{self.hotkey_str}'")
+            return
+
+        msg = wintypes.MSG()
+        wm_hotkey: int = 0x0312
+
+        try:
+            # GetMessage blocks until an OS event arrives, consuming 0% CPU
+            while self._is_running:
+                result: int = user32.GetMessageW(ctypes.byref(msg), None, 0, 0)
+                if result == 0 or result == -1:
+                    break
+                if msg.message == wm_hotkey and msg.wParam == hotkey_id:
+                    self.hotkey_triggered.emit()
+                user32.TranslateMessage(ctypes.byref(msg))
+                user32.DispatchMessageW(ctypes.byref(msg))
+        finally:
+            user32.UnregisterHotKey(None, hotkey_id)
+            logger.info("Windows global hotkey unregistered")
+
+    def _run_linux_hotkey(self) -> None:
+        # Linux X11 implementation via python-xlib with zero-CPU blocking on disp.next_event()
+        disp = None
+        root = None
+        keycode: int = 0
+        base_modifiers: int = 0
+        lock_permutations: list[int] = []
+
+        try:
+            import Xlib
+            import Xlib.display
+            import Xlib.X
+            import Xlib.XK
+
+            disp = Xlib.display.Display()
+            root = disp.screen().root
+
+            # Parse modifier tokens and target key token from hotkey string
+            parts: list[str] = [p.strip().lower() for p in self.hotkey_str.split("+") if p.strip()]
+            key_aliases: Dict[str, str] = {
+                "space": "space",
+                "enter": "Return",
+                "return": "Return",
+                "esc": "Escape",
+                "escape": "Escape",
+                "tab": "Tab",
+                "backspace": "BackSpace",
+            }
+            modifier_tokens: set[str] = {"alt", "ctrl", "control", "shift", "super", "win", "cmd"}
+
+            # Resolve target keysym safely and guard against Xlib.X.NoSymbol
+            target_token: str = "space"
+            for token in parts:
+                if token not in modifier_tokens:
+                    target_token = token
+                    break
+
+            mapped_name: str = key_aliases.get(target_token, target_token)
+            keysym: int = Xlib.XK.string_to_keysym(mapped_name)
+            if keysym == Xlib.X.NoSymbol and len(mapped_name) == 1:
+                keysym = Xlib.XK.string_to_keysym(mapped_name.lower())
+            if keysym == Xlib.X.NoSymbol:
+                keysym = Xlib.XK.string_to_keysym(mapped_name.capitalize())
+            if keysym == Xlib.X.NoSymbol:
+                logger.error(
+                    f"Unable to resolve X11 keysym for token '{target_token}' in hotkey '{self.hotkey_str}'"
+                )
+                return
+
+            keycode = disp.keysym_to_keycode(keysym)
+            if keycode == 0:
+                logger.error(
+                    f"X11 keysym {keysym} for '{target_token}' has no mapped keycode on this display"
+                )
+                return
+
+            # Build base modifier bitmask
+            if "alt" in parts:
+                base_modifiers |= Xlib.X.Mod1Mask
+            if "ctrl" in parts or "control" in parts:
+                base_modifiers |= Xlib.X.ControlMask
+            if "shift" in parts:
+                base_modifiers |= Xlib.X.ShiftMask
+            if "super" in parts or "win" in parts or "cmd" in parts:
+                base_modifiers |= Xlib.X.Mod4Mask
+
+            # Grab all NumLock (Mod2Mask) and CapsLock (LockMask) permutations so lock keys never block shortcuts
+            lock_permutations = [
+                0,
+                Xlib.X.LockMask,
+                Xlib.X.Mod2Mask,
+                Xlib.X.LockMask | Xlib.X.Mod2Mask,
+            ]
+            for lock_mask in lock_permutations:
+                root.grab_key(
+                    keycode,
+                    base_modifiers | lock_mask,
+                    True,
+                    Xlib.X.GrabModeAsync,
+                    Xlib.X.GrabModeAsync,
+                )
+
+            # Subscribe to root KeyPress events and flush grab requests to the X11 server
+            root.change_attributes(event_mask=Xlib.X.KeyPressMask)
+            disp.sync()
+            logger.info(
+                f"Registered Linux X11 global hotkey '{self.hotkey_str}' (keycode={keycode}, base_mod={base_modifiers})"
+            )
+
+            while self._is_running:
+                # Blocks on XNextEvent for 0% idle CPU utilization
+                event = disp.next_event()
+                if event.type == Xlib.X.KeyPress and event.detail == keycode:
+                    self.hotkey_triggered.emit()
+
+        except ImportError:
+            logger.warning("python-xlib not installed on Linux. Falling back to background simulated listener.")
+            import time
+            while self._is_running:
+                time.sleep(1.0)
+        except Exception as exc:
+            logger.error(f"Linux hotkey engine encountered error: {exc}", exc_info=True)
+        finally:
+            if disp is not None and root is not None and keycode != 0:
+                for lock_mask in lock_permutations:
+                    try:
+                        root.ungrab_key(keycode, base_modifiers | lock_mask)
+                    except Exception as ungrab_exc:
+                        logger.debug(f"X11 ungrab_key cleanup warning: {ungrab_exc}")
+                try:
+                    disp.sync()
+                except Exception as sync_exc:
+                    logger.debug(f"X11 sync cleanup warning: {sync_exc}")
+            if disp is not None:
+                try:
+                    disp.close()
+                except Exception as close_exc:
+                    logger.debug(f"X11 display close warning: {close_exc}")

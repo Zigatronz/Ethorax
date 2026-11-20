@@ -1,0 +1,27 @@
+{
+    "id": "custom_dark",
+    "name": "Custom Amber Dark (User Theme)",
+    "author": "Zigatronz",
+    "description": "User-customizable warm obsidian theme stored in userdata/theme/.",
+    "colors": {
+        "bg_overlay": "rgba(20, 17, 15, 0.94)",
+        "bg_pane_side": "rgba(14, 12, 10, 0.72)",
+        "bg_input": "#120f0d",
+        "bg_input_focus": "#1c1714",
+        "bg_user_bubble": "#d97706",
+        "bg_assistant_bubble": "#26211d",
+        "bg_tool_bubble": "#181411",
+        "accent": "#f59e0b",
+        "accent_hover": "#b45309",
+        "accent_muted": "rgba(245, 158, 11, 0.16)",
+        "border": "rgba(245, 158, 11, 0.18)",
+        "text_primary": "#fef3c7",
+        "text_secondary": "#d6d3d1",
+        "text_muted": "#78716c"
+    },
+    "sounds": {
+        "notify": "sounds/notify.wav",
+        "warning": "sounds/warning.wav",
+        "error": "sounds/error.wav"
+    }
+}

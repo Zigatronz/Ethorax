@@ -1,96 +1,373 @@
 {
-    "extension": {
-        "categories": [
-            "entertainment",
-            "utility",
-            "productivity",
-            "system"
-        ]
+    "application": {
+        "name": "Ethorax",
+        "version": "1.0.0",
+        "developer": "Zigatronz",
+        "description": "Low-overhead desktop productivity framework and AI command overlay launcher",
+        "motto": "At your service. Zero-overhead intelligence at the speed of thought."
     },
+    "extension_categories": [
+        "entertainment",
+        "utility",
+        "productivity",
+        "system"
+    ],
     "default_settings": {
-        "main_model": "phi4-mini:latest",
-        "main_model_timeout": 30,
-        "ollama_url": "http://localhost:11434",
-        "max_tool_steps" : 5,
-        "slm_model": "phi4-mini:latest",
-        "slm_timeout": 5,
+        "username": "",
+        "ollama_host": "127.0.0.1",
+        "ollama_port": 11434,
+        "main_model": "qwen3:8b",
+        "slm_model": "allenporter/xlam:1b",
         "slm_debounce_ms": 500,
-        "global_hotkey": "Ctrl+Alt+C",
-        "log_level": "INFO",
-        "enabled_extensions": [
-            "cookiejar",
-            "jumpingsheep",
-            "datetime"
+        "global_hotkey": "Alt+Space",
+        "log_level": "DEBUG",
+        "new_chat_on_open": false,
+        "theme": "glassmorphic_dark",
+        "quick_launch_max_suggestions": 5,
+        "notification_style": "ethorax",
+        "notification_sound_enabled": true,
+        "startup_splash_duration_ms": 1000,
+        "mesh_enabled": true,
+        "mesh_discovery_enabled": true,
+        "mesh_node_id": "",
+        "mesh_node_name": "",
+        "mesh_allowed_tools": [
+            "*"
         ]
     },
     "core_tools": [
         {
-            "name": "open_settings",
-            "description": "Opens the Ethorax settings GUI configuration window.",
-            "module": "core.settings",
-            "handler": "show_settings_ui",
-            "persist_chat": false,
-            "parameters": {
-                "type": "object",
-                "properties": {},
-                "required": []
-            }
-        },
-        {
-            "name": "change_setting",
-            "description": "Updates a specific core setting in settings.json.",
-            "module": "core.settings",
-            "handler": "update_setting_key",
-            "persist_chat": true,
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "key": {
-                        "type": "string",
-                        "description": "The core setting key to update.",
-                        "enum": [
-                            "main_model",
-                            "slm_model",
-                            "slm_debounce_ms",
-                            "global_hotkey",
-                            "log_level"
-                        ]
+            "type": "function",
+            "function": {
+                "name": "get_setting",
+                "description": "Reads a specific configuration setting or all current settings in Ethorax.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "key": {
+                            "type": "string",
+                            "description": "The setting key to inspect, or 'all' to return all settings.",
+                            "enum": [
+                                "all",
+                                "username",
+                                "ollama_host",
+                                "ollama_port",
+                                "main_model",
+                                "slm_model",
+                                "slm_debounce_ms",
+                                "global_hotkey",
+                                "log_level",
+                                "new_chat_on_open",
+                                "theme",
+                                "quick_launch_max_suggestions",
+                                "notification_style",
+                                "notification_sound_enabled",
+                                "startup_splash_duration_ms",
+                                "enabled_extensions"
+                            ]
+                        }
                     },
-                    "value": {
-                        "type": "string",
-                        "description": "The new value to assign to the key. Ensure proper format for numbers or choices ('DEBUG', 'INFO', 'WARNING', 'ERROR')."
-                    }
-                },
-                "required": [
-                    "key",
-                    "value"
-                ]
+                    "required": []
+                }
             }
         },
         {
-            "name": "read_setting",
-            "description": "Reads a specific core setting from settings.json.",
-            "module": "core.settings",
-            "handler": "get_setting_key",
-            "persist_chat": true,
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "key": {
-                        "type": "string",
-                        "description": "The core setting key to read.",
-                        "enum": [
-                            "main_model",
-                            "slm_model",
-                            "slm_debounce_ms",
-                            "global_hotkey",
-                            "log_level"
-                        ]
-                    }
-                },
-                "required": [
-                    "key"
-                ]
+            "type": "function",
+            "function": {
+                "name": "change_setting",
+                "description": "Modifies a system or application configuration setting in Ethorax.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "key": {
+                            "type": "string",
+                            "description": "The exact setting key name to update.",
+                            "enum": [
+                                "username",
+                                "ollama_host",
+                                "ollama_port",
+                                "main_model",
+                                "slm_model",
+                                "slm_debounce_ms",
+                                "global_hotkey",
+                                "log_level",
+                                "new_chat_on_open",
+                                "theme",
+                                "quick_launch_max_suggestions",
+                                "notification_style",
+                                "notification_sound_enabled",
+                                "startup_splash_duration_ms"
+                            ]
+                        },
+                        "value": {
+                            "type": "string",
+                            "description": "The new value to assign to the specified setting key."
+                        }
+                    },
+                    "required": [
+                        "key",
+                        "value"
+                    ]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "open_settings",
+                "description": "Opens the native Ethorax settings dialog window for configuration.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "focus_tab": {
+                            "type": "string",
+                            "description": "Optional tab to highlight in the settings dialog.",
+                            "enum": [
+                                "general",
+                                "models",
+                                "quick_launch",
+                                "extensions",
+                                "mesh",
+                                "about"
+                            ]
+                        }
+                    },
+                    "required": []
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "create_extension",
+                "description": "Launches the Ethorax Extension Creation Wizard or scaffolds a new extension from a template.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "ext_name": {
+                            "type": "string",
+                            "description": "Optional name for the new extension."
+                        },
+                        "category": {
+                            "type": "string",
+                            "description": "Optional category for the extension.",
+                            "enum": [
+                                "entertainment",
+                                "utility",
+                                "productivity",
+                                "system"
+                            ]
+                        },
+                        "template": {
+                            "type": "string",
+                            "description": "Optional template identifier to preselect.",
+                            "enum": [
+                                "default",
+                                "external_script",
+                                "simple_bmi",
+                                "cpu_ram_graph"
+                            ]
+                        }
+                    },
+                    "required": []
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "manage_extension",
+                "description": "Enables or disables an installed Ethorax extension and triggers its lifecycle hook.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "ext_id": {
+                            "type": "string",
+                            "description": "The extension ID (e.g., 'datetime', 'cookiejar', 'discord_bot')."
+                        },
+                        "action": {
+                            "type": "string",
+                            "description": "Whether to enable or disable the extension.",
+                            "enum": [
+                                "enable",
+                                "disable"
+                            ]
+                        }
+                    },
+                    "required": [
+                        "ext_id",
+                        "action"
+                    ]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "send_notification",
+                "description": "Dispatches a desktop notification using the configured Ethorax KDE Neon or OS style.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "title": {
+                            "type": "string",
+                            "description": "Notification title."
+                        },
+                        "message": {
+                            "type": "string",
+                            "description": "Notification body text."
+                        },
+                        "level": {
+                            "type": "string",
+                            "description": "Notification severity level.",
+                            "enum": [
+                                "notify",
+                                "warning",
+                                "error"
+                            ]
+                        }
+                    },
+                    "required": [
+                        "title",
+                        "message"
+                    ]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "clear_chat_history",
+                "description": "Clears the active chat session context and starts a fresh conversation.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "confirm": {
+                            "type": "boolean",
+                            "description": "Optional confirmation flag indicating intent to clear current history."
+                        }
+                    },
+                    "required": []
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "reload_extensions",
+                "description": "Reloads all installed Ethorax extensions in-place without restarting the application.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {},
+                    "required": []
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "restart_app",
+                "description": "Cleanly restarts the Ethorax desktop application.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {},
+                    "required": []
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "list_mesh_peers",
+                "description": "Lists all paired Peer-to-Peer Mesh Ethorax machines and their live online or offline status.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {},
+                    "required": []
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "send_remote_notification",
+                "description": "Sends an encrypted desktop toast notification to a paired remote Ethorax machine on the LAN or Tailscale mesh.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "target_peer": {
+                            "type": "string",
+                            "description": "Display name, hostname, or node ID of the paired target machine."
+                        },
+                        "title": {
+                            "type": "string",
+                            "description": "Notification title."
+                        },
+                        "message": {
+                            "type": "string",
+                            "description": "Notification message body."
+                        },
+                        "level": {
+                            "type": "string",
+                            "description": "Notification severity level.",
+                            "enum": [
+                                "notify",
+                                "warning",
+                                "error"
+                            ]
+                        }
+                    },
+                    "required": [
+                        "target_peer",
+                        "title",
+                        "message"
+                    ]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "run_remote_tool",
+                "description": "Executes an allowed tool on a paired remote Ethorax machine over AES-128-GCM encrypted RPC and returns its result.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "target_peer": {
+                            "type": "string",
+                            "description": "Display name, hostname, or node ID of the paired target machine."
+                        },
+                        "tool_name": {
+                            "type": "string",
+                            "description": "Exact tool name to run on the remote Ethorax machine."
+                        },
+                        "arguments": {
+                            "type": "object",
+                            "description": "JSON dictionary of arguments to pass to the remote tool."
+                        }
+                    },
+                    "required": [
+                        "target_peer",
+                        "tool_name"
+                    ]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "exit_app",
+                "description": "Gracefully terminates the Ethorax application and triggers extension deactivation.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "reason": {
+                            "type": "string",
+                            "description": "Reason or message for application shutdown."
+                        }
+                    },
+                    "required": []
+                }
             }
         }
     ]

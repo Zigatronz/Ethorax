@@ -1,0 +1,34 @@
+{
+    "username": "Zigatronz",
+    "ollama_host": "127.0.0.1",
+    "ollama_port": 11434,
+    "main_model": "qwen3:8b",
+    "slm_model": "allenporter/xlam:1b",
+    "slm_debounce_ms": 500,
+    "global_hotkey": "Alt+Space",
+    "log_level": "DEBUG",
+    "new_chat_on_open": false,
+    "theme": "glassmorphic_dark",
+    "quick_launch_max_suggestions": 5,
+    "startup_splash_duration_ms": 1000,
+    "notification_style": "ethorax",
+    "notification_sound_enabled": true,
+    "enabled_extensions": [
+        "cookiejar",
+        "datetime",
+        "discord_bot"
+    ],
+    "custom_categories": [
+        "entertainment",
+        "utility",
+        "productivity",
+        "system"
+    ],
+    "mesh_enabled": true,
+    "mesh_discovery_enabled": true,
+    "mesh_node_id": "9a2213f2-bbe9-44e9-8824-209de13e8468",
+    "mesh_node_name": "ZIG-DESKTOP",
+    "mesh_allowed_tools": [
+        "*"
+    ]
+}

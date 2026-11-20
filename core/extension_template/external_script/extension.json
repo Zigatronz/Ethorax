@@ -1,0 +1,23 @@
+{
+    "id": "__EXT_ID__",
+    "name": "__DISPLAY_NAME__",
+    "version": "1.0.0",
+    "author": "__AUTHOR__",
+    "type": "__CATEGORY__",
+    "persist_chat": true,
+    "description": "__DESCRIPTION__",
+    "tools": [
+        {
+            "type": "function",
+            "function": {
+                "name": "run___EXT_ID__",
+                "description": "Runs __DISPLAY_NAME__ external script or command and returns captured output.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {},
+                    "required": []
+                }
+            }
+        }
+    ]
+}

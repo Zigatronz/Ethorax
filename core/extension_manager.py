@@ -1,146 +1,460 @@
-import os
-import json
+from __future__ import annotations
+import importlib.util
 import inspect
-from typing import Any, Dict, List, Optional, cast
-from core.settings import load_constants, load_settings, save_settings
-from core.logger import get_logger
+import json
+import os
+import sys
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Set
+from PySide6.QtCore import QFileSystemWatcher, QObject, QTimer, Signal
+from core.logger import logger
 
-ROOT_DIR: str = os.path.dirname(os.path.dirname(__file__))
-EXTENSIONS_DIR: str = os.path.join(ROOT_DIR, "extensions")
-USERDATA_EXT_DIR: str = os.path.join(ROOT_DIR, "userdata", "extensions")
+
+# Base directory for the Ethorax application
+BASE_DIR: Path = Path(__file__).resolve().parent.parent
+
+# Extensions storage root directory
+EXTENSIONS_DIR: Path = BASE_DIR / "extensions"
+
+# Userdata isolated extension data directory
+USERDATA_EXTENSIONS_DIR: Path = BASE_DIR / "userdata" / "extensions"
+
+# Constants configuration file
+CONSTANTS_PATH: Path = BASE_DIR / "core" / "constants.json"
+
+# Settings configuration file
+SETTINGS_PATH: Path = BASE_DIR / "userdata" / "settings.json"
 
 
-def get_userdata_path(ext_name: Optional[str] = None) -> str:
-    # Resolves isolated storage path under userdata/extensions/<ext_name>
-    # If ext_name is not provided, inspects frame stack to infer caller module path
-    if not ext_name:
-        stack = inspect.stack()
-        for frame in stack[1:]:
-            filename = frame.filename
-            # Match caller file path inside extensions directory
-            if "extensions" in filename:
-                parts = os.path.normpath(filename).split(os.sep)
-                if "extensions" in parts:
-                    idx = parts.index("extensions")
-                    if idx + 1 < len(parts):
-                        ext_name = parts[idx + 1]
-                        break
+def get_allowed_categories() -> List[str]:
+    # Returns merged list of permitted extension categories from constants.json and settings.json
+    base_cats: List[str] = ["entertainment", "utility", "productivity", "system"]
+    if CONSTANTS_PATH.is_file():
+        try:
+            with open(CONSTANTS_PATH, "r", encoding="utf-8") as file_handle:
+                data: Dict[str, Any] = json.load(file_handle)
+                base_cats = list(data.get("extension_categories", base_cats))
+        except Exception as exc:
+            logger.warning(f"Could not read categories from constants: {exc}")
 
-    if not ext_name:
-        get_logger().warning("Unable to resolve extension name from call stack. Using default fallback.")
-        ext_name = "shared_context"
+    if SETTINGS_PATH.is_file():
+        try:
+            with open(SETTINGS_PATH, "r", encoding="utf-8") as file_handle:
+                s_data: Dict[str, Any] = json.load(file_handle)
+                custom_cats: List[str] = list(s_data.get("custom_categories", []))
+                for cat in custom_cats:
+                    clean_cat: str = str(cat).strip().lower()
+                    if clean_cat and clean_cat not in base_cats:
+                        base_cats.append(clean_cat)
+        except Exception as exc:
+            logger.debug(f"Could not read custom categories from settings: {exc}")
 
-    target_path = os.path.join(USERDATA_EXT_DIR, ext_name)
-    os.makedirs(target_path, exist_ok=True)
-    return target_path
+    return base_cats
+
+
+def get_userdata_path(ext_name: Optional[str] = None) -> Path:
+    # Resolves isolated persistent userdata folder for an extension
+    target_name: Optional[str] = ext_name
+
+    # Inspect call stack if extension name was not explicitly passed
+    if target_name is None:
+        stack: List[inspect.FrameInfo] = inspect.stack()
+        for frame_info in stack[1:]:
+            caller_file: str = frame_info.filename.replace("\\", "/")
+            if "/extensions/" in caller_file:
+                parts: List[str] = caller_file.split("/extensions/")[1].split("/")
+                if len(parts) > 0 and parts[0]:
+                    target_name = parts[0]
+                    break
+
+    # Fallback to general storage if caller was outside extensions
+    if not target_name:
+        target_name = "general"
+
+    # Ensure isolated folder exists
+    isolated_dir: Path = USERDATA_EXTENSIONS_DIR / target_name
+    isolated_dir.mkdir(parents=True, exist_ok=True)
+    return isolated_dir
 
 
 class ExtensionManager:
     def __init__(self) -> None:
-        self.logger = get_logger()
-        self.constants = load_constants()
-        self.valid_categories: List[str] = cast( Dict[str, Any], self.constants.get("extension", {}) ).get("categories", [])
-        self.discovered_extensions: Dict[str, Dict[str, Any]] = {}
+        self.extensions: Dict[str, Dict[str, Any]] = {}
+        self._loaded_modules: Dict[str, Any] = {}
+        self._active_extensions: set[str] = set()
         self.scan_extensions()
 
     def scan_extensions(self) -> Dict[str, Dict[str, Any]]:
-        # Scans extensions directory and validates extension.json metadata files
-        self.discovered_extensions.clear()
+        # Discovers all extensions located in the extensions/ directory
+        self.extensions.clear()
+        allowed_types: List[str] = get_allowed_categories()
 
-        if not os.path.exists(EXTENSIONS_DIR):
-            os.makedirs(EXTENSIONS_DIR, exist_ok=True)
-            return self.discovered_extensions
+        if not EXTENSIONS_DIR.is_dir():
+            EXTENSIONS_DIR.mkdir(parents=True, exist_ok=True)
+            return self.extensions
 
-        for item in os.listdir(EXTENSIONS_DIR):
-            ext_folder = os.path.join(EXTENSIONS_DIR, item)
-            json_path = os.path.join(ext_folder, "extension.json")
+        for entry in EXTENSIONS_DIR.iterdir():
+            if not entry.is_dir():
+                continue
 
-            if os.path.isdir(ext_folder) and os.path.exists(json_path):
-                try:
-                    with open(json_path, "r", encoding="utf-8") as f:
-                        meta = json.load(f)
+            manifest_path: Path = entry / "extension.json"
+            if not manifest_path.is_file():
+                logger.debug(f"Skipping folder {entry.name}: missing extension.json")
+                continue
 
-                    # Validate extension category
-                    ext_type = meta.get("type", "utility")
-                    if ext_type not in self.valid_categories:
-                        self.logger.warning(
-                            f"Extension '{item}' has invalid type '{ext_type}'. "
-                            f"Must be one of {self.valid_categories}. Defaulting to 'utility'."
-                        )
-                        meta["type"] = "utility"
+            try:
+                with open(manifest_path, "r", encoding="utf-8") as file_handle:
+                    manifest: Dict[str, Any] = json.load(file_handle)
 
-                    # Dynamic last modified timestamp override
-                    meta["date_last_mod"] = os.path.getmtime(ext_folder)
-                    meta["folder_name"] = item
-                    self.discovered_extensions[item] = meta
+                ext_type: str = str(manifest.get("type", "")).lower()
+                if ext_type not in allowed_types:
+                    logger.warning(
+                        f"Extension {entry.name} has invalid type '{ext_type}'. Allowed: {allowed_types}"
+                    )
+                    continue
 
-                except Exception as e:
-                    self.logger.error(f"Failed to load extension metadata for '{item}': {e}")
+                # Ensure author key is present (defaulting to Zigatronz)
+                if "author" not in manifest or not str(manifest.get("author", "")).strip():
+                    manifest["author"] = "Zigatronz"
 
-        return self.discovered_extensions
+                # Record metadata and path
+                ext_id: str = str(manifest.get("id", entry.name))
+                manifest["_id"] = ext_id
+                manifest["_folder"] = str(entry)
+                manifest["_main_file"] = str(entry / "main.py")
+                manifest["_has_gui"] = (entry / "gui.py").is_file()
 
-    def get_enabled_extensions(self) -> List[str]:
-        # Returns active extension keys defined in userdata/settings.json
-        settings = load_settings()
-        return settings.get("enabled_extensions", [])
+                self.extensions[ext_id] = manifest
+                logger.info(f"Loaded extension '{ext_id}' ({ext_type}) by {manifest['author']}")
 
-    def enable_extension(self, ext_name: str) -> bool:
-        # Enables an extension by key
-        if ext_name not in self.discovered_extensions:
-            self.logger.error(f"Cannot enable unknown extension '{ext_name}'.")
+            except Exception as exc:
+                logger.error(f"Error reading extension manifest {manifest_path}: {exc}")
+
+        return self.extensions
+
+    def get_module(self, ext_id: str) -> Optional[Any]:
+        # Public accessor returning the cached singleton module for an extension
+        return self._get_or_load_module(ext_id)
+
+    def _get_or_load_module(self, ext_id: str) -> Optional[Any]:
+        # Dynamically loads and caches the main module for an extension as a single shared instance
+        if ext_id in self._loaded_modules:
+            return self._loaded_modules[ext_id]
+
+        manifest: Optional[Dict[str, Any]] = self.extensions.get(ext_id)
+        if not manifest:
+            logger.error(f"Cannot load module: extension '{ext_id}' not found in manifest registry.")
+            return None
+
+        main_path: Path = Path(manifest["_main_file"])
+        if not main_path.is_file():
+            logger.error(f"Cannot load module: missing main.py for extension '{ext_id}' at {main_path}")
+            return None
+
+        canonical_name: str = f"extensions.{ext_id}.main"
+        legacy_name: str = f"ext_{ext_id}"
+        if canonical_name in sys.modules:
+            existing_mod = sys.modules[canonical_name]
+            self._loaded_modules[ext_id] = existing_mod
+            sys.modules[legacy_name] = existing_mod
+            return existing_mod
+
+        try:
+            spec = importlib.util.spec_from_file_location(canonical_name, str(main_path))
+            if spec is None or spec.loader is None:
+                logger.error(f"Failed to create import spec for extension '{ext_id}' at {main_path}")
+                return None
+            module = importlib.util.module_from_spec(spec)
+            sys.modules[canonical_name] = module
+            sys.modules[legacy_name] = module
+            spec.loader.exec_module(module)
+            self._loaded_modules[ext_id] = module
+            logger.debug(f"Loaded and cached extension module '{canonical_name}'")
+            return module
+        except Exception as exc:
+            sys.modules.pop(canonical_name, None)
+            sys.modules.pop(legacy_name, None)
+            logger.error(f"Failed to load module for extension '{ext_id}': {exc}", exc_info=True)
+            return None
+
+    def activate_extension(self, ext_id: str) -> None:
+        # Executes the on_active lifecycle hook for an extension if defined
+        if ext_id in self._active_extensions:
+            return
+
+        module = self._get_or_load_module(ext_id)
+        if module and hasattr(module, "on_active"):
+            try:
+                logger.info(f"Calling on_active() lifecycle hook for extension '{ext_id}'")
+                module.on_active()
+            except Exception as exc:
+                logger.error(f"Error executing on_active for '{ext_id}': {exc}")
+
+        self._active_extensions.add(ext_id)
+
+    def deactivate_extension(self, ext_id: str) -> None:
+        # Executes the on_deactive lifecycle hook for an extension if defined
+        if ext_id not in self._active_extensions:
+            return
+
+        module = self._get_or_load_module(ext_id)
+        if module and hasattr(module, "on_deactive"):
+            try:
+                logger.info(f"Calling on_deactive() lifecycle hook for extension '{ext_id}'")
+                module.on_deactive()
+            except Exception as exc:
+                logger.error(f"Error executing on_deactive for '{ext_id}': {exc}")
+
+        self._active_extensions.discard(ext_id)
+
+    def activate_all_enabled_extensions(self) -> None:
+        # Invoked on application startup to activate all configured extensions
+        enabled_exts: Dict[str, Dict[str, Any]] = self.get_enabled_extensions()
+        logger.info(f"Activating all enabled extensions on startup: {list(enabled_exts.keys())}")
+        for ext_id in enabled_exts.keys():
+            self.activate_extension(ext_id)
+
+    def deactivate_all_active_extensions(self) -> None:
+        # Invoked on application exit to cleanly deactivate all running extensions
+        active_ids: List[str] = list(self._active_extensions)
+        logger.info(f"Deactivating all active extensions on exit: {active_ids}")
+        for ext_id in active_ids:
+            self.deactivate_extension(ext_id)
+
+    def get_all_extensions(self) -> Dict[str, Dict[str, Any]]:
+        # Returns all discovered extensions
+        return self.extensions
+
+    def get_enabled_extensions(self) -> Dict[str, Dict[str, Any]]:
+        # Returns only the extensions that are currently enabled in settings
+        from core.settings import load_settings
+        settings: Dict[str, Any] = load_settings()
+        enabled_ids: List[str] = list(settings.get("enabled_extensions", []))
+        return {
+            ext_id: manifest
+            for ext_id, manifest in self.extensions.items()
+            if ext_id in enabled_ids
+        }
+
+    def is_extension_enabled(self, ext_id: str) -> bool:
+        # Checks if a given extension id is enabled
+        from core.settings import load_settings
+        settings: Dict[str, Any] = load_settings()
+        enabled_ids: List[str] = list(settings.get("enabled_extensions", []))
+        return ext_id in enabled_ids
+
+    def enable_extension(self, ext_id: str) -> bool:
+        # Enables an extension, persists configuration, and triggers on_active
+        from core.settings import load_settings, save_settings
+        settings: Dict[str, Any] = load_settings()
+        enabled_ids: List[str] = list(settings.get("enabled_extensions", []))
+        if ext_id not in enabled_ids:
+            enabled_ids.append(ext_id)
+            settings["enabled_extensions"] = enabled_ids
+            save_settings(settings)
+            logger.info(f"Extension '{ext_id}' enabled in settings.")
+
+        self.activate_extension(ext_id)
+        return True
+
+    def disable_extension(self, ext_id: str) -> bool:
+        # Disables an extension, triggers on_deactive, and persists configuration
+        from core.settings import load_settings, save_settings
+        self.deactivate_extension(ext_id)
+
+        settings: Dict[str, Any] = load_settings()
+        enabled_ids: List[str] = list(settings.get("enabled_extensions", []))
+        if ext_id in enabled_ids:
+            enabled_ids.remove(ext_id)
+            settings["enabled_extensions"] = enabled_ids
+            save_settings(settings)
+            logger.info(f"Extension '{ext_id}' disabled in settings.")
+        return True
+
+    def update_extension_category(self, ext_id: str, new_category: str) -> bool:
+        # Updates the category ('type') in an extension's extension.json manifest
+        manifest: Optional[Dict[str, Any]] = self.extensions.get(ext_id)
+        if not manifest:
+            return False
+        folder_path: Path = Path(manifest["_folder"])
+        manifest_file: Path = folder_path / "extension.json"
+        if not manifest_file.is_file():
+            return False
+        try:
+            with open(manifest_file, "r", encoding="utf-8") as file_handle:
+                raw_data: Dict[str, Any] = json.load(file_handle)
+            raw_data["type"] = new_category.strip().lower()
+            with open(manifest_file, "w", encoding="utf-8") as file_handle:
+                json.dump(raw_data, file_handle, indent=4)
+            manifest["type"] = new_category.strip().lower()
+            logger.info(f"Updated extension '{ext_id}' category to '{new_category}'")
+            return True
+        except Exception as exc:
+            logger.error(f"Failed to update category for '{ext_id}': {exc}")
             return False
 
-        settings = load_settings()
-        enabled = settings.get("enabled_extensions", [])
-        if ext_name not in enabled:
-            enabled.append(ext_name)
-            settings["enabled_extensions"] = enabled
-            save_settings(settings)
-            self.logger.info(f"Extension '{ext_name}' enabled.")
-        return True
 
-    def disable_extension(self, ext_name: str) -> bool:
-        # Disables an extension by key
-        settings = load_settings()
-        enabled = settings.get("enabled_extensions", [])
-        if ext_name in enabled:
-            enabled.remove(ext_name)
-            settings["enabled_extensions"] = enabled
-            save_settings(settings)
-            self.logger.info(f"Extension '{ext_name}' disabled.")
-        return True
+    def reload_extensions(self) -> Dict[str, Any]:
+        # Cleanly deactivates active extensions, purges cached modules, re-scans disk, and re-activates enabled ones
+        logger.info("Reloading all Ethorax extensions...")
+        self.deactivate_all_active_extensions()
+        previous_ids: List[str] = list(set(list(self._loaded_modules.keys()) + list(self.extensions.keys())))
+        self._loaded_modules.clear()
+        for ext_id in previous_ids:
+            for mod_key in (
+                f"ext_{ext_id}",
+                f"extensions.{ext_id}.main",
+                f"extensions.{ext_id}.gui",
+            ):
+                sys.modules.pop(mod_key, None)
+        self.scan_extensions()
+        self.activate_all_enabled_extensions()
+        enabled_ids: List[str] = list(self.get_enabled_extensions().keys())
+        logger.info(
+            f"Extension reload completed: {len(self.extensions)} total discovered, {len(enabled_ids)} active."
+        )
+        return {
+            "total": len(self.extensions),
+            "active": len(enabled_ids),
+            "enabled_extensions": enabled_ids,
+        }
 
-    def get_active_tools(self) -> List[Dict[str, Any]]:
-        # Collects executable tool schemas from all enabled extensions
-        enabled = self.get_enabled_extensions()
-        active_tools = []
 
-        for ext_name in enabled:
-            if ext_name in self.discovered_extensions:
-                meta = self.discovered_extensions[ext_name]
-                tools = meta.get("tools", [])
-                for tool in tools:
-                    # Inject extension ownership context into tool metadata
-                    tool_entry = tool.copy()
-                    tool_entry["_extension"] = ext_name
-                    tool_entry["_persist_chat"] = meta.get("persist_chat", True)
-                    active_tools.append(tool_entry)
+class ExtensionWatcher(QObject):
+    # Emits a concise summary message when files/folders in Ethorax/extensions/ change
+    changes_detected: Signal = Signal(str)
 
-        # output example:
-        # [
-        #     {
-        #         'name': 'add_cookie',
-        #         'description': 'Add one or more cookies to the cookie jar.',
-        #         'parameters': {...},
-        #         '_extension': 'cookiejar',
-        #         '_persist_chat': True
-        #     },
-        #     {
-        #         'name'name': 'check_cookies',
-        #         'description': 'Check how many cookies are currently inside the jar.',
-        #         'parameters': {...},
-        #         '_extension': 'cookiejar',
-        #         '_persist_chat': True
-        #     }
-        # ]
-        return active_tools
+    def __init__(self, parent: Optional[QObject] = None) -> None:
+        super().__init__(parent)
+        self._watcher: Optional[QFileSystemWatcher] = None
+        self._debounce_timer: Optional[QTimer] = None
+        self._pending_paths: Set[str] = set()
+        self._known_ext_folders: Set[str] = set()
+        self._is_running: bool = False
+
+    def start(self) -> None:
+        # Starts native OS event-driven watcher (ReadDirectoryChangesW / inotify) with near-0% CPU overhead
+        if self._is_running:
+            return
+        EXTENSIONS_DIR.mkdir(parents=True, exist_ok=True)
+        self._watcher = QFileSystemWatcher(self)
+        self._watcher.directoryChanged.connect(self._on_path_event)
+        self._watcher.fileChanged.connect(self._on_path_event)
+
+        self._debounce_timer = QTimer(self)
+        self._debounce_timer.setSingleShot(True)
+        self._debounce_timer.setInterval(650)
+        self._debounce_timer.timeout.connect(self._flush_changes)
+
+        self.refresh_watched_paths()
+        self._is_running = True
+        logger.info(f"Zero-CPU ExtensionWatcher active on: {EXTENSIONS_DIR}")
+
+    def stop(self) -> None:
+        # Cleanly stops watching extension directories
+        self._is_running = False
+        if self._debounce_timer is not None:
+            self._debounce_timer.stop()
+        if self._watcher is not None:
+            existing_dirs: List[str] = self._watcher.directories()
+            if existing_dirs:
+                self._watcher.removePaths(existing_dirs)
+            existing_files: List[str] = self._watcher.files()
+            if existing_files:
+                self._watcher.removePaths(existing_files)
+            self._watcher.deleteLater()
+            self._watcher = None
+        self._pending_paths.clear()
+
+    def refresh_watched_paths(self) -> None:
+        # Synchronizes watched extension folders and key code/manifest files (ignores __pycache__)
+        if self._watcher is None:
+            return
+
+        desired_dirs: Set[str] = {str(EXTENSIONS_DIR)}
+        desired_files: Set[str] = set()
+        current_folders: Set[str] = set()
+
+        if EXTENSIONS_DIR.is_dir():
+            for entry in EXTENSIONS_DIR.iterdir():
+                if not entry.is_dir() or entry.name.startswith(".") or entry.name == "__pycache__":
+                    continue
+                current_folders.add(entry.name)
+                desired_dirs.add(str(entry))
+                for fname in ("extension.json", "main.py", "gui.py"):
+                    fpath: Path = entry / fname
+                    if fpath.is_file():
+                        desired_files.add(str(fpath))
+
+        self._known_ext_folders = current_folders
+
+        current_dirs: Set[str] = set(self._watcher.directories())
+        current_files: Set[str] = set(self._watcher.files())
+
+        to_remove_dirs: List[str] = list(current_dirs - desired_dirs)
+        if to_remove_dirs:
+            self._watcher.removePaths(to_remove_dirs)
+
+        to_add_dirs: List[str] = list(desired_dirs - current_dirs)
+        if to_add_dirs:
+            self._watcher.addPaths(to_add_dirs)
+
+        to_remove_files: List[str] = list(current_files - desired_files)
+        if to_remove_files:
+            self._watcher.removePaths(to_remove_files)
+
+        to_add_files: List[str] = list(desired_files - current_files)
+        if to_add_files:
+            self._watcher.addPaths(to_add_files)
+
+    def _on_path_event(self, changed_path: str) -> None:
+        if not self._is_running:
+            return
+        normalized: str = changed_path.replace("\\", "/")
+        if "__pycache__" in normalized or normalized.endswith(".pyc") or normalized.endswith(".tmp"):
+            return
+        self._pending_paths.add(changed_path)
+        if self._debounce_timer is not None:
+            self._debounce_timer.start()
+
+    def _flush_changes(self) -> None:
+        if not self._pending_paths:
+            return
+        changed_snapshot: List[str] = sorted(self._pending_paths)
+        self._pending_paths.clear()
+
+        # Re-register newly created or atomically replaced files
+        self.refresh_watched_paths()
+
+        affected_names: List[str] = []
+        for raw_p in changed_snapshot:
+            try:
+                rel = Path(raw_p).resolve().relative_to(EXTENSIONS_DIR.resolve())
+                parts = rel.parts
+                if parts:
+                    label: str = parts[0] if len(parts) == 1 else f"{parts[0]}/{parts[-1]}"
+                    if label not in affected_names:
+                        affected_names.append(label)
+                else:
+                    if "extensions/" not in affected_names:
+                        affected_names.append("extensions/")
+            except Exception:
+                continue
+
+        if not affected_names:
+            return
+
+        summary: str = ", ".join(affected_names[:3])
+        if len(affected_names) > 3:
+            summary += f" (+{len(affected_names) - 3} more)"
+
+        msg: str = f"Detected changes in {summary}. Click to reload extensions."
+        logger.info(f"ExtensionWatcher triggered: {msg}")
+        self.changes_detected.emit(msg)
+
+
+# Global singleton extension manager instance
+extension_manager: ExtensionManager = ExtensionManager()
+
+# Global singleton zero-CPU extension watcher (started inside QApplication lifecycle)
+extension_watcher: ExtensionWatcher = ExtensionWatcher()
