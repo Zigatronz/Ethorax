@@ -1,5 +1,6 @@
 from __future__ import annotations
 import asyncio
+import base64
 import json
 import re
 import threading
@@ -16,12 +17,15 @@ from core.chat import (
     format_system_date_context,
     format_timestamped_user_message,
 )
+from core.deep_research import deep_research_engine
 from core.extension_manager import get_userdata_path
 from core.logger import logger
 from core.notification import notification_manager
+from core.searxng import searxng_manager
 from core.settings import (
     get_configured_main_model,
     get_configured_slm_model,
+    get_configured_vlm_model,
     load_settings,
 )
 from core.toolextractor import (
@@ -29,6 +33,9 @@ from core.toolextractor import (
     is_ui_bound_tool,
     tool_extractor,
 )
+
+# Supported Discord image attachment extensions for VLM queries
+DISCORD_IMAGE_EXTENSIONS: Set[str] = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif"}
 
 
 # Default persistent configuration schema for discord_bot
@@ -151,26 +158,64 @@ def save_bot_config(config: Dict[str, Any]) -> bool:
 
 
 def split_discord_message(text: str, max_len: int = DISCORD_MAX_CHUNK_LEN) -> List[str]:
-    # Splits long responses cleanly under Discord's 2000-character message limit
-    clean: str = text.strip()
+    # Splits long Markdown responses under Discord's 2000-char limit while keeping fenced code blocks intact
+    clean: str = str(text or "").strip()
     if not clean:
         return ["(empty response)"]
     if len(clean) <= max_len:
         return [clean]
 
+    # Reserve room for closing/reopening a fenced code block if a split lands inside ```...```
+    safe_budget: int = max(200, max_len - 24)
     chunks: List[str] = []
     remaining: str = clean
-    while len(remaining) > max_len:
-        split_at: int = remaining.rfind("\n", 0, max_len)
-        if split_at < int(max_len * 0.4):
-            split_at = remaining.rfind(" ", 0, max_len)
+    open_fence_header: str = ""
+
+    while len(remaining) > safe_budget:
+        effective_budget: int = safe_budget - len(open_fence_header)
+        split_at: int = remaining.rfind("\n", 0, effective_budget)
+        if split_at < int(effective_budget * 0.4):
+            split_at = remaining.rfind(" ", 0, effective_budget)
         if split_at <= 0:
-            split_at = max_len
-        chunks.append(remaining[:split_at].rstrip())
-        remaining = remaining[split_at:].lstrip()
+            split_at = effective_budget
+
+        piece: str = remaining[:split_at].rstrip()
+        remaining = remaining[split_at:].lstrip("\n")
+
+        if open_fence_header:
+            piece = f"{open_fence_header}\n{piece}"
+
+        # Track whether a fenced code block remains open at the end of this chunk
+        active_fence: str = ""
+        for line in piece.splitlines():
+            stripped_ln: str = line.strip()
+            if stripped_ln.startswith("```"):
+                if active_fence:
+                    active_fence = ""
+                else:
+                    active_fence = stripped_ln
+
+        if active_fence:
+            piece = f"{piece}\n```"
+            open_fence_header = active_fence
+        else:
+            open_fence_header = ""
+
+        chunks.append(piece)
+
     if remaining:
-        chunks.append(remaining)
+        final_piece: str = f"{open_fence_header}\n{remaining}" if open_fence_header else remaining
+        chunks.append(final_piece)
     return chunks
+
+
+def _is_image_attachment(attachment: Any) -> bool:
+    # Returns True if a Discord Attachment object represents an image file
+    content_type: str = str(getattr(attachment, "content_type", "") or "").lower()
+    if content_type.startswith("image/"):
+        return True
+    filename: str = str(getattr(attachment, "filename", "") or "").lower()
+    return Path(filename).suffix in DISCORD_IMAGE_EXTENSIONS
 
 
 def _ollama_post_json(url: str, payload: Dict[str, Any], timeout: float = 120.0) -> Dict[str, Any]:
@@ -704,7 +749,9 @@ class DiscordBotService:
                 return False, "", False
 
         raw_content: str = str(message.content or "").strip()
-        if not raw_content:
+        attachments_list: List[Any] = list(getattr(message, "attachments", []) or [])
+        has_image_att: bool = any(_is_image_attachment(att) for att in attachments_list)
+        if not raw_content and not has_image_att:
             logger.debug(f"[discord_bot] Ignoring empty message content from user={author_id} in channel={ch_id}")
             return False, "", False
 
@@ -718,7 +765,10 @@ class DiscordBotService:
             return True, cmd_body, True
 
         if is_dm:
-            logger.debug(f"[discord_bot] Triggered via DM from user={author_id}: {raw_content[:120]!r}")
+            logger.debug(
+                f"[discord_bot] Triggered via DM from user={author_id} "
+                f"(has_image={has_image_att}): {raw_content[:120]!r}"
+            )
             return True, raw_content, False
 
         mention_only: bool = bool(cfg.get("mention_only_in_guilds", True))
@@ -735,14 +785,14 @@ class DiscordBotService:
                 return False, "", False
             stripped: str = raw_content.replace(mention_a, "").replace(mention_b, "").strip()
             logger.debug(
-                f"[discord_bot] Triggered via guild @mention from user={author_id} in channel={ch_id}: "
-                f"{stripped[:120]!r}"
+                f"[discord_bot] Triggered via guild @mention from user={author_id} in channel={ch_id} "
+                f"(has_image={has_image_att}): {stripped[:120]!r}"
             )
             return True, stripped, False
 
         logger.debug(
-            f"[discord_bot] Triggered via open guild channel={ch_id} from user={author_id}: "
-            f"{raw_content[:120]!r}"
+            f"[discord_bot] Triggered via open guild channel={ch_id} from user={author_id} "
+            f"(has_image={has_image_att}): {raw_content[:120]!r}"
         )
         return True, raw_content, False
 
@@ -873,6 +923,44 @@ class DiscordBotService:
                 )
                 return
 
+            if cmd_name == "research":
+                if role != "Admin":
+                    logger.warning(f"[discord_bot] RBAC denied '!research' for role={role} user={user_id}")
+                    await self._send_chunked_reply(
+                        message,
+                        "Access denied: Only **Admin** users may run Deep Research.",
+                    )
+                    return
+                if not searxng_manager.is_available():
+                    await self._send_chunked_reply(
+                        message,
+                        "Deep Research requires an active approved SearXNG instance in Ethorax Settings.",
+                    )
+                    return
+                if not cmd_rest:
+                    await self._send_chunked_reply(
+                        message,
+                        "Usage: `!research <topic or research question>`",
+                    )
+                    return
+                logger.info(f"[discord_bot] Executing Admin !research topic='{cmd_rest[:120]}'")
+                async with message.channel.typing():
+                    loop = asyncio.get_running_loop()
+                    res_obj: Dict[str, Any] = await loop.run_in_executor(
+                        None,
+                        deep_research_engine.run_research,
+                        cmd_rest,
+                        3,
+                    )
+                if str(res_obj.get("status", "")).lower() != "success":
+                    await self._send_chunked_reply(
+                        message,
+                        f"Deep Research failed: {res_obj.get('message', 'Unknown error')}",
+                    )
+                    return
+                await self._send_chunked_reply(message, str(res_obj.get("report", "No report produced.")))
+                return
+
             # If an unrecognized prefix command was sent, treat the remaining text as natural-language prompt
             logger.debug(f"[discord_bot] Unrecognized prefix '!{cmd_name}'; falling through to LLM turn.")
             if not body:
@@ -884,12 +972,45 @@ class DiscordBotService:
             await self._send_chunked_reply(message, ACCESS_DENIED_MESSAGE)
             return
 
-        if not body:
+        # Inspect Discord image attachments and enforce mandatory VLM configuration
+        image_attachments: List[Any] = [
+            att for att in list(getattr(message, "attachments", []) or [])
+            if _is_image_attachment(att)
+        ]
+        images_b64: List[str] = []
+        if image_attachments:
+            ethorax_settings: Dict[str, Any] = load_settings()
+            configured_vlm: str = get_configured_vlm_model(ethorax_settings)
+            if not configured_vlm:
+                logger.warning(
+                    f"[discord_bot] User={user_id} sent {len(image_attachments)} image(s) but vlm_model is unset."
+                )
+                await self._send_chunked_reply(
+                    message,
+                    "Image input requires a Vision Language Model (VLM) such as `moondream:latest` "
+                    "to be configured in Ethorax **Settings -> AI & Ollama**.",
+                )
+                return
+            for att in image_attachments[:4]:
+                try:
+                    raw_img_bytes: bytes = await att.read()
+                    if raw_img_bytes:
+                        images_b64.append(base64.b64encode(raw_img_bytes).decode("ascii"))
+                        logger.debug(
+                            f"[discord_bot] Encoded Discord image '{getattr(att, 'filename', 'image')}' "
+                            f"({len(raw_img_bytes)} bytes) for VLM '{configured_vlm}'."
+                        )
+                except Exception as exc:
+                    logger.error(f"[discord_bot] Failed to download Discord attachment: {exc}", exc_info=True)
+
+        if not body and not images_b64:
             await self._send_chunked_reply(
                 message,
                 f"Hello! You are authorized as **{role}**. Ask a question or type `{cfg.get('command_prefix', '!')}whoami`.",
             )
             return
+
+        effective_prompt: str = body if body else "Describe and analyze this image."
 
         async with message.channel.typing():
             loop = asyncio.get_running_loop()
@@ -897,16 +1018,17 @@ class DiscordBotService:
                 None,
                 self._run_llm_turn_sync,
                 context_key,
-                body,
+                effective_prompt,
                 role,
                 int(cfg.get("max_history_turns", 10)),
+                images_b64,
             )
 
         await self._send_chunked_reply(message, reply_text)
         total_ms: float = (time.time() - turn_start_ts) * 1000.0
         logger.debug(
             f"[discord_bot] Completed Discord message turn for context={context_key} "
-            f"in {total_ms:.1f}ms (reply_chars={len(reply_text)})"
+            f"in {total_ms:.1f}ms (reply_chars={len(reply_text)}, images={len(images_b64)})"
         )
 
     def _run_llm_turn_sync(
@@ -915,26 +1037,43 @@ class DiscordBotService:
         user_prompt: str,
         role: str,
         max_history_turns: int,
+        images_b64: Optional[List[str]] = None,
     ) -> str:
-        # Headless thread-safe Ollama /api/chat + RBAC tool execution pipeline (no QThread)
+        # Headless thread-safe Ollama /api/chat + VLM image + RBAC tool execution pipeline (no QThread)
         turn_start_ts: float = time.time()
         settings: Dict[str, Any] = load_settings()
         host: str = str(settings.get("ollama_host", "127.0.0.1"))
         port: int = int(settings.get("ollama_port", 11434))
-        main_model: str = get_configured_main_model(settings)
+        has_images: bool = bool(images_b64)
+        vlm_model: str = get_configured_vlm_model(settings)
+        if has_images and not vlm_model:
+            return (
+                "Image input requires a Vision Language Model (VLM) such as `moondream:latest` "
+                "to be configured in Ethorax Settings -> AI & Ollama."
+            )
+        active_model: str = vlm_model if has_images else get_configured_main_model(settings)
         endpoint: str = f"http://{host}:{port}/api/chat"
 
         history: List[Dict[str, Any]] = list(self._history_map.get(context_key, []))
         timestamped_prompt: str = format_timestamped_user_message(user_prompt)
-        history.append({"role": "user", "content": timestamped_prompt})
+        user_entry: Dict[str, Any] = {"role": "user", "content": timestamped_prompt}
+        if has_images and images_b64:
+            user_entry["images"] = list(images_b64)
+
+        # Keep rolling text history compact (do not retain large base64 blobs across future turns)
+        history_text_entry: Dict[str, Any] = {
+            "role": "user",
+            "content": f"{timestamped_prompt} [+{len(images_b64 or [])} image(s)]" if has_images else timestamped_prompt,
+        }
+        history.append(history_text_entry)
 
         # Keep rolling window bounded by max_history_turns (2 messages per turn)
         max_entries: int = max(2, max_history_turns * 2)
         if len(history) > max_entries:
             history = history[-max_entries:]
 
-        # Member receives ZERO tool schemas; Admin receives filtered schemas
-        allow_tools: bool = (role == "Admin")
+        # Member receives ZERO tool schemas; Admin receives filtered schemas (skip tools on pure VLM image turn)
+        allow_tools: bool = (role == "Admin") and not has_images
         candidate_schemas: List[Dict[str, Any]] = (
             _filter_candidate_tools_for_prompt(user_prompt, settings)
             if allow_tools
@@ -950,23 +1089,26 @@ class DiscordBotService:
         date_context: str = format_system_date_context()
         system_prompt: str = (
             "You are Ethorax, a local desktop AI assistant responding via Discord. "
-            "Be concise, helpful, and direct. "
+            "Be concise, helpful, and direct. Format responses using clean standard Markdown "
+            "(headings, bullet lists, tables, bold text, inline code, and fenced code blocks where appropriate). "
             f"{date_context}"
         )
         if allow_tools:
             system_prompt += " You may invoke provided tools when needed to fulfill the Admin's request."
 
         logger.debug(
-            f"[discord_bot] Starting LLM turn: context={context_key}, role={role}, model='{main_model}', "
-            f"history_msgs={len(history)}, candidate_tools={sorted(valid_tool_names)}, date_ctx='{date_context}'"
+            f"[discord_bot] Starting LLM turn: context={context_key}, role={role}, model='{active_model}', "
+            f"images={len(images_b64 or [])}, history_msgs={len(history)}, "
+            f"candidate_tools={sorted(valid_tool_names)}, date_ctx='{date_context}'"
         )
 
-        working_messages: List[Dict[str, Any]] = [{"role": "system", "content": system_prompt}] + list(history)
+        # Build working messages replacing the newest history entry with the image-bearing entry when needed
+        working_messages: List[Dict[str, Any]] = [{"role": "system", "content": system_prompt}] + list(history[:-1]) + [user_entry]
         final_reply: str = ""
 
         for step_idx in range(MAX_TOOL_CHAIN_STEPS + 1):
             payload: Dict[str, Any] = {
-                "model": main_model,
+                "model": active_model,
                 "messages": working_messages,
                 "stream": False,
                 "think": False,
@@ -981,7 +1123,7 @@ class DiscordBotService:
 
             logger.debug(
                 f"[discord_bot] LLM chain step {step_idx + 1}/{MAX_TOOL_CHAIN_STEPS + 1}: "
-                f"messages={len(working_messages)}, tools_attached={len(payload.get('tools', []))}"
+                f"model='{active_model}', messages={len(working_messages)}, tools_attached={len(payload.get('tools', []))}"
             )
             try:
                 resp_json: Dict[str, Any] = _ollama_post_json(endpoint, payload, timeout=120.0)
@@ -1065,7 +1207,7 @@ class DiscordBotService:
         self._history_map[context_key] = history
         total_turn_ms: float = (time.time() - turn_start_ts) * 1000.0
         logger.info(
-            f"[discord_bot] LLM turn finished for context={context_key} model='{main_model}' "
+            f"[discord_bot] LLM turn finished for context={context_key} model='{active_model}' "
             f"in {total_turn_ms:.1f}ms (reply_chars={len(final_reply)})"
         )
         return final_reply

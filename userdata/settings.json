@@ -4,6 +4,7 @@
     "ollama_port": 11434,
     "main_model": "qwen3:8b",
     "slm_model": "allenporter/xlam:1b",
+    "vlm_model": "moondream:latest",
     "slm_debounce_ms": 500,
     "global_hotkey": "Alt+Space",
     "log_level": "DEBUG",
@@ -16,7 +17,8 @@
     "enabled_extensions": [
         "cookiejar",
         "datetime",
-        "discord_bot"
+        "discord_bot",
+        "weather"
     ],
     "custom_categories": [
         "entertainment",
@@ -30,5 +32,9 @@
     "mesh_node_name": "ZIG-DESKTOP",
     "mesh_allowed_tools": [
         "*"
-    ]
+    ],
+    "searxng_enabled": true,
+    "searxng_url": "",
+    "searxng_approved_urls": [],
+    "searxng_denied_urls": []
 }

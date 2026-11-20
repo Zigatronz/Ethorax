@@ -3,8 +3,8 @@ import sys
 from collections import deque
 from dataclasses import dataclass, field
 from typing import Any, Callable, Deque, Dict, List, Optional, Tuple
-from PySide6.QtCore import Qt, QObject, Signal, QTimer, QEvent, QRect
-from PySide6.QtGui import QColor, QKeyEvent, QMouseEvent, QPainter, QPaintEvent, QPen
+from PySide6.QtCore import Qt, QObject, Signal, QTimer, QEvent, QRect, QSize
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QKeyEvent, QMouseEvent, QPainter, QPaintEvent, QPen
 from PySide6.QtWidgets import (
     QWidget,
     QVBoxLayout,
@@ -133,10 +133,69 @@ def get_zero_argument_tools() -> List[Dict[str, str]]:
 
 class ShadowedTitleLabel(QLabel):
     # Custom-painted title label with multi-pass dark contrast halo so text stays crisp over any desktop background
-    def __init__(self, text: str = "", parent: Optional[QWidget] = None) -> None:
+    SHADOW_PAD_X: int = 12
+    SHADOW_PAD_TOP: int = 10
+    SHADOW_PAD_BOTTOM: int = 12
+
+    def __init__(self, text: str = "", text_width: int = 576, parent: Optional[QWidget] = None) -> None:
         super().__init__(text, parent)
+        self._text_width: int = max(120, int(text_width))
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        self.setContentsMargins(18, 10, 18, 12)
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setWordWrap(True)
+        self.setContentsMargins(
+            self.SHADOW_PAD_X,
+            self.SHADOW_PAD_TOP,
+            self.SHADOW_PAD_X,
+            self.SHADOW_PAD_BOTTOM,
+        )
+        self.set_text_width(self._text_width)
+
+    def set_text_width(self, text_width: int) -> None:
+        # Sets the exact inner text wrapping width while reserving horizontal margin for shadow halo
+        self._text_width = max(120, int(text_width))
+        self.setFixedWidth(self._text_width + (self.SHADOW_PAD_X * 2))
+        self.sync_wrapped_height()
+
+    def set_title_font(self, font_px: int) -> None:
+        # Applies font directly so QFontMetrics immediately measures wrapped text accurately
+        title_font: QFont = QFont("Segoe UI")
+        title_font.setPixelSize(max(12, int(font_px)))
+        title_font.setWeight(QFont.Weight.Bold)
+        self.setFont(title_font)
+        self.setStyleSheet(
+            f"""
+            QLabel {{
+                color: #f8fafc;
+                font-family: 'Segoe UI', system-ui, sans-serif;
+                font-size: {int(font_px)}px;
+                font-weight: 700;
+                background: transparent;
+                padding: 0px;
+            }}
+            """
+        )
+        self.sync_wrapped_height()
+
+    def _compute_wrapped_height(self) -> int:
+        text_str: str = self.text() or " "
+        fm: QFontMetrics = QFontMetrics(self.font())
+        align_flags = Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap
+        bounds: QRect = fm.boundingRect(QRect(0, 0, self._text_width, 10000), align_flags, text_str)
+        return max(fm.height(), bounds.height()) + self.SHADOW_PAD_TOP + self.SHADOW_PAD_BOTTOM + 6
+
+    def sync_wrapped_height(self) -> None:
+        # Keeps widget height tightly matched to centered multi-line text so vertical anchoring stays exact
+        self.setFixedHeight(self._compute_wrapped_height())
+        self.updateGeometry()
+        self.update()
+
+    def setText(self, text: str) -> None:
+        super().setText(text)
+        self.sync_wrapped_height()
+
+    def sizeHint(self) -> QSize:
+        return QSize(self._text_width + (self.SHADOW_PAD_X * 2), self._compute_wrapped_height())
 
     def paintEvent(self, event: QPaintEvent) -> None:
         text_str: str = self.text()
@@ -149,7 +208,7 @@ class ShadowedTitleLabel(QLabel):
         painter.setFont(self.font())
 
         rect: QRect = self.contentsRect()
-        align_flags = Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextSingleLine
+        align_flags = Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap
 
         # Layer 1: Wide soft ambient dark glow behind text to separate it from bright desktop windows
         ambient_offsets: List[Tuple[int, int, int]] = [
@@ -185,6 +244,10 @@ class ShadowedTitleLabel(QLabel):
 
 
 class QuickLaunchWindow(QWidget):
+    # Base width of the Quick Launch input card; title text width is strictly 1.2x this width
+    INPUT_BOX_WIDTH: int = 480
+    LABEL_TEXT_WIDTH_RATIO: float = 1.2
+
     # Emits (tool_name) when a zero-argument tool is chosen
     tool_selected: Signal = Signal(str)
     # Emits (prompt_text) when freeform unmatched prompt should hand off to Chat GUI
@@ -212,6 +275,10 @@ class QuickLaunchWindow(QWidget):
 
         self._init_ui()
 
+    def _get_label_text_width(self) -> int:
+        # Computes label text width as input box width * 1.2
+        return int(round(self.INPUT_BOX_WIDTH * self.LABEL_TEXT_WIDTH_RATIO))
+
     def _init_ui(self) -> None:
         self._outer_layout: QVBoxLayout = QVBoxLayout(self)
         self._outer_layout.setContentsMargins(0, self._anchor_top_margin, 0, 0)
@@ -221,32 +288,24 @@ class QuickLaunchWindow(QWidget):
         self._center_col.setSpacing(22)
         self._center_col.setAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop)
 
-        # Header Question ("What’s on your mind?" or custom question) with multi-pass high-contrast shadow
-        self.lbl_question: ShadowedTitleLabel = ShadowedTitleLabel("What’s on your mind?")
-        self.lbl_question.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.lbl_question.setStyleSheet(
-            """
-            QLabel {
-                color: #f8fafc;
-                font-family: 'Segoe UI', system-ui, sans-serif;
-                font-size: 32px;
-                font-weight: 700;
-                background: transparent;
-                padding: 8px 18px 10px 18px;
-            }
-            """
+        # Header Question ("What’s on your mind?" or custom question) centered at 1.2x input box width
+        self.lbl_question: ShadowedTitleLabel = ShadowedTitleLabel(
+            "What’s on your mind?",
+            text_width=self._get_label_text_width(),
         )
+        self.lbl_question.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_question.set_title_font(32)
         question_shadow: QGraphicsDropShadowEffect = QGraphicsDropShadowEffect(self)
         question_shadow.setBlurRadius(28)
         question_shadow.setColor(QColor(0, 0, 0, 245))
         question_shadow.setOffset(0, 5)
         self.lbl_question.setGraphicsEffect(question_shadow)
-        self._center_col.addWidget(self.lbl_question)
+        self._center_col.addWidget(self.lbl_question, 0, Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop)
 
         # Sleek dark rounded Quick Launch card matching quick_launch.jpg
         self.box_frame: QFrame = QFrame(self)
         self.box_frame.setObjectName("quickLaunchBox")
-        self.box_frame.setFixedWidth(480)
+        self.box_frame.setFixedWidth(self.INPUT_BOX_WIDTH)
         self.box_frame.setMinimumHeight(64)
         self.box_frame.setStyleSheet(
             """
@@ -313,7 +372,7 @@ class QuickLaunchWindow(QWidget):
         screen = get_cursor_screen()
         if screen is not None:
             geom = screen.geometry()
-            self.lbl_question.adjustSize()
+            self.lbl_question.set_text_width(self._get_label_text_width())
             title_h: int = max(58, self.lbl_question.sizeHint().height())
             col_spacing: int = self._center_col.spacing()
             collapsed_box_half_h: int = max(32, self.box_frame.minimumHeight() // 2)
@@ -324,7 +383,11 @@ class QuickLaunchWindow(QWidget):
     def configure_request(self, request: QuickLaunchRequest) -> None:
         # Configures Quick Launch for either standard zero-arg tool mode or custom dialog mode
         self.current_request = request
-        self.lbl_question.setText(request.question or "What’s on your mind?")
+        q_text: str = request.question or "What’s on your mind?"
+        font_px: int = 20 if ("\n" in q_text or len(q_text) > 48) else 32
+        self.lbl_question.set_text_width(self._get_label_text_width())
+        self.lbl_question.set_title_font(font_px)
+        self.lbl_question.setText(q_text)
         self.input_edit.clear()
         if request.placeholder:
             self.input_edit.setPlaceholderText(request.placeholder)

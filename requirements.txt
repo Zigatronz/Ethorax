@@ -2,5 +2,11 @@
 PySide6>=6.6.0
 cryptography>=42.0.0
 discord.py>=2.3.0
+openmeteo-requests>=1.2.0
+requests-cache>=1.2.0
+retry-requests>=2.0.0
+curl_cffi>=0.7.0
+trafilatura>=1.12.0
+markdown>=3.6
 python-xlib>=0.33; sys_platform == 'linux'
 

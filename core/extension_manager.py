@@ -94,7 +94,7 @@ class ExtensionManager:
             return self.extensions
 
         for entry in EXTENSIONS_DIR.iterdir():
-            if not entry.is_dir():
+            if not entry.is_dir() or entry.name.startswith(".") or entry.name == "__pycache__":
                 continue
 
             manifest_path: Path = entry / "extension.json"
@@ -324,13 +324,57 @@ class ExtensionWatcher(QObject):
     # Emits a concise summary message when files/folders in Ethorax/extensions/ change
     changes_detected: Signal = Signal(str)
 
+    # Folder names and file suffixes that must always be ignored by the watcher
+    IGNORED_DIR_NAMES: Set[str] = {"__pycache__", ".git", ".pytest_cache", ".mypy_cache"}
+    IGNORED_FILE_SUFFIXES: tuple[str, ...] = (".pyc", ".pyo", ".pyd", ".tmp", ".swp", ".bak", "~")
+
     def __init__(self, parent: Optional[QObject] = None) -> None:
         super().__init__(parent)
         self._watcher: Optional[QFileSystemWatcher] = None
         self._debounce_timer: Optional[QTimer] = None
         self._pending_paths: Set[str] = set()
         self._known_ext_folders: Set[str] = set()
+        self._last_snapshot: Dict[str, tuple[int, int]] = {}
         self._is_running: bool = False
+
+    @classmethod
+    def _is_ignored_path(cls, raw_path: str) -> bool:
+        # Returns True if any path component is a cache folder or has an ignored bytecode/temp suffix
+        normalized: str = str(raw_path).replace("\\", "/")
+        parts: List[str] = [p for p in normalized.split("/") if p]
+        for part in parts:
+            if part in cls.IGNORED_DIR_NAMES or part.startswith("."):
+                return True
+        lower_path: str = normalized.lower()
+        return any(lower_path.endswith(sfx) for sfx in cls.IGNORED_FILE_SUFFIXES)
+
+    def _capture_real_snapshot(self) -> Dict[str, tuple[int, int]]:
+        # Builds a fast metadata snapshot of non-cache extension folders and code/manifest files
+        snapshot: Dict[str, tuple[int, int]] = {}
+        if not EXTENSIONS_DIR.is_dir():
+            return snapshot
+
+        for entry in EXTENSIONS_DIR.iterdir():
+            if not entry.is_dir() or entry.name in self.IGNORED_DIR_NAMES or entry.name.startswith("."):
+                continue
+            ext_key: str = f"dir:{entry.name}"
+            snapshot[ext_key] = (0, 0)
+            try:
+                for child in entry.rglob("*"):
+                    rel_parts = child.relative_to(entry).parts
+                    if any(p in self.IGNORED_DIR_NAMES or p.startswith(".") for p in rel_parts):
+                        continue
+                    if not child.is_file():
+                        continue
+                    if child.name.lower().endswith(self.IGNORED_FILE_SUFFIXES):
+                        continue
+                    stat_res = child.stat()
+                    rel_label: str = f"{entry.name}/{'/'.join(rel_parts)}"
+                    snapshot[rel_label] = (int(stat_res.st_mtime_ns), int(stat_res.st_size))
+            except Exception as exc:
+                logger.debug(f"ExtensionWatcher snapshot warning for '{entry.name}': {exc}")
+
+        return snapshot
 
     def start(self) -> None:
         # Starts native OS event-driven watcher (ReadDirectoryChangesW / inotify) with near-0% CPU overhead
@@ -347,8 +391,9 @@ class ExtensionWatcher(QObject):
         self._debounce_timer.timeout.connect(self._flush_changes)
 
         self.refresh_watched_paths()
+        self._last_snapshot = self._capture_real_snapshot()
         self._is_running = True
-        logger.info(f"Zero-CPU ExtensionWatcher active on: {EXTENSIONS_DIR}")
+        logger.info(f"Zero-CPU ExtensionWatcher active on: {EXTENSIONS_DIR} (ignoring __pycache__)")
 
     def stop(self) -> None:
         # Cleanly stops watching extension directories
@@ -367,7 +412,7 @@ class ExtensionWatcher(QObject):
         self._pending_paths.clear()
 
     def refresh_watched_paths(self) -> None:
-        # Synchronizes watched extension folders and key code/manifest files (ignores __pycache__)
+        # Synchronizes watched extension folders and key code/manifest files (strictly ignores __pycache__)
         if self._watcher is None:
             return
 
@@ -377,7 +422,7 @@ class ExtensionWatcher(QObject):
 
         if EXTENSIONS_DIR.is_dir():
             for entry in EXTENSIONS_DIR.iterdir():
-                if not entry.is_dir() or entry.name.startswith(".") or entry.name == "__pycache__":
+                if not entry.is_dir() or entry.name.startswith(".") or entry.name in self.IGNORED_DIR_NAMES:
                     continue
                 current_folders.add(entry.name)
                 desired_dirs.add(str(entry))
@@ -410,8 +455,8 @@ class ExtensionWatcher(QObject):
     def _on_path_event(self, changed_path: str) -> None:
         if not self._is_running:
             return
-        normalized: str = changed_path.replace("\\", "/")
-        if "__pycache__" in normalized or normalized.endswith(".pyc") or normalized.endswith(".tmp"):
+        if self._is_ignored_path(changed_path):
+            logger.debug(f"ExtensionWatcher ignored cache/temp path event: {changed_path}")
             return
         self._pending_paths.add(changed_path)
         if self._debounce_timer is not None:
@@ -420,29 +465,33 @@ class ExtensionWatcher(QObject):
     def _flush_changes(self) -> None:
         if not self._pending_paths:
             return
-        changed_snapshot: List[str] = sorted(self._pending_paths)
         self._pending_paths.clear()
 
         # Re-register newly created or atomically replaced files
         self.refresh_watched_paths()
 
-        affected_names: List[str] = []
-        for raw_p in changed_snapshot:
-            try:
-                rel = Path(raw_p).resolve().relative_to(EXTENSIONS_DIR.resolve())
-                parts = rel.parts
-                if parts:
-                    label: str = parts[0] if len(parts) == 1 else f"{parts[0]}/{parts[-1]}"
-                    if label not in affected_names:
-                        affected_names.append(label)
-                else:
-                    if "extensions/" not in affected_names:
-                        affected_names.append("extensions/")
-            except Exception:
-                continue
+        # Compare real non-cache file snapshot so creating/updating __pycache__ inside an extension folder is ignored
+        new_snapshot: Dict[str, tuple[int, int]] = self._capture_real_snapshot()
+        old_snapshot: Dict[str, tuple[int, int]] = self._last_snapshot
 
-        if not affected_names:
+        added_keys: Set[str] = set(new_snapshot.keys()) - set(old_snapshot.keys())
+        removed_keys: Set[str] = set(old_snapshot.keys()) - set(new_snapshot.keys())
+        modified_keys: Set[str] = {
+            k for k in (set(new_snapshot.keys()) & set(old_snapshot.keys()))
+            if new_snapshot[k] != old_snapshot[k]
+        }
+        changed_keys: List[str] = sorted(added_keys | removed_keys | modified_keys)
+
+        self._last_snapshot = new_snapshot
+        if not changed_keys:
+            logger.debug("ExtensionWatcher suppressed directory event caused solely by __pycache__/ignored files.")
             return
+
+        affected_names: List[str] = []
+        for key in changed_keys:
+            label: str = key[4:] if key.startswith("dir:") else key
+            if label not in affected_names:
+                affected_names.append(label)
 
         summary: str = ", ".join(affected_names[:3])
         if len(affected_names) > 3:

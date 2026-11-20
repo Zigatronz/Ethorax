@@ -18,6 +18,7 @@
         "ollama_port": 11434,
         "main_model": "qwen3:8b",
         "slm_model": "allenporter/xlam:1b",
+        "vlm_model": "",
         "slm_debounce_ms": 500,
         "global_hotkey": "Alt+Space",
         "log_level": "DEBUG",
@@ -33,7 +34,11 @@
         "mesh_node_name": "",
         "mesh_allowed_tools": [
             "*"
-        ]
+        ],
+        "searxng_enabled": false,
+        "searxng_url": "",
+        "searxng_approved_urls": [],
+        "searxng_denied_urls": []
     },
     "core_tools": [
         {
@@ -54,6 +59,7 @@
                                 "ollama_port",
                                 "main_model",
                                 "slm_model",
+                                "vlm_model",
                                 "slm_debounce_ms",
                                 "global_hotkey",
                                 "log_level",
@@ -63,6 +69,8 @@
                                 "notification_style",
                                 "notification_sound_enabled",
                                 "startup_splash_duration_ms",
+                                "searxng_enabled",
+                                "searxng_url",
                                 "enabled_extensions"
                             ]
                         }
@@ -88,6 +96,7 @@
                                 "ollama_port",
                                 "main_model",
                                 "slm_model",
+                                "vlm_model",
                                 "slm_debounce_ms",
                                 "global_hotkey",
                                 "log_level",
@@ -96,7 +105,9 @@
                                 "quick_launch_max_suggestions",
                                 "notification_style",
                                 "notification_sound_enabled",
-                                "startup_splash_duration_ms"
+                                "startup_splash_duration_ms",
+                                "searxng_enabled",
+                                "searxng_url"
                             ]
                         },
                         "value": {
@@ -349,6 +360,79 @@
                     "required": [
                         "target_peer",
                         "tool_name"
+                    ]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "web_search",
+                "description": "Searches the web online via the connected SearXNG instance and returns ranked results with titles, URLs, and snippets.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": {
+                            "type": "string",
+                            "description": "Search query string to look up online."
+                        },
+                        "categories": {
+                            "type": "string",
+                            "description": "Optional SearXNG category such as 'general', 'news', 'science', or 'it'."
+                        },
+                        "max_results": {
+                            "type": "integer",
+                            "description": "Maximum number of search results to return (default 6, max 12)."
+                        }
+                    },
+                    "required": [
+                        "query"
+                    ]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "fetch_webpage",
+                "description": "Fetches a webpage URL using curl_cffi and extracts clean readable Markdown using trafilatura.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "url": {
+                            "type": "string",
+                            "description": "Full HTTP or HTTPS webpage URL to fetch and extract."
+                        },
+                        "max_chars": {
+                            "type": "integer",
+                            "description": "Optional character cap for extracted Markdown (default 6000)."
+                        }
+                    },
+                    "required": [
+                        "url"
+                    ]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "deep_research",
+                "description": "Runs iterative multi-step Deep Research using SearXNG, curl_cffi webpage retrieval, trafilatura Markdown extraction, and LLM synthesis to produce a cited Markdown report.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "topic": {
+                            "type": "string",
+                            "description": "Research question or topic to investigate thoroughly online."
+                        },
+                        "max_iterations": {
+                            "type": "integer",
+                            "description": "Maximum planner-search-read iterations (default 3, max 4)."
+                        }
+                    },
+                    "required": [
+                        "topic"
                     ]
                 }
             }

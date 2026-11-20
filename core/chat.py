@@ -1,4 +1,5 @@
 from __future__ import annotations
+import base64
 import json
 import re
 import time
@@ -23,8 +24,12 @@ BASE_DIR: Path = Path(__file__).resolve().parent.parent
 # Path to the persistent history folder
 HISTORY_DIR: Path = BASE_DIR / "userdata" / "history"
 
-# Ensure history directory exists
+# Directory for persisted chat image attachments
+ATTACHMENTS_DIR: Path = HISTORY_DIR / "attachments"
+
+# Ensure history and attachments directories exist
 HISTORY_DIR.mkdir(parents=True, exist_ok=True)
+ATTACHMENTS_DIR.mkdir(parents=True, exist_ok=True)
 
 # Global pool of background threads to prevent premature C++ QThread destruction while running
 _ACTIVE_KEEP_ALIVE_THREADS: Set[QThread] = set()
@@ -32,11 +37,43 @@ _ACTIVE_KEEP_ALIVE_THREADS: Set[QThread] = set()
 # Base system instruction template for desktop Ethorax sessions
 DEFAULT_SYSTEM_BASE_PROMPT: str = (
     "You are Ethorax, a desktop AI command launcher. "
-    "Provide concise, direct answers and use provided tools when appropriate. "
+    "Provide concise, direct answers formatted in clean standard Markdown "
+    "(headings, bullet lists, tables, bold text, inline code, and fenced code blocks where helpful), "
+    "and use provided tools when appropriate. "
     "For conditional requests (such as checking the current time before sending a notification), "
     "first call the check tool (e.g. get_current_datetime), inspect its returned output, "
     "and then call the action tool (e.g. send_notification) if and only if the condition is met."
 )
+
+
+def save_chat_image_bytes(image_bytes: bytes, ext: str = "png") -> str:
+    # Persists attached/pasted/dropped image bytes under userdata/history/attachments and returns its path
+    clean_ext: str = re.sub(r"[^a-z0-9]", "", str(ext or "png").lower()) or "png"
+    if clean_ext == "jpeg":
+        clean_ext = "jpg"
+    ATTACHMENTS_DIR.mkdir(parents=True, exist_ok=True)
+    filename: str = f"img_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:8]}.{clean_ext}"
+    target: Path = ATTACHMENTS_DIR / filename
+    with open(target, "wb") as fh:
+        fh.write(image_bytes)
+    logger.debug(f"Saved chat image attachment ({len(image_bytes)} bytes) to {target}")
+    return str(target)
+
+
+def encode_image_path_to_base64(path_str: str) -> Optional[str]:
+    # Reads an image file from disk and encodes it as raw base64 for Ollama VLM /api/chat payloads
+    try:
+        img_path: Path = Path(str(path_str or "").strip())
+        if not img_path.is_file():
+            logger.warning(f"Chat image attachment not found on disk: {img_path}")
+            return None
+        raw_bytes: bytes = img_path.read_bytes()
+        if not raw_bytes:
+            return None
+        return base64.b64encode(raw_bytes).decode("ascii")
+    except Exception as exc:
+        logger.error(f"Failed to encode image '{path_str}' to base64: {exc}")
+        return None
 
 
 def format_system_date_context(now: Optional[datetime] = None) -> str:
@@ -401,6 +438,22 @@ class OllamaChatWorker(QThread):
             }
             if role == "assistant" and msg.get("tool_calls"):
                 entry["tool_calls"] = msg["tool_calls"]
+            # Attach base64 images for VLM requests when image_paths or raw base64 images are present
+            encoded_images: List[str] = []
+            raw_imgs = msg.get("images")
+            if isinstance(raw_imgs, list):
+                for b64_item in raw_imgs:
+                    s_item: str = str(b64_item or "").strip()
+                    if s_item:
+                        encoded_images.append(s_item)
+            raw_paths = msg.get("image_paths")
+            if isinstance(raw_paths, list):
+                for p_item in raw_paths:
+                    b64_str: Optional[str] = encode_image_path_to_base64(str(p_item))
+                    if b64_str:
+                        encoded_images.append(b64_str)
+            if encoded_images:
+                entry["images"] = encoded_images
             clean_messages.append(entry)
 
         if not has_system:

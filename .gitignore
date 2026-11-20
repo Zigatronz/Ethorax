@@ -1,1 +1,4 @@
 /userdata/extensions
+*__pycache__*
+*.log
+/userdata/history

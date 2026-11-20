@@ -97,6 +97,7 @@ def get_default_settings() -> Dict[str, Any]:
         "ollama_port": 11434,
         "main_model": "qwen3:8b",
         "slm_model": "allenporter/xlam:1b",
+        "vlm_model": "",
         "slm_debounce_ms": 500,
         "global_hotkey": "Alt+Space",
         "log_level": "DEBUG",
@@ -106,13 +107,17 @@ def get_default_settings() -> Dict[str, Any]:
         "startup_splash_duration_ms": 1000,
         "notification_style": "ethorax",
         "notification_sound_enabled": True,
-        "enabled_extensions": ["datetime", "cookiejar", "discord_bot"],
+        "enabled_extensions": ["datetime", "cookiejar", "discord_bot", "weather"],
         "custom_categories": ["entertainment", "utility", "productivity", "system"],
         "mesh_enabled": True,
         "mesh_discovery_enabled": True,
         "mesh_node_id": "",
         "mesh_node_name": socket.gethostname() if hasattr(socket, "gethostname") else "Ethorax-Node",
         "mesh_allowed_tools": ["*"],
+        "searxng_enabled": False,
+        "searxng_url": "",
+        "searxng_approved_urls": [],
+        "searxng_denied_urls": [],
     }
     if not CONSTANTS_PATH.is_file():
         return fallback
@@ -122,7 +127,7 @@ def get_default_settings() -> Dict[str, Any]:
             defaults: Dict[str, Any] = dict(data.get("default_settings", {}))
             if not str(defaults.get("username", "")).strip():
                 defaults["username"] = os_user
-            defaults.setdefault("enabled_extensions", ["datetime", "cookiejar", "discord_bot"])
+            defaults.setdefault("enabled_extensions", ["datetime", "cookiejar", "discord_bot", "weather"])
             defaults.setdefault("custom_categories", list(data.get("extension_categories", ["entertainment", "utility", "productivity", "system"])))
             return {**fallback, **defaults}
     except Exception as exc:
@@ -166,6 +171,12 @@ def get_configured_slm_model(settings: Optional[Dict[str, Any]] = None) -> str:
     return str(get_default_settings().get("slm_model", "")).strip()
 
 
+def get_configured_vlm_model(settings: Optional[Dict[str, Any]] = None) -> str:
+    # Returns the user-configured Vision Language Model (e.g. moondream:latest); empty string means vision is disabled
+    active_settings: Dict[str, Any] = settings if settings is not None else load_settings()
+    return str(active_settings.get("vlm_model", "")).strip()
+
+
 def save_settings(new_settings: Dict[str, Any]) -> bool:
     # Persists dictionary settings to disk with 4-space indentation
     try:
@@ -198,6 +209,7 @@ def update_setting(key: str, value: Any) -> Tuple[bool, str]:
         "ollama_port",
         "main_model",
         "slm_model",
+        "vlm_model",
         "slm_debounce_ms",
         "global_hotkey",
         "log_level",
@@ -212,6 +224,10 @@ def update_setting(key: str, value: Any) -> Tuple[bool, str]:
         "mesh_node_name",
         "mesh_node_id",
         "mesh_allowed_tools",
+        "searxng_enabled",
+        "searxng_url",
+        "searxng_approved_urls",
+        "searxng_denied_urls",
     }
 
     if clean_key not in valid_keys and clean_key not in settings:
@@ -226,16 +242,24 @@ def update_setting(key: str, value: Any) -> Tuple[bool, str]:
             normalized_val = lvl
         elif clean_key in ("ollama_port", "slm_debounce_ms", "quick_launch_max_suggestions", "startup_splash_duration_ms"):
             normalized_val = max(0, int(value))
-        elif clean_key in ("new_chat_on_open", "notification_sound_enabled", "mesh_enabled", "mesh_discovery_enabled"):
+        elif clean_key in (
+            "new_chat_on_open",
+            "notification_sound_enabled",
+            "mesh_enabled",
+            "mesh_discovery_enabled",
+            "searxng_enabled",
+        ):
             if isinstance(value, bool):
                 normalized_val = value
             else:
                 normalized_val = str(value).strip().lower() in ("true", "1", "yes", "on")
-        elif clean_key == "mesh_allowed_tools":
+        elif clean_key in ("mesh_allowed_tools", "searxng_approved_urls", "searxng_denied_urls"):
             if isinstance(value, list):
                 normalized_val = [str(v).strip() for v in value if str(v).strip()]
             else:
-                normalized_val = [v.strip() for v in str(value).split(",") if v.strip()] or ["*"]
+                normalized_val = [v.strip() for v in str(value).split(",") if v.strip()]
+            if clean_key == "mesh_allowed_tools" and not normalized_val:
+                normalized_val = ["*"]
         elif clean_key == "notification_style":
             style_str: str = str(value).strip().lower()
             if style_str not in ("ethorax", "os"):
@@ -806,6 +830,7 @@ class SettingsDialog(QDialog):
             self.combo_notif_style,
             self.combo_main_model,
             self.combo_slm_model,
+            self.combo_vlm_model,
             self.combo_ext_cat_assign,
         ):
             self._style_combobox_popup(combo)
@@ -939,9 +964,15 @@ class SettingsDialog(QDialog):
         return widget
 
     def _create_models_tab(self) -> QWidget:
+        scroll: QScrollArea = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+
         widget: QWidget = QWidget()
+        widget.setStyleSheet("background: transparent;")
         layout: QVBoxLayout = QVBoxLayout(widget)
-        layout.setSpacing(12)
+        layout.setSpacing(10)
 
         host_layout: QHBoxLayout = QHBoxLayout()
         host_vbox: QVBoxLayout = QVBoxLayout()
@@ -979,6 +1010,28 @@ class SettingsDialog(QDialog):
         self.combo_slm_model.addItems(["allenporter/xlam:1b", "phi4-mini:latest", "qwen2.5:0.5b", "smollm2:1.7b"])
         layout.addWidget(self.combo_slm_model)
 
+        layout.addWidget(QLabel("Vision Language Model / VLM (Required for Image Chat & Discord Images):"))
+        self.combo_vlm_model: QComboBox = QComboBox()
+        self.combo_vlm_model.setEditable(True)
+        self.combo_vlm_model.addItems([
+            "",
+            "moondream:latest",
+            "llava:latest",
+            "qwen2.5vl:7b",
+            "llama3.2-vision:latest",
+            "minicpm-v:latest",
+        ])
+        if self.combo_vlm_model.lineEdit() is not None:
+            self.combo_vlm_model.lineEdit().setPlaceholderText("Not configured (set e.g. moondream:latest to enable images)")
+        layout.addWidget(self.combo_vlm_model)
+
+        vlm_hint: QLabel = QLabel(
+            "Image attachment, clipboard paste (Ctrl+V), drag-and-drop, and Discord image queries require a VLM configured above."
+        )
+        vlm_hint.setWordWrap(True)
+        vlm_hint.setStyleSheet("color: #94a3b8; font-size: 11px;")
+        layout.addWidget(vlm_hint)
+
         layout.addWidget(QLabel("SLM Debounce Interval (milliseconds):"))
         self.spin_debounce: QSpinBox = QSpinBox()
         self.spin_debounce.setRange(100, 3000)
@@ -986,8 +1039,66 @@ class SettingsDialog(QDialog):
         self.spin_debounce.setValue(500)
         layout.addWidget(self.spin_debounce)
 
+        # SearXNG Online Search & Deep Research Section
+        searx_frame: QFrame = QFrame()
+        searx_frame.setStyleSheet(
+            "QFrame { background-color: rgba(255, 255, 255, 0.03); "
+            "border: 1px solid rgba(56, 189, 248, 0.22); border-radius: 8px; padding: 8px; }"
+        )
+        sx_layout: QVBoxLayout = QVBoxLayout(searx_frame)
+        sx_layout.setSpacing(8)
+
+        sx_hdr: QHBoxLayout = QHBoxLayout()
+        sx_title: QLabel = QLabel("SearXNG Online Search & Deep Research")
+        sx_title.setStyleSheet("color: #38bdf8; font-size: 13px; font-weight: 700; border: none;")
+        sx_hdr.addWidget(sx_title)
+        sx_hdr.addStretch()
+
+        self.lbl_searxng_status: QLabel = QLabel("Status: Inactive")
+        self.lbl_searxng_status.setStyleSheet("color: #94a3b8; font-size: 11px; font-family: monospace; border: none;")
+        sx_hdr.addWidget(self.lbl_searxng_status)
+        sx_layout.addLayout(sx_hdr)
+
+        self.toggle_searxng_enabled: ModernToggleSwitch = ModernToggleSwitch(
+            "Enable SearXNG web search, webpage reader, and Deep Research tools"
+        )
+        sx_layout.addWidget(self.toggle_searxng_enabled)
+
+        sx_url_row: QHBoxLayout = QHBoxLayout()
+        self.edit_searxng_url: QLineEdit = QLineEdit()
+        self.edit_searxng_url.setPlaceholderText("Auto-discovered or manual URL, e.g. http://127.0.0.1:8080")
+        sx_url_row.addWidget(self.edit_searxng_url, 1)
+
+        btn_scan_searxng: QPushButton = QPushButton("Scan Localhost & LAN")
+        btn_scan_searxng.setObjectName("secondaryBtn")
+        btn_scan_searxng.clicked.connect(self._scan_searxng_now)
+        sx_url_row.addWidget(btn_scan_searxng)
+        sx_layout.addLayout(sx_url_row)
+
+        sx_note: QLabel = QLabel(
+            "Scans ports 8080, 8888, 8081, 8880, 8181 on localhost first, then LAN. "
+            "Validates via /config before requesting approval in Quick Launch."
+        )
+        sx_note.setWordWrap(True)
+        sx_note.setStyleSheet("color: #94a3b8; font-size: 11px; border: none;")
+        sx_layout.addWidget(sx_note)
+
+        layout.addWidget(searx_frame)
         layout.addStretch()
-        return widget
+
+        scroll.setWidget(widget)
+        return scroll
+
+    def _scan_searxng_now(self) -> None:
+        from core.searxng import searxng_manager
+        self.lbl_searxng_status.setText("Status: Scanning localhost & LAN...")
+        self.lbl_searxng_status.setStyleSheet("color: #f59e0b; font-size: 11px; font-family: monospace; border: none;")
+        searxng_manager.start_background_scan(force_prompt=True)
+        notification_manager.notify(
+            title="SearXNG Scan Started",
+            message="Scanning localhost and LAN for SearXNG instances...",
+            level="notify",
+        )
 
     def _create_quick_launch_tab(self) -> QWidget:
         widget: QWidget = QWidget()
@@ -1727,9 +1838,28 @@ class SettingsDialog(QDialog):
             self.combo_slm_model.addItem(slm_model)
         self.combo_slm_model.setCurrentText(slm_model)
 
+        vlm_model: str = get_configured_vlm_model(settings)
+        if vlm_model and self.combo_vlm_model.findText(vlm_model) == -1:
+            self.combo_vlm_model.addItem(vlm_model)
+        self.combo_vlm_model.setCurrentText(vlm_model)
+
         self.spin_debounce.setValue(int(settings.get("slm_debounce_ms", 500)))
         self.spin_ql_max.setValue(int(settings.get("quick_launch_max_suggestions", 5)))
         self.spin_splash_duration.setValue(int(settings.get("startup_splash_duration_ms", 1000)))
+
+        # Populate SearXNG controls & live status
+        self.toggle_searxng_enabled.setChecked(bool(settings.get("searxng_enabled", False)))
+        self.edit_searxng_url.setText(str(settings.get("searxng_url", "")).strip())
+        try:
+            from core.searxng import searxng_manager
+            if searxng_manager.is_available():
+                self.lbl_searxng_status.setText(f"● Active: {searxng_manager.get_active_url()}")
+                self.lbl_searxng_status.setStyleSheet("color: #10b981; font-size: 11px; font-family: monospace; font-weight: 700; border: none;")
+            else:
+                self.lbl_searxng_status.setText("○ Inactive")
+                self.lbl_searxng_status.setStyleSheet("color: #94a3b8; font-size: 11px; font-family: monospace; border: none;")
+        except Exception:
+            self.lbl_searxng_status.setText("○ Inactive")
 
         # Populate Mesh & Peers controls
         self.toggle_mesh_enabled.setChecked(bool(settings.get("mesh_enabled", True)))
@@ -1759,8 +1889,14 @@ class SettingsDialog(QDialog):
         current["ollama_port"] = self.spin_port.value()
         current["main_model"] = self.combo_main_model.currentText().strip() or get_configured_main_model(current)
         current["slm_model"] = self.combo_slm_model.currentText().strip() or get_configured_slm_model(current)
+        current["vlm_model"] = self.combo_vlm_model.currentText().strip()
         current["slm_debounce_ms"] = self.spin_debounce.value()
         current["quick_launch_max_suggestions"] = self.spin_ql_max.value()
+
+        searx_enabled: bool = self.toggle_searxng_enabled.isChecked()
+        searx_url: str = self.edit_searxng_url.text().strip().rstrip("/")
+        current["searxng_enabled"] = searx_enabled
+        current["searxng_url"] = searx_url
 
         current["mesh_enabled"] = self.toggle_mesh_enabled.isChecked()
         current["mesh_discovery_enabled"] = self.toggle_mesh_discovery.isChecked()
@@ -1773,6 +1909,19 @@ class SettingsDialog(QDialog):
 
         save_settings(current)
         refresh_logger_level(current["log_level"])
+
+        # Synchronize SearXNG runtime availability if toggled or manually configured
+        try:
+            from core.searxng import searxng_manager
+            ok_sx, msg_sx = searxng_manager.configure_manual_url(searx_url, enabled=searx_enabled)
+            if searx_enabled and searx_url and not ok_sx:
+                notification_manager.notify(
+                    title="SearXNG Validation Failed",
+                    message=msg_sx,
+                    level="warning",
+                )
+        except Exception as exc:
+            logger.warning(f"Failed to sync SearXNG settings: {exc}")
 
         # Synchronize Mesh identity cache and server running state live
         from core.mesh import mesh_manager

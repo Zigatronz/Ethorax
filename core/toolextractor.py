@@ -38,6 +38,13 @@ UI_BOUND_TOOL_PREFIXES: Tuple[str, ...] = (
     "show_",
 )
 
+# Core tools that are ONLY exposed when an approved SearXNG instance is available
+SEARXNG_ONLY_TOOLS: Set[str] = {
+    "web_search",
+    "fetch_webpage",
+    "deep_research",
+}
+
 
 def is_ui_bound_tool(tool_name: str) -> bool:
     # Returns True only when a tool requires Qt main-thread execution (widgets, dialogs, or app lifecycle)
@@ -147,6 +154,42 @@ def _extract_semantic_keyword_tools(prompt: str, tool_summaries: List[Dict[str, 
         ],
         "run_remote_tool": [
             "remote", "mesh", "peer", "machine", "run", "execute", "control",
+        ],
+        "web_search": [
+            "search", "web", "online", "internet", "google", "searxng", "lookup",
+            "news", "latest", "find", "article", "price", "who", "what",
+        ],
+        "fetch_webpage": [
+            "fetch", "scrape", "read", "webpage", "website", "page", "url",
+            "http", "https", "link", "summarize", "article",
+        ],
+        "deep_research": [
+            "research", "deep", "investigate", "comprehensive", "report",
+            "compare", "comparison", "analysis", "analyze", "in-depth",
+        ],
+        "get_current_weather": [
+            "weather", "temperature", "temp", "humidity", "wind", "outside",
+            "hot", "cold", "climate", "forecast", "degrees",
+        ],
+        "get_hourly_forecast": [
+            "hourly", "hour", "feels", "cloud", "clouds", "weather", "forecast",
+            "temperature", "wind", "tonight", "afternoon", "morning",
+        ],
+        "get_daily_forecast": [
+            "daily", "week", "weekly", "days", "tomorrow", "sunrise", "sunset",
+            "uv", "forecast", "weather", "min", "max",
+        ],
+        "get_rain_storm_tracking": [
+            "rain", "raining", "storm", "storms", "thunderstorm", "precipitation",
+            "shower", "showers", "umbrella", "gust", "gusts", "cape", "monsoon",
+        ],
+        "get_air_quality": [
+            "air", "aqi", "haze", "smog", "pollution", "pm25", "pm2", "pm10",
+            "dust", "ozone", "quality", "smoke", "visibility",
+        ],
+        "get_historical_weather": [
+            "historical", "history", "past", "yesterday", "last", "archive",
+            "previous", "weather", "was",
         ],
     }
 
@@ -300,8 +343,17 @@ class ToolExtractor:
         self._initialized: bool = True
 
     def get_all_tool_schemas(self) -> List[Dict[str, Any]]:
-        # Aggregates built-in core tools and enabled extension tools
-        schemas: List[Dict[str, Any]] = get_core_tool_schemas()
+        # Aggregates built-in core tools (gating SearXNG tools on live availability) and enabled extension tools
+        from core.searxng import searxng_manager
+        searxng_ready: bool = searxng_manager.is_available()
+
+        schemas: List[Dict[str, Any]] = []
+        for core_schema in get_core_tool_schemas():
+            fn_name: str = str(core_schema.get("function", {}).get("name", "")).strip()
+            if fn_name in SEARXNG_ONLY_TOOLS and not searxng_ready:
+                continue
+            schemas.append(core_schema)
+
         enabled_exts: Dict[str, Dict[str, Any]] = extension_manager.get_enabled_extensions()
 
         for ext_id, manifest in enabled_exts.items():
@@ -530,6 +582,60 @@ class ToolExtractor:
                 "status": "success",
                 "message": f"Notification dispatched ({level}): {title}",
             }, True
+
+        # Core tool: web_search (SearXNG online search; requires approved SearXNG instance)
+        if tool_name == "web_search":
+            from core.searxng import searxng_manager
+            if not searxng_manager.is_available():
+                return {
+                    "status": "error",
+                    "message": "SearXNG online search is currently disabled or unavailable.",
+                }, True
+            query_str: str = str(arguments.get("query", "")).strip()
+            try:
+                max_results: int = max(1, min(15, int(arguments.get("max_results", 6))))
+            except Exception:
+                max_results = 6
+            categories: str = str(arguments.get("categories", "general")).strip() or "general"
+            time_range: str = str(arguments.get("time_range", "")).strip()
+            return searxng_manager.search(
+                query=query_str,
+                max_results=max_results,
+                categories=categories,
+                time_range=time_range,
+            ), True
+
+        # Core tool: fetch_webpage (curl_cffi + trafilatura Markdown extraction)
+        if tool_name == "fetch_webpage":
+            from core.searxng import searxng_manager
+            from core.deep_research import fetch_webpage_markdown
+            if not searxng_manager.is_available():
+                return {
+                    "status": "error",
+                    "message": "Webpage fetching requires SearXNG online search to be enabled.",
+                }, True
+            target_url: str = str(arguments.get("url", "")).strip()
+            try:
+                max_chars: int = max(500, min(20000, int(arguments.get("max_chars", 7500))))
+            except Exception:
+                max_chars = 7500
+            return fetch_webpage_markdown(target_url, max_chars=max_chars), True
+
+        # Core tool: deep_research (4-block iterative Planner -> SearXNG -> Scrape & Summarize -> Final Report)
+        if tool_name == "deep_research":
+            from core.searxng import searxng_manager
+            from core.deep_research import deep_research_engine
+            if not searxng_manager.is_available():
+                return {
+                    "status": "error",
+                    "message": "Deep Research requires an approved SearXNG instance to be active.",
+                }, True
+            topic_str: str = str(arguments.get("topic", "")).strip()
+            try:
+                max_iters: int = max(1, min(5, int(arguments.get("max_iterations", 3))))
+            except Exception:
+                max_iters = 3
+            return deep_research_engine.run_research(topic=topic_str, max_iterations=max_iters), True
 
         # Core tool: clear_chat_history
         if tool_name == "clear_chat_history":
