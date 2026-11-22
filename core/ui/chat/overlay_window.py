@@ -116,6 +116,7 @@ class ChatOverlayWindow(QWidget):
 
         self._is_processing: bool = False
         self._is_restoring_geometry: bool = False
+        self._tools_dirty: bool = False
         self._current_slm_worker: Optional[SLMFilterWorker] = None
         self._current_chat_worker: Optional[OllamaChatWorker] = None
         self._current_research_worker: Optional[DeepResearchWorker] = None
@@ -917,6 +918,9 @@ class ChatOverlayWindow(QWidget):
 
         if not created_fresh:
             self.refresh_active_view()
+        elif self._tools_dirty:
+            self._tools_dirty = False
+            self._update_tool_pills(self._candidate_tool_names)
 
         if not was_visible:
             self._restore_window_geometry()
@@ -2353,101 +2357,115 @@ class ChatOverlayWindow(QWidget):
             self._execute_main_llm_with_filtered_tools(prompt, [])
 
     def _update_tool_pills(self, active_tool_names: List[str]) -> None:
-        # Renders compact tool items for Local OR Remote machine in the Right Pane
-        clear_layout(self.tools_layout)
-
-        if self._is_remote_mode() and self._remote_state is not None:
-            all_summaries: List[Dict[str, str]] = list(self._remote_state.get("tools", []))
-        else:
-            all_summaries = tool_extractor.get_tool_summaries()
-
-        is_querying: bool = bool(self.input_field.text().strip())
-        active_set: Set[str] = set(active_tool_names) if is_querying else set()
-
-        self.lbl_tools_count.setText(f"{len(active_set)}/{len(all_summaries)} active")
-
-        if not all_summaries:
-            no_lbl: QLabel = QLabel("No extensions or tools currently enabled.")
-            no_lbl.setWordWrap(True)
-            no_lbl.setStyleSheet("color: #64748b; font-size: 11px; font-style: italic; padding: 6px;")
-            self.tools_layout.addWidget(no_lbl)
-            self.tools_layout.addStretch()
+        # Renders compact tool items in the Right Pane without transient HWND flashes
+        if not self.isVisible():
+            self._tools_dirty = True
             return
+        self._tools_dirty = False
 
-        sorted_tools = sorted(
-            all_summaries,
-            key=lambda t: (0 if t["name"] in active_set else 1, t["name"]),
-        )
+        self.tools_widget.setUpdatesEnabled(False)
+        self.tools_widget.hide()
+        try:
+            clear_layout(self.tools_layout)
 
-        for tool_info in sorted_tools:
-            name: str = tool_info["name"]
-            desc_text: str = tool_info["description"]
-            is_active: bool = name in active_set
-
-            pill_card: QFrame = QFrame()
-            pill_card.setObjectName("toolPillCard")
-            pill_card.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-            pill_card.setToolTip(f"{name}: {desc_text}")
-
-            if is_active:
-                pill_card.setStyleSheet(
-                    "QFrame#toolPillCard { background-color: rgba(56, 189, 248, 0.16); "
-                    "border: 1px solid #38bdf8; border-radius: 6px; }"
-                )
+            if self._is_remote_mode() and self._remote_state is not None:
+                all_summaries: List[Dict[str, str]] = list(self._remote_state.get("tools", []))
             else:
-                pill_card.setStyleSheet(
-                    "QFrame#toolPillCard { background-color: rgba(30, 41, 59, 0.45); "
-                    "border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 6px; }"
+                all_summaries = tool_extractor.get_tool_summaries()
+
+            is_querying: bool = bool(self.input_field.text().strip())
+            active_set: Set[str] = set(active_tool_names) if is_querying else set()
+
+            self.lbl_tools_count.setText(f"{len(active_set)}/{len(all_summaries)} active")
+
+            if not all_summaries:
+                no_lbl: QLabel = QLabel("No extensions or tools currently enabled.", self.tools_widget)
+                no_lbl.setWordWrap(True)
+                no_lbl.setStyleSheet("color: #64748b; font-size: 11px; font-style: italic; padding: 6px;")
+                self.tools_layout.addWidget(no_lbl)
+                self.tools_layout.addStretch()
+                return
+
+            sorted_tools: List[Dict[str, str]] = sorted(
+                all_summaries,
+                key=lambda t: (0 if t["name"] in active_set else 1, t["name"]),
+            )
+
+            for tool_info in sorted_tools:
+                name: str = tool_info["name"]
+                desc_text: str = tool_info["description"]
+                is_active: bool = name in active_set
+
+                pill_card: QFrame = QFrame(self.tools_widget)
+                pill_card.setObjectName("toolPillCard")
+                pill_card.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+                pill_card.setToolTip(f"{name}: {desc_text}")
+
+                if is_active:
+                    pill_card.setStyleSheet(
+                        "QFrame#toolPillCard { background-color: rgba(56, 189, 248, 0.16); "
+                        "border: 1px solid #38bdf8; border-radius: 6px; }"
+                    )
+                else:
+                    pill_card.setStyleSheet(
+                        "QFrame#toolPillCard { background-color: rgba(30, 41, 59, 0.45); "
+                        "border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 6px; }"
+                    )
+
+                p_layout: QVBoxLayout = QVBoxLayout(pill_card)
+                p_layout.setContentsMargins(7, 4, 7, 4)
+                p_layout.setSpacing(2)
+
+                title_row: QHBoxLayout = QHBoxLayout()
+                title_row.setContentsMargins(0, 0, 0, 0)
+                title_row.setSpacing(4)
+
+                name_lbl: QLabel = QLabel(name, pill_card)
+                name_lbl.setMinimumWidth(0)
+                name_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+                if is_active:
+                    name_lbl.setStyleSheet(
+                        "color: #38bdf8; font-weight: 700; font-size: 11px; background: transparent; border: none;"
+                    )
+                else:
+                    name_lbl.setStyleSheet(
+                        "color: #cbd5e1; font-weight: 600; font-size: 11px; background: transparent; border: none;"
+                    )
+                title_row.addWidget(name_lbl, 1)
+
+                badge_lbl: QLabel = QLabel(
+                    "ACTIVE" if is_active else ("PASSIVE" if not is_querying else "IDLE"),
+                    pill_card,
                 )
+                badge_lbl.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+                if is_active:
+                    badge_lbl.setStyleSheet(
+                        "background-color: #0284c7; color: #ffffff; border-radius: 3px; "
+                        "padding: 1px 4px; font-size: 8px; font-weight: 700; border: none;"
+                    )
+                else:
+                    badge_lbl.setStyleSheet(
+                        "background-color: rgba(255, 255, 255, 0.06); color: #64748b; border-radius: 3px; "
+                        "padding: 1px 4px; font-size: 8px; border: none;"
+                    )
+                title_row.addWidget(badge_lbl)
+                p_layout.addLayout(title_row)
 
-            p_layout: QVBoxLayout = QVBoxLayout(pill_card)
-            p_layout.setContentsMargins(7, 4, 7, 4)
-            p_layout.setSpacing(2)
+                if desc_text:
+                    compact_desc: str = desc_text if len(desc_text) <= 44 else desc_text[:41] + "..."
+                    desc_lbl: QLabel = QLabel(compact_desc, pill_card)
+                    desc_lbl.setWordWrap(True)
+                    desc_lbl.setMinimumWidth(0)
+                    desc_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+                    desc_lbl.setStyleSheet("color: #64748b; font-size: 9px; background: transparent; border: none;")
+                    p_layout.addWidget(desc_lbl)
 
-            title_row: QHBoxLayout = QHBoxLayout()
-            title_row.setContentsMargins(0, 0, 0, 0)
-            title_row.setSpacing(4)
+                self.tools_layout.addWidget(pill_card)
 
-            name_lbl: QLabel = QLabel(name)
-            name_lbl.setMinimumWidth(0)
-            name_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-            if is_active:
-                name_lbl.setStyleSheet(
-                    "color: #38bdf8; font-weight: 700; font-size: 11px; background: transparent; border: none;"
-                )
-            else:
-                name_lbl.setStyleSheet(
-                    "color: #cbd5e1; font-weight: 600; font-size: 11px; background: transparent; border: none;"
-                )
-            title_row.addWidget(name_lbl, 1)
-
-            badge_lbl: QLabel = QLabel("ACTIVE" if is_active else ("PASSIVE" if not is_querying else "IDLE"))
-            badge_lbl.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-            if is_active:
-                badge_lbl.setStyleSheet(
-                    "background-color: #0284c7; color: #ffffff; border-radius: 3px; "
-                    "padding: 1px 4px; font-size: 8px; font-weight: 700; border: none;"
-                )
-            else:
-                badge_lbl.setStyleSheet(
-                    "background-color: rgba(255, 255, 255, 0.06); color: #64748b; border-radius: 3px; "
-                    "padding: 1px 4px; font-size: 8px; border: none;"
-                )
-            title_row.addWidget(badge_lbl)
-            p_layout.addLayout(title_row)
-
-            if desc_text:
-                compact_desc: str = desc_text if len(desc_text) <= 44 else desc_text[:41] + "..."
-                desc_lbl: QLabel = QLabel(compact_desc)
-                desc_lbl.setWordWrap(True)
-                desc_lbl.setMinimumWidth(0)
-                desc_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-                desc_lbl.setStyleSheet("color: #64748b; font-size: 9px; background: transparent; border: none;")
-                p_layout.addWidget(desc_lbl)
-
-            self.tools_layout.addWidget(pill_card)
-
-        self.tools_layout.addStretch()
+            self.tools_layout.addStretch()
+        finally:
+            self.tools_widget.show()
+            self.tools_widget.setUpdatesEnabled(True)
 
     def _on_user_submit(self) -> None:
         # Handles user command submission: always passes user prompts to Main LLM first (VLM/PDF act as LLM tools)
@@ -3007,8 +3025,8 @@ class ChatOverlayWindow(QWidget):
         )
 
     def _open_settings_dialog(self, focus_tab: str = "general") -> None:
+        # Opens modal SettingsDialog; live sync runs once via settings_notifier.all_settings_reloaded
         dlg: SettingsDialog = SettingsDialog(self, initial_tab=focus_tab)
-        dlg.settings_saved.connect(self._on_settings_saved)
         dlg.exec()
 
     def _open_create_extension_wizard(self) -> None:
@@ -3024,7 +3042,8 @@ class ChatOverlayWindow(QWidget):
         self._apply_theme_styles()
         self.on_searxng_status_changed(searxng_manager.is_available(), searxng_manager.get_active_url())
         self._refresh_machine_dropdown()
-        self._refresh_pending_attachments_bar()
+        if self.isVisible():
+            self._refresh_pending_attachments_bar()
 
     def _matches_configured_shortcut(self, event: QKeyEvent, shortcut_text: str) -> bool:
         clean_sc: str = str(shortcut_text or "").strip()

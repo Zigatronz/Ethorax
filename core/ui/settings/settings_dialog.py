@@ -26,7 +26,6 @@ from core.notification import (
 )
 from core.ui.settings.config_store import (
     get_configured_address,
-    get_configured_coder_model,
     get_configured_main_model,
     get_configured_slm_model,
     get_configured_tool_filter_model,
@@ -276,7 +275,6 @@ class SettingsDialog(QDialog):
             self.combo_slm_model,
             self.combo_tool_filter_model,
             self.combo_vlm_model,
-            self.combo_coder_model,
             self.combo_dr_model_mode,
             self.combo_ext_cat_assign,
         ):
@@ -319,7 +317,6 @@ class SettingsDialog(QDialog):
         _populate_combo(self.combo_slm_model, include_blank=True)
         _populate_combo(self.combo_tool_filter_model, include_blank=True)
         _populate_combo(self.combo_vlm_model, include_blank=True)
-        _populate_combo(self.combo_coder_model, include_blank=True)
 
     def _scan_searxng_now(self) -> None:
         from core.searxng import searxng_manager
@@ -928,13 +925,6 @@ class SettingsDialog(QDialog):
             self.combo_vlm_model.addItem(vlm_model)
         self.combo_vlm_model.setCurrentText(vlm_model)
 
-        coder_model: str = get_configured_coder_model(settings)
-        if self.combo_coder_model.findText("") == -1:
-            self.combo_coder_model.insertItem(0, "")
-        if coder_model and self.combo_coder_model.findText(coder_model) == -1:
-            self.combo_coder_model.addItem(coder_model)
-        self.combo_coder_model.setCurrentText(coder_model)
-
         self.spin_debounce.setValue(int(settings.get("slm_debounce_ms", 500)))
         self.spin_ql_max.setValue(int(settings.get("quick_launch_max_suggestions", 5)))
         self.spin_splash_duration.setValue(int(settings.get("startup_splash_duration_ms", 1000)))
@@ -1003,7 +993,6 @@ class SettingsDialog(QDialog):
         current["slm_model"] = self.combo_slm_model.currentText().strip()
         current["tool_filter_model"] = self.combo_tool_filter_model.currentText().strip()
         current["vlm_model"] = self.combo_vlm_model.currentText().strip()
-        current["coder_model"] = self.combo_coder_model.currentText().strip()
         current["slm_debounce_ms"] = self.spin_debounce.value()
         current["quick_launch_max_suggestions"] = self.spin_ql_max.value()
 

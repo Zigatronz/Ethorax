@@ -21,12 +21,15 @@ from PySide6.QtWidgets import (
 
 
 def clear_layout(layout: QLayout) -> None:
-    # Recursively deletes all child widgets and sub-layouts to prevent UI ghosting
+    # Recursively hides and deletes child widgets without spawning top-level window flashes
     while layout.count() > 0:
         item = layout.takeAt(0)
-        widget = item.widget()
-        sub_layout = item.layout()
+        if item is None:
+            continue
+        widget: Optional[QWidget] = item.widget()
+        sub_layout: Optional[QLayout] = item.layout()
         if widget is not None:
+            widget.hide()
             widget.setParent(None)
             widget.deleteLater()
         elif sub_layout is not None:

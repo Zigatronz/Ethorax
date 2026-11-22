@@ -35,7 +35,6 @@ from core.llm.session_manager import (
 from core.llm.submodels import (
     encode_image_path_to_base64,
     generate_session_title_via_slm,
-    run_coder_model_request,
     run_vlm_image_analysis,
 )
 
@@ -54,7 +53,6 @@ __all__ = [
     "extract_pdf_markdown",
     "encode_image_path_to_base64",
     "run_vlm_image_analysis",
-    "run_coder_model_request",
     "generate_session_title_via_slm",
     "format_system_date_context",
     "build_default_system_prompt",

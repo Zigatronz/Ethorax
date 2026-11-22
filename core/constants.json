@@ -21,7 +21,6 @@
         "slm_model": "phi4-mini:latest",
         "tool_filter_model": "allenporter/xlam:1b",
         "vlm_model": "moondream:latest",
-        "coder_model": "qwen2.5-coder:7b",
         "slm_debounce_ms": 500,
         "global_hotkey": "Alt+Space",
         "shortcut_new_session": "Ctrl+N",
@@ -102,7 +101,6 @@
                                 "slm_model",
                                 "tool_filter_model",
                                 "vlm_model",
-                                "coder_model",
                                 "slm_debounce_ms",
                                 "global_hotkey",
                                 "shortcut_new_session",
@@ -180,7 +178,6 @@
                                 "slm_model",
                                 "tool_filter_model",
                                 "vlm_model",
-                                "coder_model",
                                 "slm_debounce_ms",
                                 "global_hotkey",
                                 "shortcut_new_session",
@@ -926,51 +923,133 @@
             "ui_bound": false,
             "requires": [],
             "keywords": [
-                "code",
-                "coding",
-                "program",
-                "programming",
-                "script",
-                "debug",
-                "fix",
-                "refactor",
-                "python",
-                "javascript",
-                "typescript",
-                "rust",
-                "cpp",
-                "java",
-                "sql",
-                "regex",
-                "algorithm",
-                "function",
-                "class",
-                "bug",
-                "traceback",
-                "error",
-                "coder"
+                "list",
+                "dir",
+                "directory",
+                "folder",
+                "files",
+                "tree",
+                "ls",
+                "browse",
+                "contents",
+                "explore",
+                "subfolders"
             ],
             "function": {
-                "name": "ask_coder",
-                "description": "Delegates complex programming, code generation, debugging, refactoring, or technical code review tasks to Ethorax's dedicated local Coder LLM model.",
+                "name": "list_dir",
+                "description": "Lists files and subdirectories inside a local directory path (defaults to the Ethorax workspace root if path is omitted).",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "prompt": {
+                        "path": {
                             "type": "string",
-                            "description": "Clear coding instruction, bug report, or technical specification."
+                            "description": "Directory path to list (relative to Ethorax root, '~', or an absolute filesystem path). Defaults to '.'."
                         },
-                        "language": {
-                            "type": "string",
-                            "description": "Optional target programming language (e.g., 'python', 'typescript', 'rust', 'bash')."
+                        "include_hidden": {
+                            "type": "boolean",
+                            "description": "Include dotfiles and hidden folders starting with '.' (default false)."
                         },
-                        "context_code": {
+                        "max_entries": {
+                            "type": "integer",
+                            "description": "Maximum number of items to return (default 200, max 500)."
+                        }
+                    },
+                    "required": []
+                }
+            }
+        },
+        {
+            "type": "function",
+            "ui_bound": false,
+            "requires": [],
+            "keywords": [
+                "read",
+                "file",
+                "open",
+                "view",
+                "cat",
+                "inspect",
+                "text",
+                "json",
+                "log",
+                "script",
+                "source"
+            ],
+            "function": {
+                "name": "read_file",
+                "description": "Reads the UTF-8 text content of a local file, with optional line range slicing and character limit.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {
                             "type": "string",
-                            "description": "Optional existing source code snippet or error traceback for context."
+                            "description": "Path to the file to read (relative to Ethorax root, '~', or an absolute path)."
+                        },
+                        "start_line": {
+                            "type": "integer",
+                            "description": "Optional 1-based starting line number."
+                        },
+                        "end_line": {
+                            "type": "integer",
+                            "description": "Optional 1-based inclusive ending line number."
+                        },
+                        "max_chars": {
+                            "type": "integer",
+                            "description": "Maximum characters to return (default 24000, max 100000)."
                         }
                     },
                     "required": [
-                        "prompt"
+                        "path"
+                    ]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "ui_bound": false,
+            "requires": [],
+            "keywords": [
+                "write",
+                "file",
+                "save",
+                "create",
+                "append",
+                "edit",
+                "output",
+                "export",
+                "text",
+                "json"
+            ],
+            "function": {
+                "name": "write_file",
+                "description": "Writes or appends UTF-8 text content to a local file on disk, creating parent directories if needed.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {
+                            "type": "string",
+                            "description": "Target file path (relative to Ethorax root, '~', or an absolute path)."
+                        },
+                        "content": {
+                            "type": "string",
+                            "description": "Text content to write into the file."
+                        },
+                        "mode": {
+                            "type": "string",
+                            "description": "Write mode: 'overwrite' replaces the file (default), 'append' adds to the end.",
+                            "enum": [
+                                "overwrite",
+                                "append"
+                            ]
+                        },
+                        "create_dirs": {
+                            "type": "boolean",
+                            "description": "Automatically create missing parent directories (default true)."
+                        }
+                    },
+                    "required": [
+                        "path",
+                        "content"
                     ]
                 }
             }

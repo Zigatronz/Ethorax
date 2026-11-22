@@ -7,7 +7,6 @@
     "slm_model": "phi4-mini:latest",
     "tool_filter_model": "allenporter/xlam:1b",
     "vlm_model": "moondream:latest",
-    "coder_model": "qwen2.5-coder:7b",
     "slm_debounce_ms": 500,
     "global_hotkey": "Alt+Space",
     "shortcut_new_session": "Ctrl+N",
@@ -23,8 +22,8 @@
     "notification_sound_enabled": true,
     "chat_win_width": 1176,
     "chat_win_height": 836,
-    "chat_win_offset_x": 246,
-    "chat_win_offset_y": 49,
+    "chat_win_offset_x": 389,
+    "chat_win_offset_y": 58,
     "enabled_extensions": [
         "datetime",
         "discord_bot",
@@ -59,5 +58,6 @@
     "deep_research_num_ctx": 8192,
     "deep_research_planner_temp": 0.1,
     "deep_research_report_temp": 0.25,
-    "deep_research_model_mode": "main_llm"
+    "deep_research_model_mode": "main_llm",
+    "coder_model": "qwen2.5-coder:7b"
 }

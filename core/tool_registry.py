@@ -1,13 +1,16 @@
 from __future__ import annotations
 import json
+import os
 import re
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 from core.extension_manager import extension_manager
 from core.logger import logger
 from core.notification import notification_manager, theme_manager
 from core.ui.settings.config_store import (
+    BASE_DIR,
     CONSTANTS_PATH,
     get_setting,
     load_settings,
@@ -17,6 +20,7 @@ from core.ui.settings.config_store import (
 
 # Handler signature: (arguments, context) -> (result_dict, persist_chat_bool)
 ToolHandler = Callable[[Dict[str, Any], Optional[Dict[str, Any]]], Tuple[Dict[str, Any], bool]]
+
 
 def _load_english_stopwords() -> Set[str]:
     # Loads English stopwords from the stop-words package with safe missing-dependency fallback
@@ -36,6 +40,17 @@ _STOPWORDS: Set[str] = _load_english_stopwords()
 
 # Common HTTP URL detector for automatic fetch_webpage activation
 _URL_PATTERN: re.Pattern[str] = re.compile(r"(?:https?://|www\.)\S+", re.IGNORECASE)
+
+
+def _resolve_io_path(raw_path: str) -> Path:
+    # Expands user home (~) and resolves relative paths against the Ethorax workspace root
+    clean: str = str(raw_path or "").strip()
+    if not clean or clean == ".":
+        return BASE_DIR.resolve()
+    expanded: Path = Path(clean).expanduser()
+    if expanded.is_absolute():
+        return expanded.resolve()
+    return (BASE_DIR / expanded).resolve()
 
 
 class ToolRegistry:
@@ -78,13 +93,6 @@ class ToolRegistry:
                 from core.ui.settings.config_store import get_configured_vlm_model
 
                 return bool(get_configured_vlm_model())
-            except Exception:
-                return False
-        if req_key == "coder":
-            try:
-                from core.ui.settings.config_store import get_configured_coder_model
-
-                return bool(get_configured_coder_model())
             except Exception:
                 return False
         return True
@@ -198,8 +206,12 @@ class ToolRegistry:
         all_tokens: Set[str] = set(raw_tokens)
         meaningful_tokens: Set[str] = {t for t in raw_tokens if t not in _STOPWORDS and len(t) >= 2}
         has_url: bool = bool(_URL_PATTERN.search(clean_prompt))
-        has_image_attachment: bool = "[attached image" in clean_prompt or "userdata/history/attachments/img_" in clean_prompt
-        has_pdf_attachment: bool = "[attached pdf" in clean_prompt or "userdata/history/attachments/pdf_" in clean_prompt
+        has_image_attachment: bool = (
+            "[attached image" in clean_prompt or "userdata/history/attachments/img_" in clean_prompt
+        )
+        has_pdf_attachment: bool = (
+            "[attached pdf" in clean_prompt or "userdata/history/attachments/pdf_" in clean_prompt
+        )
 
         allowed_names: Optional[Set[str]] = None
         if tool_summaries is not None:
@@ -717,16 +729,166 @@ def _handle_read_pdf(arguments: Dict[str, Any], _context: Optional[Dict[str, Any
     return extract_pdf_markdown(pdf_path=pdf_path, pages=pages_spec, max_chars=max_chars_val), True
 
 
-@register_core_tool("ask_coder", ui_bound=False)
-def _handle_ask_coder(arguments: Dict[str, Any], _context: Optional[Dict[str, Any]]) -> Tuple[Dict[str, Any], bool]:
-    from core.llm.submodels import run_coder_model_request
+@register_core_tool("list_dir", ui_bound=False)
+def _handle_list_dir(arguments: Dict[str, Any], _context: Optional[Dict[str, Any]]) -> Tuple[Dict[str, Any], bool]:
+    raw_path: str = str(arguments.get("path", ".")).strip() or "."
+    include_hidden: bool = bool(arguments.get("include_hidden", False))
+    try:
+        max_entries: int = max(1, min(500, int(arguments.get("max_entries", 200))))
+    except Exception:
+        max_entries = 200
 
-    code_prompt: str = str(arguments.get("prompt", "")).strip()
-    language_hint: str = str(arguments.get("language", "") or "").strip()
-    context_code: str = str(arguments.get("context_code", "") or "")
-    if not code_prompt:
-        return {"status": "error", "message": "Missing required 'prompt' argument."}, True
-    return run_coder_model_request(prompt=code_prompt, language=language_hint, context_code=context_code), True
+    target: Path = _resolve_io_path(raw_path)
+    if not target.exists():
+        return {"status": "error", "message": f"Directory not found: '{target}'"}, True
+    if not target.is_dir():
+        return {"status": "error", "message": f"Path is not a directory: '{target}'"}, True
+
+    entries: List[Dict[str, Any]] = []
+    truncated: bool = False
+    try:
+        with os.scandir(target) as it:
+            sorted_items = sorted(it, key=lambda e: (not e.is_dir(follow_symlinks=False), e.name.lower()))
+            for entry in sorted_items:
+                if not include_hidden and entry.name.startswith("."):
+                    continue
+                if len(entries) >= max_entries:
+                    truncated = True
+                    break
+                try:
+                    st = entry.stat(follow_symlinks=False)
+                    is_dir: bool = entry.is_dir(follow_symlinks=False)
+                    entries.append({
+                        "name": entry.name,
+                        "type": "directory" if is_dir else "file",
+                        "size_bytes": 0 if is_dir else int(st.st_size),
+                        "modified": datetime.fromtimestamp(st.st_mtime).isoformat(timespec="seconds"),
+                    })
+                except OSError as item_exc:
+                    entries.append({
+                        "name": entry.name,
+                        "type": "unknown",
+                        "error": str(item_exc),
+                    })
+    except PermissionError:
+        return {"status": "error", "message": f"Permission denied reading directory: '{target}'"}, True
+    except Exception as exc:
+        return {"status": "error", "message": f"Failed to list directory '{target}': {exc}"}, True
+
+    return {
+        "status": "success",
+        "path": str(target),
+        "count": len(entries),
+        "truncated": truncated,
+        "entries": entries,
+    }, True
+
+
+@register_core_tool("read_file", ui_bound=False)
+def _handle_read_file(arguments: Dict[str, Any], _context: Optional[Dict[str, Any]]) -> Tuple[Dict[str, Any], bool]:
+    raw_path: str = str(arguments.get("path", "")).strip()
+    if not raw_path:
+        return {"status": "error", "message": "Missing required 'path' argument."}, True
+
+    target: Path = _resolve_io_path(raw_path)
+    if not target.exists():
+        return {"status": "error", "message": f"File not found: '{target}'"}, True
+    if not target.is_file():
+        return {"status": "error", "message": f"Path is not a regular file: '{target}'"}, True
+
+    try:
+        max_chars: int = max(256, min(100000, int(arguments.get("max_chars", 24000))))
+    except Exception:
+        max_chars = 24000
+
+    start_line_raw: Any = arguments.get("start_line")
+    end_line_raw: Any = arguments.get("end_line")
+    start_line: Optional[int] = None
+    end_line: Optional[int] = None
+    try:
+        if start_line_raw is not None:
+            start_line = max(1, int(start_line_raw))
+        if end_line_raw is not None:
+            end_line = max(1, int(end_line_raw))
+    except Exception:
+        start_line = None
+        end_line = None
+
+    try:
+        raw_bytes: bytes = target.read_bytes()
+        if b"\x00" in raw_bytes[:4096]:
+            return {
+                "status": "error",
+                "path": str(target),
+                "size_bytes": len(raw_bytes),
+                "message": "Binary file detected; read_file only reads text-based files.",
+            }, True
+        text: str = raw_bytes.decode("utf-8", errors="replace")
+    except PermissionError:
+        return {"status": "error", "message": f"Permission denied reading file: '{target}'"}, True
+    except Exception as exc:
+        return {"status": "error", "message": f"Failed to read file '{target}': {exc}"}, True
+
+    lines: List[str] = text.splitlines()
+    total_lines: int = len(lines)
+    if start_line is not None or end_line is not None:
+        s_idx: int = (start_line - 1) if start_line is not None else 0
+        e_idx: int = end_line if end_line is not None else total_lines
+        selected_lines: List[str] = lines[s_idx:e_idx]
+        text = "\n".join(selected_lines)
+
+    truncated: bool = len(text) > max_chars
+    if truncated:
+        text = text[:max_chars]
+
+    return {
+        "status": "success",
+        "path": str(target),
+        "size_bytes": target.stat().st_size,
+        "total_lines": total_lines,
+        "truncated": truncated,
+        "content": text,
+    }, True
+
+
+@register_core_tool("write_file", ui_bound=False)
+def _handle_write_file(arguments: Dict[str, Any], _context: Optional[Dict[str, Any]]) -> Tuple[Dict[str, Any], bool]:
+    raw_path: str = str(arguments.get("path", "")).strip()
+    if not raw_path:
+        return {"status": "error", "message": "Missing required 'path' argument."}, True
+
+    content: str = str(arguments.get("content", ""))
+    mode: str = str(arguments.get("mode", "overwrite")).strip().lower()
+    if mode not in ("overwrite", "append"):
+        return {"status": "error", "message": "Invalid 'mode'. Must be 'overwrite' or 'append'."}, True
+
+    create_dirs: bool = bool(arguments.get("create_dirs", True))
+    target: Path = _resolve_io_path(raw_path)
+
+    if target.exists() and target.is_dir():
+        return {"status": "error", "message": f"Cannot write file; path is an existing directory: '{target}'"}, True
+
+    try:
+        if create_dirs:
+            target.parent.mkdir(parents=True, exist_ok=True)
+        elif not target.parent.is_dir():
+            return {"status": "error", "message": f"Parent directory does not exist: '{target.parent}'"}, True
+
+        file_mode: str = "a" if mode == "append" else "w"
+        with open(target, file_mode, encoding="utf-8") as fh:
+            fh.write(content)
+    except PermissionError:
+        return {"status": "error", "message": f"Permission denied writing file: '{target}'"}, True
+    except Exception as exc:
+        return {"status": "error", "message": f"Failed to write file '{target}': {exc}"}, True
+
+    return {
+        "status": "success",
+        "path": str(target),
+        "mode": mode,
+        "bytes_written": len(content.encode("utf-8")),
+        "total_size_bytes": target.stat().st_size,
+    }, True
 
 
 def _make_task_handler(t_name: str) -> ToolHandler:

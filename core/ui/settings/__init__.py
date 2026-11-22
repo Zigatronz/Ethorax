@@ -1,4 +1,5 @@
 from __future__ import annotations
+# Re-exports settings configuration helpers and notifier
 from core.ui.settings.config_store import (
     BASE_DIR,
     BRAND_WORDMARK_PATH,
@@ -9,7 +10,6 @@ from core.ui.settings.config_store import (
     detect_address_from_ip,
     get_app_metadata,
     get_configured_address,
-    get_configured_coder_model,
     get_configured_main_model,
     get_configured_slm_model,
     get_configured_tool_filter_model,
@@ -41,7 +41,6 @@ __all__ = [
     "get_configured_slm_model",
     "get_configured_tool_filter_model",
     "get_configured_vlm_model",
-    "get_configured_coder_model",
     "get_ollama_base_url",
     "get_configured_address",
     "detect_address_from_ip",

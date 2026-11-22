@@ -529,7 +529,7 @@ class EthoraxApplication:
         )
 
     def _run_startup_health_check(self) -> None:
-        # Pings Ollama daemon non-blocking and verifies all 4 core models (Main LLM, SLM, Tool Filtering, VLM)
+        # Pings Ollama daemon non-blocking and verifies the 4 core models (Main LLM, SLM, Tool Filtering, VLM)
         self.settings = load_settings()
         host: str = str(self.settings.get("ollama_host", "127.0.0.1"))
         port: int = int(self.settings.get("ollama_port", 11434))
@@ -548,7 +548,6 @@ class EthoraxApplication:
                 return
 
             from core.settings import (
-                get_configured_coder_model,
                 get_configured_main_model,
                 get_configured_slm_model,
                 get_configured_tool_filter_model,
@@ -563,7 +562,6 @@ class EthoraxApplication:
                 ("slm_model", "SLM", get_configured_slm_model(latest_settings), "phi4-mini:latest"),
                 ("tool_filter_model", "Tool Filtering Model", get_configured_tool_filter_model(latest_settings), "allenporter/xlam:1b"),
                 ("vlm_model", "Vision Model (VLM)", get_configured_vlm_model(latest_settings), "moondream:latest"),
-                ("coder_model", "Coder Model", get_configured_coder_model(latest_settings), "qwen2.5-coder:7b"),
             ]
 
             for setting_key, role_label, configured_val, default_val in required_slots:
@@ -586,7 +584,7 @@ class EthoraxApplication:
 
         self.health_worker.health_checked.connect(_on_health_result)
         self.health_worker.start()
-
+        
     def _auto_detect_address_if_blank(self) -> None:
         # Populates settings['address'] from public IP geolocation in the background if currently blank
         if get_configured_address(self.settings):
@@ -656,8 +654,8 @@ class EthoraxApplication:
         return self.app.exec()
 
     def _spawn_restarted_instance(self) -> None:
-        # Spawns a fresh detached Ethorax app.pyw process after hotkey and single-instance lock are released
-        entry_script: Path = BASE_DIR / "app.pyw"
+        # Spawns a fresh detached Ethorax process after hotkey and single-instance lock are released
+        entry_script: Path = BASE_DIR / "Ethorax.pyw" if (BASE_DIR / "Ethorax.pyw").is_file() else (BASE_DIR / "app.pyw")
         cmd: List[str] = [sys.executable, str(entry_script)]
         try:
             if sys.platform == "win32":
@@ -679,6 +677,7 @@ class EthoraxApplication:
             logger.info(f"Spawned replacement Ethorax process: {cmd}")
         except Exception as e:
             logger.error(f"Failed to respawn Ethorax during restart: {e}")
+            
     def restart_app(self) -> None:
         # Cleanly shuts down all services and launches a fresh instance of app.pyw
         self.quit_app(restart=True)

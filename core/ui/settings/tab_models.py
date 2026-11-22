@@ -109,13 +109,6 @@ def build_models_tab(dlg: Any) -> QWidget:
     vlm_hint.setStyleSheet("color: #94a3b8; font-size: 11px;")
     layout.addWidget(vlm_hint)
 
-    layout.addWidget(QLabel("Coder Model (Dedicated Programming & Debugging Tool — Default: qwen2.5-coder:7b):"))
-    dlg.combo_coder_model = QComboBox()
-    dlg.combo_coder_model.setEditable(True)
-    if dlg.combo_coder_model.lineEdit() is not None:
-        dlg.combo_coder_model.lineEdit().setPlaceholderText("e.g. qwen2.5-coder:7b")
-    layout.addWidget(dlg.combo_coder_model)
-
     layout.addWidget(QLabel("Tool Filtering Debounce Interval (milliseconds):"))
     dlg.spin_debounce = QSpinBox()
     dlg.spin_debounce.setRange(100, 3000)

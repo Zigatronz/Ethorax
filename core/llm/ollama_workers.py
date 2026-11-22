@@ -32,7 +32,6 @@ DEFAULT_SYSTEM_BASE_PROMPT: str = (
     "whenever you need to inspect or answer questions about an image. "
     "If the user attaches PDF document(s), their relative paths are listed in the message; call the 'read_pdf' tool "
     "to extract and read their Markdown contents. "
-    "For complex coding, debugging, or refactoring requests, you may delegate to the 'ask_coder' tool. "
     "Whenever the user asks personal or self-referential questions (such as their name, preferences, pets, location, or past facts), "
     "ALWAYS check <user_memory> or call 'search_memory' before answering. "
     "Whenever the user says 'remember that...', shares persistent personal facts or preferences, or corrects previous info, "

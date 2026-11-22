@@ -75,7 +75,6 @@ def get_default_settings() -> Dict[str, Any]:
         "slm_model": "phi4-mini:latest",
         "tool_filter_model": "allenporter/xlam:1b",
         "vlm_model": "moondream:latest",
-        "coder_model": "qwen2.5-coder:7b",
         "slm_debounce_ms": 500,
         "global_hotkey": "Alt+Space",
         "shortcut_new_session": "Ctrl+N",
@@ -184,14 +183,6 @@ def get_configured_vlm_model(settings: Optional[Dict[str, Any]] = None) -> str:
     return str(get_default_settings().get("vlm_model", "moondream:latest")).strip()
 
 
-def get_configured_coder_model(settings: Optional[Dict[str, Any]] = None) -> str:
-    # Returns the user-configured dedicated Coder LLM model (default qwen2.5-coder:7b; empty string disables)
-    active_settings: Dict[str, Any] = settings if settings is not None else load_settings()
-    if "coder_model" in active_settings:
-        return str(active_settings.get("coder_model", "")).strip()
-    return str(get_default_settings().get("coder_model", "qwen2.5-coder:7b")).strip()
-
-
 def get_ollama_base_url(settings: Optional[Dict[str, Any]] = None) -> str:
     # Builds the base Ollama HTTP endpoint URL from host and port settings
     active_settings: Dict[str, Any] = settings if settings is not None else load_settings()
@@ -269,7 +260,7 @@ def sync_start_with_os(enabled: bool) -> Tuple[bool, str]:
             py_exe: Path = Path(sys.executable)
             pythonw: Path = py_exe.parent / "pythonw.exe"
             target_exe: str = str(pythonw if pythonw.is_file() else py_exe)
-            app_script: str = str(BASE_DIR / "app.pyw")
+            app_script: str = str(BASE_DIR / "Ethorax.pyw") if (BASE_DIR / "Ethorax.pyw").is_file() else str(BASE_DIR / "app.pyw")
             work_dir: str = str(BASE_DIR)
 
             def _ps_escape(val: str) -> str:
@@ -313,10 +304,11 @@ def sync_start_with_os(enabled: bool) -> Tuple[bool, str]:
 
         autostart_dir.mkdir(parents=True, exist_ok=True)
         launch_sh: Path = BASE_DIR / "launch_ethorax.sh"
+        entry_file: Path = BASE_DIR / "Ethorax.pyw" if (BASE_DIR / "Ethorax.pyw").is_file() else (BASE_DIR / "app.pyw")
         if launch_sh.is_file():
             exec_cmd: str = f'/bin/bash "{launch_sh}"'
         else:
-            exec_cmd = f'"{sys.executable}" "{BASE_DIR / "app.pyw"}"'
+            exec_cmd = f'"{sys.executable}" "{entry_file}"'
 
         desktop_content: str = (
             "[Desktop Entry]\n"
@@ -374,7 +366,6 @@ def update_setting(key: str, value: Any) -> Tuple[bool, str]:
         "slm_model",
         "tool_filter_model",
         "vlm_model",
-        "coder_model",
         "slm_debounce_ms",
         "global_hotkey",
         "shortcut_new_session",

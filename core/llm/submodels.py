@@ -9,7 +9,6 @@ from typing import Any, Dict, List, Optional
 from core.llm.attachments import resolve_ethorax_path, to_ethorax_relative_path
 from core.logger import logger
 from core.ui.settings.config_store import (
-    get_configured_coder_model,
     get_configured_main_model,
     get_configured_slm_model,
     get_configured_vlm_model,
@@ -103,90 +102,6 @@ def run_vlm_image_analysis(image_path: str, question: str = "") -> Dict[str, Any
             "vlm_model": vlm_model,
             "image_path": rel_path,
             "message": f"VLM analysis failed: {exc}",
-        }
-
-
-def run_coder_model_request(
-    prompt: str,
-    language: str = "",
-    context_code: str = "",
-) -> Dict[str, Any]:
-    # Delegates programming/debugging tasks to the configured local Ollama Coder model
-    settings: Dict[str, Any] = load_settings()
-    coder_model: str = get_configured_coder_model(settings)
-    if not coder_model:
-        return {
-            "status": "error",
-            "message": (
-                "No Coder model is configured. "
-                "Please set a Coder model (e.g. qwen2.5-coder:7b) in Settings -> AI & Ollama."
-            ),
-        }
-
-    clean_prompt: str = str(prompt or "").strip()
-    if not clean_prompt:
-        return {"status": "error", "message": "Missing required 'prompt' for coder model."}
-
-    lang_hint: str = f"Target language: {language.strip()}.\n" if str(language or "").strip() else ""
-    ctx_block: str = (
-        f"\nContext Code / Traceback:\n```\n{context_code.strip()}\n```\n"
-        if str(context_code or "").strip()
-        else ""
-    )
-    user_body: str = f"{lang_hint}{clean_prompt}{ctx_block}".strip()
-
-    host: str = str(settings.get("ollama_host", "127.0.0.1"))
-    port: int = int(settings.get("ollama_port", 11434))
-    endpoint: str = f"http://{host}:{port}/api/chat"
-    payload: Dict[str, Any] = {
-        "model": coder_model,
-        "messages": [
-            {
-                "role": "system",
-                "content": (
-                    "You are Ethorax's dedicated senior software engineering Coder model. "
-                    "Produce clean, correct, production-ready code and concise technical explanations in Markdown."
-                ),
-            },
-            {
-                "role": "user",
-                "content": user_body,
-            },
-        ],
-        "stream": False,
-        "keep_alive": "10m",
-        "options": {
-            "temperature": 0.15,
-            "num_ctx": 8192,
-        },
-    }
-
-    start_ts: float = time.time()
-    logger.info(f"[Coder Tool] Calling Coder model '{coder_model}' ({len(user_body)} prompt chars)")
-    try:
-        req = urllib.request.Request(
-            endpoint,
-            data=json.dumps(payload).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=120.0) as resp:
-            resp_json: Dict[str, Any] = dict(json.loads(resp.read().decode("utf-8")))
-        reply: str = str(resp_json.get("message", {}).get("content", "")).strip()
-        reply = re.sub(r"<think>.*?</think>", "", reply, flags=re.DOTALL | re.IGNORECASE).strip()
-        elapsed_ms: float = (time.time() - start_ts) * 1000.0
-        logger.info(f"[Coder Tool] '{coder_model}' replied in {elapsed_ms:.0f}ms ({len(reply)} chars)")
-        return {
-            "status": "success",
-            "coder_model": coder_model,
-            "response": reply or "No code output returned.",
-        }
-    except Exception as exc:
-        logger.error(f"[Coder Tool] Failed calling '{coder_model}': {exc}")
-        return {
-            "status": "error",
-            "coder_model": coder_model,
-            "message": f"Coder model request failed: {exc}",
         }
 
 
