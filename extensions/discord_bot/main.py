@@ -1,11 +1,11 @@
 from __future__ import annotations
 import asyncio
-import base64
 import json
 import re
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
@@ -15,7 +15,9 @@ from core.chat import (
     _normalize_single_tool_call,
     _normalize_tool_arguments,
     format_system_date_context,
-    format_timestamped_user_message,
+    resolve_ethorax_path,
+    save_chat_image_bytes,
+    save_chat_pdf_bytes,
 )
 from core.deep_research import deep_research_engine
 from core.extension_manager import get_userdata_path
@@ -24,7 +26,7 @@ from core.notification import notification_manager
 from core.searxng import searxng_manager
 from core.settings import (
     get_configured_main_model,
-    get_configured_slm_model,
+    get_configured_tool_filter_model,
     get_configured_vlm_model,
     load_settings,
 )
@@ -215,7 +217,66 @@ def _is_image_attachment(attachment: Any) -> bool:
     if content_type.startswith("image/"):
         return True
     filename: str = str(getattr(attachment, "filename", "") or "").lower()
-    return Path(filename).suffix in DISCORD_IMAGE_EXTENSIONS
+    if Path(filename).suffix in DISCORD_IMAGE_EXTENSIONS:
+        return True
+    url_str: str = str(getattr(attachment, "url", "") or getattr(attachment, "proxy_url", "") or "")
+    if url_str:
+        url_path: str = urllib.parse.urlparse(url_str).path.lower()
+        if Path(url_path).suffix in DISCORD_IMAGE_EXTENSIONS:
+            return True
+    return False
+
+
+def _is_pdf_attachment(attachment: Any) -> bool:
+    # Returns True if a Discord Attachment object represents a PDF document
+    content_type: str = str(getattr(attachment, "content_type", "") or "").lower()
+    if "pdf" in content_type:
+        return True
+    filename: str = str(getattr(attachment, "filename", "") or "").lower()
+    if filename.endswith(".pdf"):
+        return True
+    url_str: str = str(getattr(attachment, "url", "") or "")
+    if url_str and urllib.parse.urlparse(url_str).path.lower().endswith(".pdf"):
+        return True
+    return False
+
+
+def _detect_discord_image_ext(raw_bytes: bytes, filename: str = "", content_type: str = "") -> str:
+    # Detects accurate image extension from magic bytes, content-type, or filename
+    if raw_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png"
+    if raw_bytes.startswith(b"\xff\xd8\xff"):
+        return "jpg"
+    if raw_bytes.startswith(b"RIFF") and raw_bytes[8:12] == b"WEBP":
+        return "webp"
+    if raw_bytes.startswith((b"GIF87a", b"GIF89a")):
+        return "gif"
+    ct_low: str = str(content_type or "").lower()
+    if "png" in ct_low:
+        return "png"
+    if "jpeg" in ct_low or "jpg" in ct_low:
+        return "jpg"
+    if "webp" in ct_low:
+        return "webp"
+    if "gif" in ct_low:
+        return "gif"
+    suffix: str = Path(str(filename or "image.png")).suffix.lstrip(".").lower()
+    return suffix if suffix in ("png", "jpg", "jpeg", "webp", "gif", "bmp") else "png"
+
+
+def _download_url_bytes_sync(url: str, timeout: float = 20.0) -> bytes:
+    # Fallback synchronous downloader for Discord CDN URLs if att.read() fails
+    clean_url: str = str(url or "").strip()
+    if not clean_url.lower().startswith(("http://", "https://")):
+        return b""
+    req = urllib.request.Request(
+        clean_url,
+        headers={
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read(20 * 1024 * 1024)
 
 
 def _ollama_post_json(url: str, payload: Dict[str, Any], timeout: float = 120.0) -> Dict[str, Any]:
@@ -377,9 +438,9 @@ def _filter_candidate_tools_for_prompt(prompt_text: str, settings: Dict[str, Any
 
     host: str = str(settings.get("ollama_host", "127.0.0.1"))
     port: int = int(settings.get("ollama_port", 11434))
-    slm_model: str = get_configured_slm_model(settings)
+    filter_model: str = get_configured_tool_filter_model(settings)
 
-    if slm_model:
+    if filter_model:
         try:
             catalog_lines: str = "\n".join(
                 f"- {t['name']}: {t['description']}" for t in summaries
@@ -391,7 +452,7 @@ def _filter_candidate_tools_for_prompt(prompt_text: str, settings: Dict[str, Any
                 f"User Request: {prompt_text}\nJSON:"
             )
             slm_payload: Dict[str, Any] = {
-                "model": slm_model,
+                "model": filter_model,
                 "prompt": slm_prompt,
                 "stream": False,
                 "keep_alive": "10m",
@@ -406,7 +467,7 @@ def _filter_candidate_tools_for_prompt(prompt_text: str, settings: Dict[str, Any
                 timeout=12.0,
             )
             raw_text: str = str(resp.get("response", "")).strip()
-            logger.debug(f"[discord_bot] SLM '{slm_model}' raw filter output: {raw_text!r}")
+            logger.debug(f"[discord_bot] Tool filter '{filter_model}' raw output: {raw_text!r}")
             valid_names: Set[str] = {t["name"] for t in summaries}
             arr_match = re.search(r"\[[^\]]*\]", raw_text, flags=re.DOTALL)
             if arr_match is not None:
@@ -417,7 +478,7 @@ def _filter_candidate_tools_for_prompt(prompt_text: str, settings: Dict[str, Any
                         if name_str in valid_names:
                             candidate_names.add(name_str)
         except Exception as exc:
-            logger.debug(f"[discord_bot] SLM speculative filter fallback to keywords: {exc}")
+            logger.debug(f"[discord_bot] Tool filter fallback to keywords: {exc}")
 
     elapsed_ms: float = (time.time() - start_ts) * 1000.0
     if not candidate_names:
@@ -638,6 +699,310 @@ class DiscordBotService:
             logger.error(f"[discord_bot] Failed to send message: {exc}")
             return {"status": "error", "message": f"Failed to send Discord message: {exc}"}
 
+    def list_guilds_and_channels_sync(self, guild_filter: str = "") -> Dict[str, Any]:
+        # Lists connected Discord guilds and their text channels from the running client
+        with self._lock:
+            loop = self._loop
+            client = self._client
+            connected = self._connected
+
+        if not connected or loop is None or client is None or loop.is_closed():
+            return {"status": "error", "message": "Discord Bot is currently offline."}
+
+        clean_filter: str = str(guild_filter or "").strip().lower()
+
+        async def _collect() -> Dict[str, Any]:
+            guilds_out: List[Dict[str, Any]] = []
+            for guild in list(getattr(client, "guilds", []) or []):
+                g_id: str = str(getattr(guild, "id", ""))
+                g_name: str = str(getattr(guild, "name", g_id))
+                if clean_filter and clean_filter not in g_name.lower() and clean_filter not in g_id.lower():
+                    continue
+                channels_out: List[Dict[str, Any]] = []
+                for ch in list(getattr(guild, "text_channels", []) or []):
+                    channels_out.append(
+                        {
+                            "channel_id": str(getattr(ch, "id", "")),
+                            "name": str(getattr(ch, "name", "")),
+                            "category": str(getattr(getattr(ch, "category", None), "name", "") or ""),
+                        }
+                    )
+                guilds_out.append(
+                    {
+                        "guild_id": g_id,
+                        "guild_name": g_name,
+                        "member_count": int(getattr(guild, "member_count", 0) or 0),
+                        "text_channels": channels_out,
+                    }
+                )
+            return {
+                "status": "success",
+                "guild_count": len(guilds_out),
+                "guilds": guilds_out,
+            }
+
+        try:
+            future = asyncio.run_coroutine_threadsafe(_collect(), loop)
+            return dict(future.result(timeout=15.0))
+        except Exception as exc:
+            logger.error(f"[discord_bot] Failed listing guilds/channels: {exc}")
+            return {"status": "error", "message": f"Failed listing Discord guilds/channels: {exc}"}
+
+    def read_messages_sync(
+        self,
+        target_id: str,
+        limit: int = 15,
+        target_type: str = "channel",
+    ) -> Dict[str, Any]:
+        # Reads recent messages from a Discord channel or user DM channel
+        clean_id: str = str(target_id or "").strip()
+        if not clean_id.isdigit():
+            return {"status": "error", "message": f"Invalid numeric Discord ID: '{target_id}'"}
+
+        safe_limit: int = max(1, min(50, int(limit or 15)))
+        clean_type: str = str(target_type or "channel").strip().lower()
+
+        with self._lock:
+            loop = self._loop
+            client = self._client
+            connected = self._connected
+
+        if not connected or loop is None or client is None or loop.is_closed():
+            return {"status": "error", "message": "Discord Bot is currently offline."}
+
+        async def _fetch_history() -> Dict[str, Any]:
+            numeric_id: int = int(clean_id)
+            target_channel: Any = None
+            target_label: str = clean_id
+
+            if clean_type == "user":
+                user_obj = client.get_user(numeric_id)
+                if user_obj is None:
+                    user_obj = await client.fetch_user(numeric_id)
+                if user_obj is None:
+                    return {"status": "error", "message": f"Discord user {clean_id} not found."}
+                target_channel = user_obj.dm_channel or await user_obj.create_dm()
+                target_label = f"DM:{getattr(user_obj, 'name', clean_id)}"
+            else:
+                target_channel = client.get_channel(numeric_id)
+                if target_channel is None:
+                    target_channel = await client.fetch_channel(numeric_id)
+                if target_channel is None or not hasattr(target_channel, "history"):
+                    return {"status": "error", "message": f"Discord channel {clean_id} not found or unreadable."}
+                target_label = str(getattr(target_channel, "name", clean_id))
+
+            rows: List[Dict[str, Any]] = []
+            async for msg in target_channel.history(limit=safe_limit):
+                author = getattr(msg, "author", None)
+                created_at = getattr(msg, "created_at", None)
+                att_names: List[str] = [
+                    str(getattr(a, "filename", "file")) for a in list(getattr(msg, "attachments", []) or [])
+                ]
+                rows.append(
+                    {
+                        "message_id": str(getattr(msg, "id", "")),
+                        "author_id": str(getattr(author, "id", "")) if author is not None else "",
+                        "author_name": str(getattr(author, "display_name", getattr(author, "name", "Unknown")))
+                        if author is not None
+                        else "Unknown",
+                        "timestamp": created_at.strftime("%Y-%m-%d %H:%M:%S UTC") if created_at is not None else "",
+                        "content": str(getattr(msg, "content", "") or ""),
+                        "attachments": att_names,
+                    }
+                )
+            rows.reverse()
+            return {
+                "status": "success",
+                "target_id": clean_id,
+                "target_type": clean_type,
+                "target_name": target_label,
+                "count": len(rows),
+                "messages": rows,
+            }
+
+        try:
+            future = asyncio.run_coroutine_threadsafe(_fetch_history(), loop)
+            return dict(future.result(timeout=20.0))
+        except Exception as exc:
+            logger.error(f"[discord_bot] Failed reading Discord messages: {exc}")
+            return {"status": "error", "message": f"Failed reading Discord messages: {exc}"}
+
+    def list_members_sync(
+        self,
+        guild_id: str = "",
+        search: str = "",
+        limit: int = 50,
+    ) -> Dict[str, Any]:
+        # Lists members visible in connected guilds alongside their Ethorax RBAC roles
+        with self._lock:
+            loop = self._loop
+            client = self._client
+            connected = self._connected
+
+        if not connected or loop is None or client is None or loop.is_closed():
+            return {"status": "error", "message": "Discord Bot is currently offline."}
+
+        clean_gid: str = str(guild_id or "").strip()
+        q_low: str = str(search or "").strip().lower()
+        safe_limit: int = max(1, min(200, int(limit or 50)))
+        cfg: Dict[str, Any] = load_bot_config()
+
+        async def _collect_members() -> Dict[str, Any]:
+            members_out: List[Dict[str, Any]] = []
+            for guild in list(getattr(client, "guilds", []) or []):
+                g_id: str = str(getattr(guild, "id", ""))
+                if clean_gid and g_id != clean_gid:
+                    continue
+                g_name: str = str(getattr(guild, "name", g_id))
+                for m in list(getattr(guild, "members", []) or []):
+                    m_id: str = str(getattr(m, "id", ""))
+                    u_name: str = str(getattr(m, "name", ""))
+                    d_name: str = str(getattr(m, "display_name", u_name))
+                    if q_low and q_low not in u_name.lower() and q_low not in d_name.lower() and q_low not in m_id:
+                        continue
+                    members_out.append(
+                        {
+                            "user_id": m_id,
+                            "username": u_name,
+                            "display_name": d_name,
+                            "is_bot": bool(getattr(m, "bot", False)),
+                            "guild_id": g_id,
+                            "guild_name": g_name,
+                            "ethorax_role": self.resolve_user_role(m_id, cfg),
+                        }
+                    )
+                    if len(members_out) >= safe_limit:
+                        break
+                if len(members_out) >= safe_limit:
+                    break
+            return {
+                "status": "success",
+                "count": len(members_out),
+                "members": members_out,
+            }
+
+        try:
+            future = asyncio.run_coroutine_threadsafe(_collect_members(), loop)
+            return dict(future.result(timeout=15.0))
+        except Exception as exc:
+            logger.error(f"[discord_bot] Failed listing Discord members: {exc}")
+            return {"status": "error", "message": f"Failed listing Discord members: {exc}"}
+
+    def manage_access_group(
+        self,
+        action: str = "list_groups",
+        user_id: str = "",
+        role: str = "",
+        channel_id: str = "",
+        allow_dm: Optional[bool] = None,
+        mention_only_in_guilds: Optional[bool] = None,
+        command_prefix: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        # Reads or modifies Discord Bot RBAC groups (Admin/Member) and channel/DM policies in config.json
+        clean_action: str = str(action or "list_groups").strip().lower()
+        cfg: Dict[str, Any] = load_bot_config()
+        admins: List[str] = list(cfg.get("admin_user_ids", []))
+        members: List[str] = list(cfg.get("member_user_ids", []))
+        channels: List[str] = list(cfg.get("allowed_channel_ids", []))
+
+        if clean_action == "list_groups":
+            return {
+                "status": "success",
+                "admin_user_ids": admins,
+                "member_user_ids": members,
+                "allowed_channel_ids": channels,
+                "allow_dm": bool(cfg.get("allow_dm", True)),
+                "mention_only_in_guilds": bool(cfg.get("mention_only_in_guilds", True)),
+                "command_prefix": str(cfg.get("command_prefix", "!")),
+            }
+
+        if clean_action == "set_user_role":
+            uid: str = str(user_id or "").strip()
+            target_role: str = str(role or "").strip().lower()
+            if not uid.isdigit():
+                return {"status": "error", "message": f"Valid numeric user_id is required (got '{user_id}')."}
+            admins = [x for x in admins if x != uid]
+            members = [x for x in members if x != uid]
+            if target_role == "admin":
+                admins.append(uid)
+            elif target_role == "member":
+                members.append(uid)
+            elif target_role != "guest":
+                return {"status": "error", "message": f"Invalid role '{role}'. Use 'Admin', 'Member', or 'Guest'."}
+            cfg["admin_user_ids"] = admins
+            cfg["member_user_ids"] = members
+            save_bot_config(cfg)
+            return {
+                "status": "success",
+                "message": f"Updated Discord user {uid} to role '{target_role.capitalize()}'.",
+                "admin_user_ids": admins,
+                "member_user_ids": members,
+            }
+
+        if clean_action == "remove_user":
+            uid = str(user_id or "").strip()
+            if not uid.isdigit():
+                return {"status": "error", "message": f"Valid numeric user_id is required (got '{user_id}')."}
+            admins = [x for x in admins if x != uid]
+            members = [x for x in members if x != uid]
+            cfg["admin_user_ids"] = admins
+            cfg["member_user_ids"] = members
+            save_bot_config(cfg)
+            return {
+                "status": "success",
+                "message": f"Removed Discord user {uid} from Admin and Member groups (now Guest).",
+                "admin_user_ids": admins,
+                "member_user_ids": members,
+            }
+
+        if clean_action == "add_allowed_channel":
+            cid: str = str(channel_id or "").strip()
+            if not cid.isdigit():
+                return {"status": "error", "message": f"Valid numeric channel_id is required (got '{channel_id}')."}
+            if cid not in channels:
+                channels.append(cid)
+            cfg["allowed_channel_ids"] = channels
+            save_bot_config(cfg)
+            return {
+                "status": "success",
+                "message": f"Added Discord channel {cid} to allowed channels.",
+                "allowed_channel_ids": channels,
+            }
+
+        if clean_action == "remove_allowed_channel":
+            cid = str(channel_id or "").strip()
+            if not cid.isdigit():
+                return {"status": "error", "message": f"Valid numeric channel_id is required (got '{channel_id}')."}
+            channels = [x for x in channels if x != cid]
+            cfg["allowed_channel_ids"] = channels
+            save_bot_config(cfg)
+            return {
+                "status": "success",
+                "message": f"Removed Discord channel {cid} from allowed channels.",
+                "allowed_channel_ids": channels,
+            }
+
+        if clean_action == "update_policy":
+            if allow_dm is not None:
+                cfg["allow_dm"] = bool(allow_dm)
+            if mention_only_in_guilds is not None:
+                cfg["mention_only_in_guilds"] = bool(mention_only_in_guilds)
+            if command_prefix is not None and str(command_prefix).strip():
+                cfg["command_prefix"] = str(command_prefix).strip()
+            save_bot_config(cfg)
+            return {
+                "status": "success",
+                "message": "Updated Discord Bot access policy.",
+                "allow_dm": bool(cfg.get("allow_dm", True)),
+                "mention_only_in_guilds": bool(cfg.get("mention_only_in_guilds", True)),
+                "command_prefix": str(cfg.get("command_prefix", "!")),
+            }
+
+        return {
+            "status": "error",
+            "message": f"Unsupported action '{action}'.",
+        }
+
     def _run_event_loop(self, token: str, discord_mod: Any) -> None:
         # Runs the isolated asyncio event loop with minimal gateway intents for ~0% idle CPU
         loop: asyncio.AbstractEventLoop = asyncio.new_event_loop()
@@ -750,8 +1115,10 @@ class DiscordBotService:
 
         raw_content: str = str(message.content or "").strip()
         attachments_list: List[Any] = list(getattr(message, "attachments", []) or [])
-        has_image_att: bool = any(_is_image_attachment(att) for att in attachments_list)
-        if not raw_content and not has_image_att:
+        has_media_att: bool = any(
+            _is_image_attachment(att) or _is_pdf_attachment(att) for att in attachments_list
+        )
+        if not raw_content and not has_media_att:
             logger.debug(f"[discord_bot] Ignoring empty message content from user={author_id} in channel={ch_id}")
             return False, "", False
 
@@ -767,7 +1134,7 @@ class DiscordBotService:
         if is_dm:
             logger.debug(
                 f"[discord_bot] Triggered via DM from user={author_id} "
-                f"(has_image={has_image_att}): {raw_content[:120]!r}"
+                f"(has_media={has_media_att}): {raw_content[:120]!r}"
             )
             return True, raw_content, False
 
@@ -786,13 +1153,13 @@ class DiscordBotService:
             stripped: str = raw_content.replace(mention_a, "").replace(mention_b, "").strip()
             logger.debug(
                 f"[discord_bot] Triggered via guild @mention from user={author_id} in channel={ch_id} "
-                f"(has_image={has_image_att}): {stripped[:120]!r}"
+                f"(has_media={has_media_att}): {stripped[:120]!r}"
             )
             return True, stripped, False
 
         logger.debug(
             f"[discord_bot] Triggered via open guild channel={ch_id} from user={author_id} "
-            f"(has_image={has_image_att}): {raw_content[:120]!r}"
+            f"(has_media={has_media_att}): {raw_content[:120]!r}"
         )
         return True, raw_content, False
 
@@ -950,7 +1317,6 @@ class DiscordBotService:
                         None,
                         deep_research_engine.run_research,
                         cmd_rest,
-                        3,
                     )
                 if str(res_obj.get("status", "")).lower() != "success":
                     await self._send_chunked_reply(
@@ -958,7 +1324,22 @@ class DiscordBotService:
                         f"Deep Research failed: {res_obj.get('message', 'Unknown error')}",
                     )
                     return
-                await self._send_chunked_reply(message, str(res_obj.get("report", "No report produced.")))
+                report_text: str = str(
+                    res_obj.get("report_markdown") or res_obj.get("report", "No report produced.")
+                )
+                await self._send_chunked_reply(message, report_text)
+                res_images: List[str] = list(res_obj.get("image_paths", []) or [])
+                if res_images:
+                    files_to_send: List[Any] = []
+                    for rel_img in res_images[:3]:
+                        abs_img: Path = resolve_ethorax_path(rel_img)
+                        if abs_img.is_file():
+                            files_to_send.append(discord_mod.File(str(abs_img)))
+                    if files_to_send:
+                        try:
+                            await message.channel.send(files=files_to_send)
+                        except Exception as img_exc:
+                            logger.debug(f"[discord_bot] Failed sending research images: {img_exc}")
                 return
 
             # If an unrecognized prefix command was sent, treat the remaining text as natural-language prompt
@@ -972,16 +1353,45 @@ class DiscordBotService:
             await self._send_chunked_reply(message, ACCESS_DENIED_MESSAGE)
             return
 
-        # Inspect Discord image attachments and enforce mandatory VLM configuration
-        image_attachments: List[Any] = [
-            att for att in list(getattr(message, "attachments", []) or [])
-            if _is_image_attachment(att)
-        ]
-        images_b64: List[str] = []
-        if image_attachments:
+        # Collect image and PDF attachments from current message, replied-to message, and embeds
+        source_messages: List[Any] = [message]
+        msg_ref: Any = getattr(message, "reference", None)
+        if msg_ref is not None:
+            ref_msg: Any = getattr(msg_ref, "resolved", None)
+            if ref_msg is None and getattr(msg_ref, "message_id", None):
+                try:
+                    ref_msg = await message.channel.fetch_message(int(msg_ref.message_id))
+                except Exception as ref_exc:
+                    logger.debug(f"[discord_bot] Could not fetch replied-to message: {ref_exc}")
+            if ref_msg is not None:
+                source_messages.append(ref_msg)
+
+        image_attachments: List[Any] = []
+        pdf_attachments: List[Any] = []
+        embed_image_urls: List[str] = []
+
+        for src_msg in source_messages:
+            for att in list(getattr(src_msg, "attachments", []) or []):
+                if _is_image_attachment(att):
+                    image_attachments.append(att)
+                elif _is_pdf_attachment(att):
+                    pdf_attachments.append(att)
+            for emb in list(getattr(src_msg, "embeds", []) or []):
+                emb_img = getattr(emb, "image", None)
+                emb_thumb = getattr(emb, "thumbnail", None)
+                for candidate_obj in (emb_img, emb_thumb):
+                    cand_url: str = str(getattr(candidate_obj, "url", "") or "").strip()
+                    if cand_url and cand_url.lower().startswith(("http://", "https://")) and cand_url not in embed_image_urls:
+                        embed_image_urls.append(cand_url)
+
+        saved_image_rel_paths: List[str] = []
+        saved_pdf_rel_paths: List[str] = []
+        loop = asyncio.get_running_loop()
+
+        if image_attachments or (not image_attachments and embed_image_urls):
             ethorax_settings: Dict[str, Any] = load_settings()
             configured_vlm: str = get_configured_vlm_model(ethorax_settings)
-            if not configured_vlm:
+            if image_attachments and not configured_vlm:
                 logger.warning(
                     f"[discord_bot] User={user_id} sent {len(image_attachments)} image(s) but vlm_model is unset."
                 )
@@ -991,29 +1401,85 @@ class DiscordBotService:
                     "to be configured in Ethorax **Settings -> AI & Ollama**.",
                 )
                 return
-            for att in image_attachments[:4]:
-                try:
-                    raw_img_bytes: bytes = await att.read()
-                    if raw_img_bytes:
-                        images_b64.append(base64.b64encode(raw_img_bytes).decode("ascii"))
-                        logger.debug(
-                            f"[discord_bot] Encoded Discord image '{getattr(att, 'filename', 'image')}' "
-                            f"({len(raw_img_bytes)} bytes) for VLM '{configured_vlm}'."
-                        )
-                except Exception as exc:
-                    logger.error(f"[discord_bot] Failed to download Discord attachment: {exc}", exc_info=True)
 
-        if not body and not images_b64:
+            if configured_vlm:
+                for att in image_attachments[:4]:
+                    raw_img_bytes: bytes = b""
+                    att_name: str = str(getattr(att, "filename", "image.png") or "image.png")
+                    att_ct: str = str(getattr(att, "content_type", "") or "")
+                    try:
+                        raw_img_bytes = await att.read()
+                    except Exception as read_exc:
+                        logger.warning(
+                            f"[discord_bot] att.read() failed for '{att_name}' ({read_exc}); trying CDN URL fallback."
+                        )
+                    if not raw_img_bytes:
+                        fallback_url: str = str(getattr(att, "url", "") or getattr(att, "proxy_url", "") or "")
+                        if fallback_url:
+                            try:
+                                raw_img_bytes = await loop.run_in_executor(
+                                    None,
+                                    _download_url_bytes_sync,
+                                    fallback_url,
+                                )
+                            except Exception as dl_exc:
+                                logger.error(
+                                    f"[discord_bot] CDN fallback download failed for '{att_name}': {dl_exc}"
+                                )
+                    if raw_img_bytes:
+                        ext: str = _detect_discord_image_ext(raw_img_bytes, filename=att_name, content_type=att_ct)
+                        rel_path: str = save_chat_image_bytes(raw_img_bytes, ext=ext)
+                        saved_image_rel_paths.append(rel_path)
+                        logger.info(
+                            f"[discord_bot] Saved Discord image '{att_name}' ({len(raw_img_bytes)} bytes) -> '{rel_path}'"
+                        )
+
+                if not saved_image_rel_paths and embed_image_urls:
+                    for emb_u in embed_image_urls[:2]:
+                        try:
+                            raw_emb: bytes = await loop.run_in_executor(None, _download_url_bytes_sync, emb_u)
+                            if raw_emb:
+                                ext = _detect_discord_image_ext(raw_emb, filename=urllib.parse.urlparse(emb_u).path)
+                                rel_path = save_chat_image_bytes(raw_emb, ext=ext)
+                                saved_image_rel_paths.append(rel_path)
+                                logger.info(
+                                    f"[discord_bot] Saved Discord embed image ({len(raw_emb)} bytes) -> '{rel_path}'"
+                                )
+                        except Exception as emb_exc:
+                            logger.debug(f"[discord_bot] Embed image download skipped: {emb_exc}")
+
+        for pdf_att in pdf_attachments[:3]:
+            raw_pdf: bytes = b""
+            pdf_name: str = str(getattr(pdf_att, "filename", "document.pdf") or "document.pdf")
+            try:
+                raw_pdf = await pdf_att.read()
+            except Exception as pdf_exc:
+                fallback_pdf_url: str = str(getattr(pdf_att, "url", "") or getattr(pdf_att, "proxy_url", "") or "")
+                if fallback_pdf_url:
+                    try:
+                        raw_pdf = await loop.run_in_executor(None, _download_url_bytes_sync, fallback_pdf_url)
+                    except Exception:
+                        logger.error(f"[discord_bot] Failed downloading PDF '{pdf_name}': {pdf_exc}")
+            if raw_pdf:
+                rel_pdf: str = save_chat_pdf_bytes(raw_pdf, original_name=pdf_name)
+                saved_pdf_rel_paths.append(rel_pdf)
+                logger.info(f"[discord_bot] Saved Discord PDF '{pdf_name}' ({len(raw_pdf)} bytes) -> '{rel_pdf}'")
+
+        if not body and not saved_image_rel_paths and not saved_pdf_rel_paths:
             await self._send_chunked_reply(
                 message,
                 f"Hello! You are authorized as **{role}**. Ask a question or type `{cfg.get('command_prefix', '!')}whoami`.",
             )
             return
 
-        effective_prompt: str = body if body else "Describe and analyze this image."
+        if body:
+            effective_prompt: str = body
+        elif saved_image_rel_paths:
+            effective_prompt = "Describe and analyze this image."
+        else:
+            effective_prompt = "Summarize this attached PDF document."
 
         async with message.channel.typing():
-            loop = asyncio.get_running_loop()
             reply_text: str = await loop.run_in_executor(
                 None,
                 self._run_llm_turn_sync,
@@ -1021,14 +1487,16 @@ class DiscordBotService:
                 effective_prompt,
                 role,
                 int(cfg.get("max_history_turns", 10)),
-                images_b64,
+                saved_image_rel_paths,
+                saved_pdf_rel_paths,
             )
 
         await self._send_chunked_reply(message, reply_text)
         total_ms: float = (time.time() - turn_start_ts) * 1000.0
         logger.debug(
             f"[discord_bot] Completed Discord message turn for context={context_key} "
-            f"in {total_ms:.1f}ms (reply_chars={len(reply_text)}, images={len(images_b64)})"
+            f"in {total_ms:.1f}ms (reply_chars={len(reply_text)}, "
+            f"images={len(saved_image_rel_paths)}, pdfs={len(saved_pdf_rel_paths)})"
         )
 
     def _run_llm_turn_sync(
@@ -1037,48 +1505,73 @@ class DiscordBotService:
         user_prompt: str,
         role: str,
         max_history_turns: int,
-        images_b64: Optional[List[str]] = None,
+        image_rel_paths: Optional[List[str]] = None,
+        pdf_rel_paths: Optional[List[str]] = None,
     ) -> str:
-        # Headless thread-safe Ollama /api/chat + VLM image + RBAC tool execution pipeline (no QThread)
+        # Headless thread-safe Ollama /api/chat + Main-LLM-first VLM/PDF tool + RBAC pipeline (no QThread)
         turn_start_ts: float = time.time()
         settings: Dict[str, Any] = load_settings()
         host: str = str(settings.get("ollama_host", "127.0.0.1"))
         port: int = int(settings.get("ollama_port", 11434))
-        has_images: bool = bool(images_b64)
+        has_images: bool = bool(image_rel_paths)
+        has_pdfs: bool = bool(pdf_rel_paths)
         vlm_model: str = get_configured_vlm_model(settings)
         if has_images and not vlm_model:
             return (
                 "Image input requires a Vision Language Model (VLM) such as `moondream:latest` "
                 "to be configured in Ethorax Settings -> AI & Ollama."
             )
-        active_model: str = vlm_model if has_images else get_configured_main_model(settings)
+
+        # User prompts always go to the Main LLM first; VLM and PDF readers are invoked as tools
+        active_model: str = get_configured_main_model(settings)
         endpoint: str = f"http://{host}:{port}/api/chat"
 
         history: List[Dict[str, Any]] = list(self._history_map.get(context_key, []))
-        timestamped_prompt: str = format_timestamped_user_message(user_prompt)
-        user_entry: Dict[str, Any] = {"role": "user", "content": timestamped_prompt}
-        if has_images and images_b64:
-            user_entry["images"] = list(images_b64)
+        clean_prompt: str = str(user_prompt or "").strip()
+        annotated_parts: List[str] = [clean_prompt]
+        if has_images and image_rel_paths:
+            joined_paths: str = ", ".join(image_rel_paths)
+            annotated_parts.append(
+                f"[Attached image(s): {joined_paths} — use the 'analyze_image' tool if you need to inspect them]"
+            )
+        if has_pdfs and pdf_rel_paths:
+            joined_pdfs: str = ", ".join(pdf_rel_paths)
+            annotated_parts.append(
+                f"[Attached PDF(s): {joined_pdfs} — use the 'read_pdf' tool to extract and read them]"
+            )
+        annotated_prompt: str = "\n".join(annotated_parts)
 
-        # Keep rolling text history compact (do not retain large base64 blobs across future turns)
-        history_text_entry: Dict[str, Any] = {
-            "role": "user",
-            "content": f"{timestamped_prompt} [+{len(images_b64 or [])} image(s)]" if has_images else timestamped_prompt,
-        }
-        history.append(history_text_entry)
+        history.append({"role": "user", "content": annotated_prompt})
 
         # Keep rolling window bounded by max_history_turns (2 messages per turn)
         max_entries: int = max(2, max_history_turns * 2)
         if len(history) > max_entries:
             history = history[-max_entries:]
 
-        # Member receives ZERO tool schemas; Admin receives filtered schemas (skip tools on pure VLM image turn)
-        allow_tools: bool = (role == "Admin") and not has_images
-        candidate_schemas: List[Dict[str, Any]] = (
-            _filter_candidate_tools_for_prompt(user_prompt, settings)
-            if allow_tools
-            else []
-        )
+        # Admin receives filtered Ethorax tools; Member receives analyze_image / read_pdf when media is attached
+        candidate_schemas: List[Dict[str, Any]] = []
+        if role == "Admin":
+            candidate_schemas = _filter_candidate_tools_for_prompt(clean_prompt, settings)
+            existing_names: Set[str] = {
+                str(s.get("function", {}).get("name", "")).strip()
+                for s in candidate_schemas
+                if isinstance(s, dict)
+            }
+            if has_images and "analyze_image" not in existing_names:
+                candidate_schemas.extend(tool_extractor.filter_schemas_by_names(["analyze_image"]))
+                existing_names.add("analyze_image")
+            if has_pdfs and "read_pdf" not in existing_names:
+                candidate_schemas.extend(tool_extractor.filter_schemas_by_names(["read_pdf"]))
+        else:
+            media_tools: List[str] = []
+            if has_images:
+                media_tools.append("analyze_image")
+            if has_pdfs:
+                media_tools.append("read_pdf")
+            if media_tools:
+                candidate_schemas = tool_extractor.filter_schemas_by_names(media_tools)
+
+        allow_tools: bool = len(candidate_schemas) > 0
         valid_tool_names: Set[str] = {
             str(s.get("function", {}).get("name", "")).strip()
             for s in candidate_schemas
@@ -1087,23 +1580,37 @@ class DiscordBotService:
 
         # Include ONLY current date and day of week in system prompt so Ollama's KV cache stays valid all day
         date_context: str = format_system_date_context()
+        owner_name: str = str(settings.get("username", "")).strip() or "the user"
         system_prompt: str = (
-            "You are Ethorax, a local desktop AI assistant responding via Discord. "
+            f"Your name is Ethorax, a local desktop AI assistant responding via Discord. "
+            f"The Ethorax workstation owner's name is '{owner_name}'. "
+            "Never confuse your assistant name (Ethorax) with the user's personal name. "
             "Be concise, helpful, and direct. Format responses using clean standard Markdown "
             "(headings, bullet lists, tables, bold text, inline code, and fenced code blocks where appropriate). "
             f"{date_context}"
         )
         if allow_tools:
-            system_prompt += " You may invoke provided tools when needed to fulfill the Admin's request."
+            if role == "Admin":
+                system_prompt += " You may invoke provided tools when needed to fulfill the Admin's request."
+            else:
+                system_prompt += " You may invoke the provided attachment reader tools ('analyze_image', 'read_pdf') to inspect attached files."
+
+        try:
+            from core.memory import memory_engine
+
+            mem_ctx: str = memory_engine.build_memory_context_for_prompt(clean_prompt)
+            if mem_ctx:
+                system_prompt = f"{system_prompt}\n\n{mem_ctx}"
+        except Exception as mem_exc:
+            logger.debug(f"[discord_bot] Memory context skipped: {mem_exc}")
 
         logger.debug(
             f"[discord_bot] Starting LLM turn: context={context_key}, role={role}, model='{active_model}', "
-            f"images={len(images_b64 or [])}, history_msgs={len(history)}, "
+            f"images={len(image_rel_paths or [])}, pdfs={len(pdf_rel_paths or [])}, history_msgs={len(history)}, "
             f"candidate_tools={sorted(valid_tool_names)}, date_ctx='{date_context}'"
         )
 
-        # Build working messages replacing the newest history entry with the image-bearing entry when needed
-        working_messages: List[Dict[str, Any]] = [{"role": "system", "content": system_prompt}] + list(history[:-1]) + [user_entry]
+        working_messages: List[Dict[str, Any]] = [{"role": "system", "content": system_prompt}] + list(history)
         final_reply: str = ""
 
         for step_idx in range(MAX_TOOL_CHAIN_STEPS + 1):
@@ -1140,7 +1647,9 @@ class DiscordBotService:
                 for raw_tc in raw_tcs:
                     norm_tc = _normalize_single_tool_call(raw_tc)
                     if norm_tc is not None:
-                        tool_calls.append(norm_tc)
+                        tc_name: str = str(norm_tc.get("function", {}).get("name", "")).strip()
+                        if tc_name in valid_tool_names:
+                            tool_calls.append(norm_tc)
 
                 if tool_calls:
                     logger.debug(f"[discord_bot] Parsed {len(tool_calls)} native tool call(s) from Ollama response.")
@@ -1165,7 +1674,7 @@ class DiscordBotService:
                     t_args: Dict[str, Any] = _normalize_tool_arguments(
                         fn_obj.get("arguments", fn_obj.get("parameters", {}))
                     )
-                    logger.info(f"[discord_bot] Admin tool call: '{t_name}' args={t_args}")
+                    logger.info(f"[discord_bot] {role} tool call: '{t_name}' args={t_args}")
                     tool_result: Dict[str, Any] = _execute_ethorax_tool_threadsafe(t_name, t_args)
                     formatted_res: str = json.dumps(tool_result, indent=4)
                     logger.debug(
@@ -1329,6 +1838,61 @@ def discord_send_message(
     )
 
 
+def discord_list_guilds_and_channels(guild_filter: str = "", **kwargs: Any) -> Dict[str, Any]:
+    # Tool: lists connected Discord servers and their text channels
+    return discord_bot_service.list_guilds_and_channels_sync(guild_filter=guild_filter)
+
+
+def discord_read_messages(
+    target_id: str = "",
+    limit: int = 15,
+    target_type: str = "channel",
+    **kwargs: Any,
+) -> Dict[str, Any]:
+    # Tool: reads recent messages from a Discord channel or user DM
+    return discord_bot_service.read_messages_sync(
+        target_id=target_id,
+        limit=limit,
+        target_type=target_type,
+    )
+
+
+def discord_list_members(
+    guild_id: str = "",
+    search: str = "",
+    limit: int = 50,
+    **kwargs: Any,
+) -> Dict[str, Any]:
+    # Tool: lists Discord guild members with Ethorax RBAC roles
+    return discord_bot_service.list_members_sync(
+        guild_id=guild_id,
+        search=search,
+        limit=limit,
+    )
+
+
+def discord_manage_access_group(
+    action: str = "list_groups",
+    user_id: str = "",
+    role: str = "",
+    channel_id: str = "",
+    allow_dm: Optional[bool] = None,
+    mention_only_in_guilds: Optional[bool] = None,
+    command_prefix: Optional[str] = None,
+    **kwargs: Any,
+) -> Dict[str, Any]:
+    # Tool: inspects or modifies Discord Bot Admin/Member groups and channel/DM settings
+    return discord_bot_service.manage_access_group(
+        action=action,
+        user_id=user_id,
+        role=role,
+        channel_id=channel_id,
+        allow_dm=allow_dm,
+        mention_only_in_guilds=mention_only_in_guilds,
+        command_prefix=command_prefix,
+    )
+
+
 def open_discord_bot_wizard(**kwargs: Any) -> Dict[str, Any]:
     # Tool: launches the basic Setup Wizard GUI for configuring the Discord Bot
     logger.debug("[discord_bot] Tool 'open_discord_bot_wizard' invoked.")
@@ -1342,6 +1906,10 @@ def execute(tool_name: str = "open_discord_bot_wizard", **kwargs: Any) -> Dict[s
         "discord_bot_status": discord_bot_status,
         "discord_bot_control": discord_bot_control,
         "discord_send_message": discord_send_message,
+        "discord_list_guilds_and_channels": discord_list_guilds_and_channels,
+        "discord_read_messages": discord_read_messages,
+        "discord_list_members": discord_list_members,
+        "discord_manage_access_group": discord_manage_access_group,
         "open_discord_bot_wizard": open_discord_bot_wizard,
     }
     handler = dispatch_map.get(str(tool_name).strip(), open_discord_bot_wizard)

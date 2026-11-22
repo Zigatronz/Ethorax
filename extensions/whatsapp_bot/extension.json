@@ -1,0 +1,112 @@
+{
+    "id": "whatsapp_bot",
+    "name": "WhatsApp Bot",
+    "version": "1.1.0",
+    "author": "Zigatronz",
+    "type": "productivity",
+    "persist_chat": true,
+    "description": "Event-driven WhatsApp Bot powered by Neonize with QR code login allowing authorized Admins and Members to chat with Ethorax's local Ollama LLM, inspect attached images and PDFs, and run Ethorax tools remotely.",
+    "tools": [
+        {
+            "type": "function",
+            "ui_bound": false,
+            "keywords": [
+                "whatsapp bot",
+                "whatsapp status",
+                "whatsapp qr",
+                "whatsapp paired"
+            ],
+            "function": {
+                "name": "whatsapp_bot_status",
+                "description": "Returns the WhatsApp Bot (Neonize) connection state, paired JID/phone number, QR pairing availability, and configured Admin/Member counts.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {},
+                    "required": []
+                }
+            }
+        },
+        {
+            "type": "function",
+            "ui_bound": false,
+            "keywords": [
+                "whatsapp bot",
+                "start whatsapp",
+                "stop whatsapp",
+                "restart whatsapp"
+            ],
+            "function": {
+                "name": "whatsapp_bot_control",
+                "description": "Starts, stops, or restarts the background Neonize WhatsApp Bot client.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "action": {
+                            "type": "string",
+                            "description": "Lifecycle action to perform on the WhatsApp Bot.",
+                            "enum": [
+                                "start",
+                                "stop",
+                                "restart"
+                            ]
+                        }
+                    },
+                    "required": [
+                        "action"
+                    ]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "ui_bound": false,
+            "keywords": [
+                "whatsapp",
+                "send whatsapp",
+                "message whatsapp",
+                "whatsapp bot"
+            ],
+            "function": {
+                "name": "whatsapp_send_message",
+                "description": "Sends a text message through the connected WhatsApp Bot (Neonize) to a specific phone number or WhatsApp JID.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "target_jid": {
+                            "type": "string",
+                            "description": "Recipient phone number with country code (e.g., '60123456789') or full WhatsApp JID (e.g., '60123456789@s.whatsapp.net' or group JID '...g.us')."
+                        },
+                        "message": {
+                            "type": "string",
+                            "description": "The text message content to send."
+                        }
+                    },
+                    "required": [
+                        "target_jid",
+                        "message"
+                    ]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "ui_bound": true,
+            "keywords": [
+                "whatsapp wizard",
+                "whatsapp setup",
+                "whatsapp qr",
+                "pair whatsapp",
+                "whatsapp bot"
+            ],
+            "function": {
+                "name": "open_whatsapp_bot_wizard",
+                "description": "Opens the WhatsApp Bot Setup Wizard UI to pair via scannable QR code, configure RBAC Admin/Member numbers, and control the bot.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {},
+                    "required": []
+                }
+            }
+        }
+    ]
+}

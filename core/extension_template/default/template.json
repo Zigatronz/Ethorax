@@ -7,6 +7,7 @@
     "manifest": "extension.json",
     "files": [
         "extension.json",
-        "main.py"
+        "main.py",
+        "ethorax_extension_prompt_template.md"
     ]
 }

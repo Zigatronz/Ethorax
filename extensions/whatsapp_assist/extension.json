@@ -1,0 +1,245 @@
+{
+    "id": "whatsapp_assist",
+    "name": "WhatsApp Assistant",
+    "version": "1.0.0",
+    "author": "Zigatronz",
+    "type": "productivity",
+    "persist_chat": true,
+    "description": "Personal WhatsApp Assistant powered by Neonize with QR code login. Lets Ethorax list chats, read messages, summarize conversations, search chat history, and send WhatsApp messages on command.",
+    "tools": [
+        {
+            "type": "function",
+            "ui_bound": false,
+            "keywords": [
+                "whatsapp assist",
+                "whatsapp assistant",
+                "whatsapp status",
+                "whatsapp paired",
+                "whatsapp qr"
+            ],
+            "function": {
+                "name": "wa_assist_status",
+                "description": "Returns the WhatsApp Assistant (Neonize) connection state, paired account JID, QR availability, and cached chats/messages counts.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {},
+                    "required": []
+                }
+            }
+        },
+        {
+            "type": "function",
+            "ui_bound": false,
+            "keywords": [
+                "whatsapp assist",
+                "start whatsapp assistant",
+                "stop whatsapp assistant",
+                "restart whatsapp assistant"
+            ],
+            "function": {
+                "name": "wa_assist_control",
+                "description": "Starts, stops, restarts, or resets the QR session for the background WhatsApp Assistant client.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "action": {
+                            "type": "string",
+                            "description": "Lifecycle action: start, stop, restart, or reset_qr.",
+                            "enum": [
+                                "start",
+                                "stop",
+                                "restart",
+                                "reset_qr"
+                            ]
+                        }
+                    },
+                    "required": [
+                        "action"
+                    ]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "ui_bound": false,
+            "keywords": [
+                "whatsapp chats",
+                "list whatsapp",
+                "whatsapp conversations",
+                "whatsapp contacts",
+                "whatsapp groups",
+                "recent whatsapp"
+            ],
+            "function": {
+                "name": "wa_assist_list_chats",
+                "description": "Lists recent WhatsApp chats and groups captured by WhatsApp Assistant with chat JID, contact/group name, message count, and latest message preview.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "limit": {
+                            "type": "integer",
+                            "description": "Maximum number of recent chats to return (default 20, max 100)."
+                        },
+                        "search": {
+                            "type": "string",
+                            "description": "Optional case-insensitive filter matching chat name or JID."
+                        }
+                    },
+                    "required": []
+                }
+            }
+        },
+        {
+            "type": "function",
+            "ui_bound": false,
+            "keywords": [
+                "read whatsapp",
+                "whatsapp messages",
+                "check whatsapp",
+                "latest whatsapp",
+                "whatsapp chat",
+                "messages from"
+            ],
+            "function": {
+                "name": "wa_assist_read_messages",
+                "description": "Reads recent WhatsApp messages from a specific chat JID, phone number, or contact/group name.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "chat_query": {
+                            "type": "string",
+                            "description": "Chat JID, phone number (with country code), or contact/group display name to read messages from."
+                        },
+                        "limit": {
+                            "type": "integer",
+                            "description": "Number of recent messages to return (default 20, max 100)."
+                        }
+                    },
+                    "required": [
+                        "chat_query"
+                    ]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "ui_bound": false,
+            "keywords": [
+                "summarize whatsapp",
+                "whatsapp summary",
+                "catch up whatsapp",
+                "missed whatsapp",
+                "recap whatsapp"
+            ],
+            "function": {
+                "name": "wa_assist_summarize_chat",
+                "description": "Reads recent messages from a WhatsApp chat or group and generates a structured summary with key topics and action items using Ethorax's local SLM/LLM.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "chat_query": {
+                            "type": "string",
+                            "description": "Chat JID, phone number, or contact/group display name to summarize."
+                        },
+                        "limit": {
+                            "type": "integer",
+                            "description": "Number of recent messages to include in the summary (default 30, max 100)."
+                        },
+                        "focus": {
+                            "type": "string",
+                            "description": "Optional focus instruction (e.g., 'decisions and deadlines', 'questions asked to me')."
+                        }
+                    },
+                    "required": [
+                        "chat_query"
+                    ]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "ui_bound": false,
+            "keywords": [
+                "search whatsapp",
+                "find whatsapp",
+                "whatsapp message about",
+                "lookup whatsapp"
+            ],
+            "function": {
+                "name": "wa_assist_search_messages",
+                "description": "Searches across all cached WhatsApp chats and messages for a keyword or phrase.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": {
+                            "type": "string",
+                            "description": "Keyword or phrase to search inside WhatsApp message text and sender names."
+                        },
+                        "chat_query": {
+                            "type": "string",
+                            "description": "Optional chat JID or contact/group name to restrict the search."
+                        },
+                        "limit": {
+                            "type": "integer",
+                            "description": "Maximum number of matching messages to return (default 20, max 50)."
+                        }
+                    },
+                    "required": [
+                        "query"
+                    ]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "ui_bound": false,
+            "keywords": [
+                "send whatsapp",
+                "whatsapp message to",
+                "text on whatsapp",
+                "reply on whatsapp",
+                "message on whatsapp"
+            ],
+            "function": {
+                "name": "wa_assist_send_message",
+                "description": "Sends a WhatsApp text message on the user's behalf to a phone number, WhatsApp JID, or matched contact/group name.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "target": {
+                            "type": "string",
+                            "description": "Recipient phone number with country code (e.g., '60123456789'), full JID, or known contact/group name from cached chats."
+                        },
+                        "message": {
+                            "type": "string",
+                            "description": "The text message to send."
+                        }
+                    },
+                    "required": [
+                        "target",
+                        "message"
+                    ]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "ui_bound": true,
+            "keywords": [
+                "whatsapp assist wizard",
+                "whatsapp assistant setup",
+                "pair whatsapp assistant",
+                "whatsapp assist qr"
+            ],
+            "function": {
+                "name": "open_whatsapp_assist_wizard",
+                "description": "Opens the WhatsApp Assistant Setup Wizard UI to pair your personal WhatsApp via QR code, inspect cached chats, and control the background client.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {},
+                    "required": []
+                }
+            }
+        }
+    ]
+}

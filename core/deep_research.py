@@ -4,14 +4,20 @@ import json
 import re
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 from PySide6.QtCore import QObject, QThread, Signal
 
-from core.chat import format_system_date_context
+from core.chat import format_system_date_context, save_chat_image_bytes
+from core.dependencies import notify_missing_dependency
 from core.logger import logger
 from core.searxng import searxng_manager
-from core.settings import get_configured_main_model, load_settings
+from core.settings import (
+    get_configured_main_model,
+    get_configured_slm_model,
+    load_settings,
+)
 
 
 # Maximum characters extracted per webpage before passing to the summarizer LLM
@@ -33,6 +39,177 @@ def _fallback_html_to_markdown(raw_html: str) -> str:
     lines: List[str] = [re.sub(r"\s+", " ", ln).strip() for ln in cleaned.splitlines()]
     non_empty: List[str] = [ln for ln in lines if ln]
     return "\n\n".join(non_empty)
+
+
+def _extract_candidate_images_from_html(
+    raw_html: str,
+    page_url: str,
+    page_title: str = "",
+    max_images: int = 4,
+) -> List[Dict[str, str]]:
+    # Extracts clean content image URLs (og:image, twitter:image, <img>) while skipping icons/trackers/SVGs
+    if not raw_html:
+        return []
+
+    skip_tokens: Tuple[str, ...] = (
+        "favicon",
+        "logo",
+        "icon",
+        "sprite",
+        "avatar",
+        "badge",
+        "pixel",
+        "tracker",
+        "analytics",
+        "doubleclick",
+        "adservice",
+        "1x1",
+        "spacer",
+        "blank.gif",
+        "emoji",
+    )
+    results: List[Dict[str, str]] = []
+    seen: Set[str] = set()
+
+    def _add_candidate(raw_src: str, alt_text: str, priority: int) -> None:
+        src_clean: str = html_lib.unescape(str(raw_src or "").strip())
+        if not src_clean or src_clean.lower().startswith(("data:", "javascript:", "blob:")):
+            return
+        abs_url: str = urllib.parse.urljoin(page_url, src_clean)
+        if not abs_url.lower().startswith(("http://", "https://")):
+            return
+        parsed = urllib.parse.urlparse(abs_url)
+        low_path: str = (parsed.path or "").lower()
+        low_full: str = abs_url.lower()
+        if low_path.endswith((".svg", ".ico", ".cur", ".bmp")):
+            return
+        if any(tok in low_full for tok in skip_tokens):
+            return
+        if abs_url in seen:
+            return
+        seen.add(abs_url)
+        caption: str = html_lib.unescape(re.sub(r"\s+", " ", str(alt_text or ""))).strip()[:120]
+        if not caption:
+            caption = page_title[:100] or "Research image"
+        results.append(
+            {
+                "url": abs_url,
+                "caption": caption,
+                "source_title": page_title[:100],
+                "priority": str(priority),
+            }
+        )
+
+    # 1) OpenGraph & Twitter preview images (highest signal)
+    meta_patterns: List[str] = [
+        r'<meta[^>]+property=["\']og:image["\'][^>]+content=["\']([^"\']+)["\']',
+        r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\']og:image["\']',
+        r'<meta[^>]+name=["\']twitter:image(?::src)?["\'][^>]+content=["\']([^"\']+)["\']',
+        r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+name=["\']twitter:image(?::src)?["\']',
+    ]
+    for pat in meta_patterns:
+        for match in re.finditer(pat, raw_html, flags=re.IGNORECASE):
+            _add_candidate(match.group(1), page_title, priority=1)
+            if len(results) >= max_images:
+                return results
+
+    # 2) Content <img> tags with src/data-src and non-tiny dimensions
+    for img_tag in re.finditer(r"<img\b[^>]+>", raw_html, flags=re.IGNORECASE):
+        tag_str: str = img_tag.group(0)
+        src_m = re.search(r'(?:src|data-src|data-original)=["\']([^"\']+)["\']', tag_str, flags=re.IGNORECASE)
+        if src_m is None:
+            continue
+        w_m = re.search(r'\bwidth=["\']?(\d+)', tag_str, flags=re.IGNORECASE)
+        h_m = re.search(r'\bheight=["\']?(\d+)', tag_str, flags=re.IGNORECASE)
+        if w_m and int(w_m.group(1)) < 140:
+            continue
+        if h_m and int(h_m.group(1)) < 100:
+            continue
+        alt_m = re.search(r'\balt=["\']([^"\']*)["\']', tag_str, flags=re.IGNORECASE)
+        alt_val: str = alt_m.group(1) if alt_m is not None else ""
+        _add_candidate(src_m.group(1), alt_val, priority=2)
+        if len(results) >= max_images:
+            break
+
+    return results
+
+
+def _detect_image_extension(raw_bytes: bytes, content_type: str = "", url: str = "") -> Optional[str]:
+    # Validates raw bytes via magic headers and returns a safe image extension
+    if len(raw_bytes) < 2048 or len(raw_bytes) > 8 * 1024 * 1024:
+        return None
+    if raw_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png"
+    if raw_bytes.startswith(b"\xff\xd8\xff"):
+        return "jpg"
+    if raw_bytes.startswith(b"RIFF") and raw_bytes[8:12] == b"WEBP":
+        return "webp"
+    if raw_bytes.startswith((b"GIF87a", b"GIF89a")):
+        return "gif"
+    ct_low: str = str(content_type or "").lower()
+    if "png" in ct_low:
+        return "png"
+    if "jpeg" in ct_low or "jpg" in ct_low:
+        return "jpg"
+    if "webp" in ct_low:
+        return "webp"
+    low_path: str = urllib.parse.urlparse(url).path.lower()
+    for ext in ("png", "jpg", "jpeg", "webp"):
+        if low_path.endswith(f".{ext}"):
+            return "jpg" if ext == "jpeg" else ext
+    return None
+
+
+def _download_research_image(url: str, timeout: float = 10.0) -> Optional[str]:
+    # Downloads a relevant remote image locally into userdata/history/attachments and returns relative path
+    clean_url: str = str(url or "").strip()
+    if not clean_url.lower().startswith(("http://", "https://")):
+        return None
+
+    raw_bytes: bytes = b""
+    content_type: str = ""
+    try:
+        from curl_cffi import requests as cffi_requests
+
+        resp = cffi_requests.get(
+            clean_url,
+            impersonate="chrome",
+            timeout=timeout,
+            allow_redirects=True,
+        )
+        if int(getattr(resp, "status_code", 200)) >= 400:
+            return None
+        raw_bytes = bytes(getattr(resp, "content", b"") or b"")
+        headers_obj = getattr(resp, "headers", {}) or {}
+        content_type = str(headers_obj.get("content-type", "") or headers_obj.get("Content-Type", ""))
+    except ImportError:
+        try:
+            req = urllib.request.Request(
+                clean_url,
+                headers={
+                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36",
+                    "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+                },
+            )
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                raw_bytes = resp.read(8 * 1024 * 1024)
+                content_type = str(resp.headers.get("Content-Type", ""))
+        except Exception as exc:
+            logger.debug(f"[DeepResearch] Fallback image download failed for {clean_url}: {exc}")
+            return None
+    except Exception as exc:
+        logger.debug(f"[DeepResearch] Image download failed for {clean_url}: {exc}")
+        return None
+
+    ext: Optional[str] = _detect_image_extension(raw_bytes, content_type=content_type, url=clean_url)
+    if not ext:
+        return None
+
+    try:
+        return save_chat_image_bytes(raw_bytes, ext=ext)
+    except Exception as exc:
+        logger.debug(f"[DeepResearch] Failed saving downloaded image from {clean_url}: {exc}")
+        return None
 
 
 def fetch_webpage_markdown(url: str, max_chars: int = DEFAULT_MAX_PAGE_CHARS, timeout: float = 15.0) -> Dict[str, Any]:
@@ -66,6 +243,7 @@ def fetch_webpage_markdown(url: str, max_chars: int = DEFAULT_MAX_PAGE_CHARS, ti
         raw_html = str(resp.text or "")
     except ImportError:
         fetch_backend = "urllib_fallback"
+        notify_missing_dependency("curl_cffi", feature_name="Webpage reader & Deep Research")
         logger.warning("[DeepResearch] 'curl_cffi' not installed; falling back to urllib.request.")
         try:
             req = urllib.request.Request(
@@ -112,6 +290,7 @@ def fetch_webpage_markdown(url: str, max_chars: int = DEFAULT_MAX_PAGE_CHARS, ti
         extracted_md = str(extracted or "").strip()
     except ImportError:
         extractor_backend = "regex_fallback"
+        notify_missing_dependency("trafilatura", feature_name="Webpage Markdown extraction")
         logger.warning("[DeepResearch] 'trafilatura' not installed; falling back to basic HTML text extraction.")
     except Exception as exc:
         logger.debug(f"[DeepResearch] trafilatura extraction warning for {clean_url}: {exc}")
@@ -125,10 +304,17 @@ def fetch_webpage_markdown(url: str, max_chars: int = DEFAULT_MAX_PAGE_CHARS, ti
     if truncated:
         extracted_md = extracted_md[:cap].rstrip() + "\n\n...(content truncated)..."
 
+    candidate_images: List[Dict[str, str]] = _extract_candidate_images_from_html(
+        raw_html,
+        page_url=clean_url,
+        page_title=page_title,
+        max_images=4,
+    )
+
     elapsed_ms: float = (time.time() - start_ts) * 1000.0
     logger.debug(
-        f"[DeepResearch] Extracted {len(extracted_md)} markdown chars from {clean_url} in {elapsed_ms:.0f}ms "
-        f"(fetch={fetch_backend}, extractor={extractor_backend})"
+        f"[DeepResearch] Extracted {len(extracted_md)} markdown chars and {len(candidate_images)} candidate image(s) "
+        f"from {clean_url} in {elapsed_ms:.0f}ms (fetch={fetch_backend}, extractor={extractor_backend})"
     )
     return {
         "status": "success",
@@ -138,6 +324,7 @@ def fetch_webpage_markdown(url: str, max_chars: int = DEFAULT_MAX_PAGE_CHARS, ti
         "extractor_backend": extractor_backend,
         "truncated": truncated,
         "markdown": extracted_md,
+        "images": candidate_images,
     }
 
 
@@ -190,12 +377,13 @@ def _call_local_ollama_chat(
         raise
 
 
-def _parse_planner_json(raw_text: str, fallback_topic: str) -> Tuple[bool, List[str], str]:
+def _parse_planner_json(raw_text: str, fallback_topic: str, max_queries: int = 3) -> Tuple[bool, List[str], str]:
     # Extracts {"enough_info": bool, "queries": [...], "reasoning": "..."} from LLM Planner output
     cleaned: str = _strip_think_tags(raw_text)
     fence_match = re.search(r"```(?:json)?\s*([\s\S]*?)```", cleaned, flags=re.IGNORECASE)
     candidate: str = fence_match.group(1).strip() if fence_match else cleaned
     obj_match = re.search(r"\{[\s\S]*\}", candidate)
+    cap: int = max(1, min(6, int(max_queries or 3)))
     if obj_match is not None:
         try:
             data: Any = json.loads(obj_match.group(0))
@@ -209,7 +397,7 @@ def _parse_planner_json(raw_text: str, fallback_topic: str) -> Tuple[bool, List[
                         if q_str and q_str not in queries:
                             queries.append(q_str)
                 reasoning: str = str(data.get("reasoning", "")).strip()
-                return enough, queries[:3], reasoning
+                return enough, queries[:cap], reasoning
         except Exception as exc:
             logger.debug(f"[DeepResearch] Planner JSON parse fallback: {exc}")
 
@@ -219,12 +407,73 @@ def _parse_planner_json(raw_text: str, fallback_topic: str) -> Tuple[bool, List[
 class DeepResearchEngine:
     # Implements the 4-block iterative Deep Research architecture:
     # 1. LLM Planner / Evaluator ("Brain") -> 2. SearXNG Block -> 3. Read & Summarize Webpage Block -> 4. Final Report LLM
+    def _resolve_config(
+        self,
+        settings: Dict[str, Any],
+        max_iterations: Optional[int] = None,
+        urls_per_round: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        # Loads tunable Deep Research parameters from settings.json with safe clamping
+        cfg_iters: int = int(
+            max_iterations
+            if max_iterations is not None
+            else settings.get("deep_research_max_iterations", 3)
+        )
+        cfg_queries: int = int(settings.get("deep_research_queries_per_round", 3))
+        cfg_search_results: int = int(settings.get("deep_research_search_results_per_query", 5))
+        cfg_urls: int = int(
+            urls_per_round
+            if urls_per_round is not None
+            else settings.get("deep_research_urls_per_round", 3)
+        )
+        cfg_page_chars: int = int(settings.get("deep_research_max_page_chars", DEFAULT_MAX_PAGE_CHARS))
+        cfg_page_timeout: float = float(settings.get("deep_research_page_timeout_sec", 15))
+        cfg_num_ctx: int = int(settings.get("deep_research_num_ctx", 8192))
+        cfg_planner_temp: float = float(settings.get("deep_research_planner_temp", 0.1))
+        cfg_report_temp: float = float(settings.get("deep_research_report_temp", 0.25))
+        cfg_model_mode: str = str(settings.get("deep_research_model_mode", "main_llm")).strip().lower()
+        if cfg_model_mode not in ("main_llm", "slm_for_summary", "slm_only"):
+            cfg_model_mode = "main_llm"
+
+        main_m: str = get_configured_main_model(settings)
+        slm_m: str = get_configured_slm_model(settings)
+
+        if cfg_model_mode == "slm_only" and slm_m:
+            planner_model = slm_m
+            summarizer_model = slm_m
+            report_model = slm_m
+        elif cfg_model_mode == "slm_for_summary" and slm_m:
+            planner_model = slm_m
+            summarizer_model = slm_m
+            report_model = main_m or slm_m
+        else:
+            planner_model = main_m or slm_m
+            summarizer_model = main_m or slm_m
+            report_model = main_m or slm_m
+
+        return {
+            "max_iterations": max(1, min(8, cfg_iters)),
+            "queries_per_round": max(1, min(6, cfg_queries)),
+            "search_results_per_query": max(2, min(15, cfg_search_results)),
+            "urls_per_round": max(1, min(8, cfg_urls)),
+            "max_page_chars": max(1000, min(25000, cfg_page_chars)),
+            "page_timeout_sec": max(5.0, min(60.0, cfg_page_timeout)),
+            "num_ctx": max(2048, min(32768, cfg_num_ctx)),
+            "planner_temp": max(0.0, min(1.0, cfg_planner_temp)),
+            "report_temp": max(0.0, min(1.0, cfg_report_temp)),
+            "model_mode": cfg_model_mode,
+            "planner_model": planner_model,
+            "summarizer_model": summarizer_model,
+            "report_model": report_model,
+        }
+
     def run_research(
         self,
         topic: str,
-        max_iterations: int = 3,
-        urls_per_round: int = 3,
+        max_iterations: Optional[int] = None,
+        urls_per_round: Optional[int] = None,
         on_progress: Optional[Callable[[str], None]] = None,
+        is_aborted: Optional[Callable[[], bool]] = None,
     ) -> Dict[str, Any]:
         clean_topic: str = str(topic or "").strip()
         if not clean_topic:
@@ -239,16 +488,40 @@ class DeepResearchEngine:
         settings: Dict[str, Any] = load_settings()
         host: str = str(settings.get("ollama_host", "127.0.0.1"))
         port: int = int(settings.get("ollama_port", 11434))
-        model_name: str = get_configured_main_model(settings)
-        date_ctx: str = format_system_date_context()
+        cfg: Dict[str, Any] = self._resolve_config(
+            settings,
+            max_iterations=max_iterations,
+            urls_per_round=urls_per_round,
+        )
+        planner_model: str = cfg["planner_model"]
+        summarizer_model: str = cfg["summarizer_model"]
+        report_model: str = cfg["report_model"]
+        if not report_model:
+            return {
+                "status": "error",
+                "message": "No Ollama LLM or SLM model is configured. Configure a model in Settings first.",
+            }
 
-        clamped_iters: int = max(1, min(4, int(max_iterations or 3)))
-        clamped_urls: int = max(1, min(3, int(urls_per_round or 3)))
+        date_ctx: str = format_system_date_context()
+        clamped_iters: int = cfg["max_iterations"]
+        clamped_queries: int = cfg["queries_per_round"]
+        search_results_limit: int = cfg["search_results_per_query"]
+        clamped_urls: int = cfg["urls_per_round"]
+        max_page_chars: int = cfg["max_page_chars"]
+        page_timeout: float = cfg["page_timeout_sec"]
+        num_ctx: int = cfg["num_ctx"]
+        planner_temp: float = cfg["planner_temp"]
+        report_temp: float = cfg["report_temp"]
         start_ts: float = time.time()
 
         memory_notes: List[Dict[str, str]] = []
+        candidate_images: List[Dict[str, str]] = []
+        seen_image_urls: Set[str] = set()
         visited_urls: Set[str] = set()
         executed_queries: List[str] = []
+
+        def _aborted() -> bool:
+            return bool(is_aborted is not None and is_aborted())
 
         def _notify_progress(msg: str) -> None:
             logger.info(f"[DeepResearch] {msg}")
@@ -258,10 +531,16 @@ class DeepResearchEngine:
                 except Exception as exc:
                     logger.debug(f"[DeepResearch] Progress callback error: {exc}")
 
-        _notify_progress(f"Starting Deep Research on '{clean_topic[:70]}' (model: {model_name})...")
+        _notify_progress(
+            f"Starting Deep Research on '{clean_topic[:70]}' "
+            f"(model: {report_model}, rounds={clamped_iters}, urls/round={clamped_urls})..."
+        )
 
         # Iterative Loop: Block 1 (Planner/Evaluator) <-> Block 2 (SearXNG) -> Block 3 (Read & Summarize)
         for iteration in range(1, clamped_iters + 1):
+            if _aborted():
+                return {"status": "error", "message": "Deep Research was cancelled."}
+
             _notify_progress(f"Step 1/4 · Planner/Evaluator (Round {iteration}/{clamped_iters})...")
 
             notes_digest: str = "None yet."
@@ -280,7 +559,7 @@ class DeepResearchEngine:
                         "You are the Planner & Evaluator ('Brain') of a Deep Research pipeline. "
                         f"{date_ctx} "
                         "Decide whether the collected research notes are sufficient to write a thorough, accurate answer "
-                        "to the user's prompt. If more information is needed, generate 1 to 3 focused web search queries "
+                        f"to the user's prompt. If more information is needed, generate 1 to {clamped_queries} focused web search queries "
                         "that do not repeat previous queries.\n"
                         "Return ONLY valid JSON with keys: "
                         '{"enough_info": boolean, "reasoning": string, "queries": [string]}.'
@@ -300,7 +579,12 @@ class DeepResearchEngine:
 
             try:
                 planner_raw: str = _call_local_ollama_chat(
-                    planner_messages, model_name=model_name, host=host, port=port, temperature=0.1
+                    planner_messages,
+                    model_name=planner_model,
+                    host=host,
+                    port=port,
+                    temperature=planner_temp,
+                    num_ctx=num_ctx,
                 )
             except Exception as exc:
                 logger.error(f"[DeepResearch] Planner LLM failed on round {iteration}: {exc}", exc_info=True)
@@ -308,7 +592,9 @@ class DeepResearchEngine:
                     break
                 return {"status": "error", "message": f"Planner LLM failed: {exc}"}
 
-            enough_info, planned_queries, reasoning = _parse_planner_json(planner_raw, clean_topic)
+            enough_info, planned_queries, reasoning = _parse_planner_json(
+                planner_raw, clean_topic, max_queries=clamped_queries
+            )
             logger.debug(
                 f"[DeepResearch] Round {iteration} Planner decision: enough_info={enough_info}, "
                 f"queries={planned_queries}, reasoning='{reasoning}'"
@@ -336,8 +622,10 @@ class DeepResearchEngine:
             seen_round_urls: Set[str] = set()
 
             for q_text in fresh_queries:
+                if _aborted():
+                    return {"status": "error", "message": "Deep Research was cancelled."}
                 executed_queries.append(q_text)
-                search_res: Dict[str, Any] = searxng_manager.search(q_text, max_results=5)
+                search_res: Dict[str, Any] = searxng_manager.search(q_text, max_results=search_results_limit)
                 if search_res.get("status") != "success":
                     logger.warning(f"[DeepResearch] SearXNG query '{q_text}' failed: {search_res.get('message')}")
                     continue
@@ -360,17 +648,23 @@ class DeepResearchEngine:
                     break
                 continue
 
-            # Block 3: Read & Summarize Webpage Block — Scrapes top 2–3 URLs & saves notes to memory
+            # Block 3: Read & Summarize Webpage Block — Scrapes top URLs & saves notes to memory
             _notify_progress(
                 f"Step 3/4 · Reading & summarizing top {len(top_urls)} webpage(s) (Round {iteration}/{clamped_iters})..."
             )
             for url_idx, entry in enumerate(top_urls, start=1):
+                if _aborted():
+                    return {"status": "error", "message": "Deep Research was cancelled."}
                 target_url: str = entry["url"]
                 visited_urls.add(target_url)
                 _notify_progress(
                     f"Step 3/4 · Scraping [{url_idx}/{len(top_urls)}] {entry['title'][:45]}..."
                 )
-                page_data: Dict[str, Any] = fetch_webpage_markdown(target_url, max_chars=DEFAULT_MAX_PAGE_CHARS)
+                page_data: Dict[str, Any] = fetch_webpage_markdown(
+                    target_url,
+                    max_chars=max_page_chars,
+                    timeout=page_timeout,
+                )
                 if page_data.get("status") != "success":
                     logger.debug(
                         f"[DeepResearch] Could not scrape {target_url} ({page_data.get('message')}); using search snippet."
@@ -386,6 +680,11 @@ class DeepResearchEngine:
 
                 page_md: str = str(page_data.get("markdown", "")).strip()
                 page_title: str = str(page_data.get("title", "") or entry["title"])
+                for img_meta in list(page_data.get("images", []) or []):
+                    img_u: str = str(img_meta.get("url", "")).strip()
+                    if img_u and img_u not in seen_image_urls and len(candidate_images) < 12:
+                        seen_image_urls.add(img_u)
+                        candidate_images.append(img_meta)
                 summarizer_messages: List[Dict[str, str]] = [
                     {
                         "role": "system",
@@ -407,7 +706,12 @@ class DeepResearchEngine:
                 ]
                 try:
                     summary_text: str = _call_local_ollama_chat(
-                        summarizer_messages, model_name=model_name, host=host, port=port, temperature=0.1
+                        summarizer_messages,
+                        model_name=summarizer_model,
+                        host=host,
+                        port=port,
+                        temperature=planner_temp,
+                        num_ctx=num_ctx,
                     )
                     if summary_text:
                         memory_notes.append({
@@ -423,6 +727,9 @@ class DeepResearchEngine:
                 except Exception as exc:
                     logger.warning(f"[DeepResearch] Summarizer failed for {target_url}: {exc}")
 
+        if _aborted():
+            return {"status": "error", "message": "Deep Research was cancelled."}
+
         # Block 4: Final Report LLM — Merges all notes and writes structured Markdown output
         _notify_progress(
             f"Step 4/4 · Final Report LLM merging {len(memory_notes)} research note(s) into Markdown..."
@@ -436,6 +743,20 @@ class DeepResearchEngine:
                 f"{note['summary']}"
             )
         compiled_notes: str = "\n\n".join(compiled_notes_parts) or "No webpage notes could be retrieved."
+
+        image_catalog_text: str = ""
+        if candidate_images:
+            img_lines: List[str] = []
+            for img_idx, img_meta in enumerate(candidate_images[:8], start=1):
+                img_lines.append(
+                    f"{img_idx}. Caption: {img_meta.get('caption', 'Image')} | URL: {img_meta.get('url', '')}"
+                )
+            image_catalog_text = (
+                "\n\nAvailable Candidate Images from Scraped Sources:\n"
+                + "\n".join(img_lines)
+                + "\nIf 1 to 3 of these images genuinely help illustrate the report, you may include them using "
+                "standard Markdown `![Caption](EXACT_URL_FROM_LIST)`. Never invent image URLs."
+            )
 
         report_messages: List[Dict[str, str]] = [
             {
@@ -452,7 +773,8 @@ class DeepResearchEngine:
                 "role": "user",
                 "content": (
                     f"Original User Prompt: {clean_topic}\n\n"
-                    f"Collected Research Notes:\n{compiled_notes}\n\n"
+                    f"Collected Research Notes:\n{compiled_notes}"
+                    f"{image_catalog_text}\n\n"
                     "Write the final Markdown research report now."
                 ),
             },
@@ -460,11 +782,49 @@ class DeepResearchEngine:
 
         try:
             final_report_md: str = _call_local_ollama_chat(
-                report_messages, model_name=model_name, host=host, port=port, temperature=0.25
+                report_messages,
+                model_name=report_model,
+                host=host,
+                port=port,
+                temperature=report_temp,
+                num_ctx=num_ctx,
             )
         except Exception as exc:
             logger.error(f"[DeepResearch] Final Report LLM failed: {exc}", exc_info=True)
             return {"status": "error", "message": f"Final Report synthesis failed: {exc}"}
+
+        # Download selected/relevant research images locally so Chat UI renders clickable offline thumbnails
+        chosen_image_urls: List[str] = []
+        valid_cand_urls: Set[str] = {str(c.get("url", "")) for c in candidate_images}
+        for md_img_match in re.finditer(r"!\[[^\]]*\]\((https?://[^)\s]+)\)", final_report_md):
+            found_u: str = md_img_match.group(1).strip()
+            if found_u in valid_cand_urls and found_u not in chosen_image_urls:
+                chosen_image_urls.append(found_u)
+
+        if not chosen_image_urls and candidate_images:
+            # Prefer high-priority og:image / primary article visuals when the model did not embed markdown images
+            prioritized = sorted(candidate_images, key=lambda item: int(item.get("priority", "2")))
+            for cand in prioritized[:3]:
+                cand_u: str = str(cand.get("url", "")).strip()
+                if cand_u and cand_u not in chosen_image_urls:
+                    chosen_image_urls.append(cand_u)
+
+        downloaded_image_paths: List[str] = []
+        if chosen_image_urls:
+            _notify_progress(f"Step 4/4 · Downloading {min(3, len(chosen_image_urls))} relevant research image(s)...")
+            for img_url in chosen_image_urls[:4]:
+                if len(downloaded_image_paths) >= 3:
+                    break
+                saved_rel: Optional[str] = _download_research_image(img_url, timeout=min(10.0, page_timeout))
+                if saved_rel:
+                    downloaded_image_paths.append(saved_rel)
+
+        # Strip raw external markdown image syntax so Qt QTextBrowser never renders broken remote placeholders
+        cleaned_report_md: str = re.sub(
+            r"!\[[^\]]*\]\(https?://[^)\s]+\)\s*",
+            "",
+            final_report_md,
+        ).strip()
 
         elapsed_sec: float = round(time.time() - start_ts, 2)
         sources_list: List[Dict[str, str]] = [
@@ -472,16 +832,19 @@ class DeepResearchEngine:
         ]
         logger.info(
             f"[DeepResearch] Completed research for '{clean_topic[:60]}' in {elapsed_sec}s "
-            f"(queries={len(executed_queries)}, notes={len(memory_notes)}, report_chars={len(final_report_md)})"
+            f"(queries={len(executed_queries)}, notes={len(memory_notes)}, "
+            f"images={len(downloaded_image_paths)}, report_chars={len(cleaned_report_md)})"
         )
         return {
             "status": "success",
             "topic": clean_topic,
-            "model": model_name,
+            "model": report_model,
             "elapsed_seconds": elapsed_sec,
             "queries_executed": executed_queries,
             "sources": sources_list,
-            "report_markdown": final_report_md,
+            "image_paths": downloaded_image_paths,
+            "report_markdown": cleaned_report_md,
+            "report": cleaned_report_md,
         }
 
 
@@ -494,19 +857,27 @@ class DeepResearchWorker(QThread):
     def __init__(
         self,
         topic: str,
-        max_iterations: int = 3,
+        max_iterations: Optional[int] = None,
+        urls_per_round: Optional[int] = None,
         parent: Optional[QObject] = None,
     ) -> None:
         super().__init__(parent)
         self.topic: str = topic
-        self.max_iterations: int = max_iterations
+        self.max_iterations: Optional[int] = max_iterations
+        self.urls_per_round: Optional[int] = urls_per_round
+        self._abort_requested: bool = False
+
+    def abort(self) -> None:
+        self._abort_requested = True
 
     def run(self) -> None:
         try:
             result: Dict[str, Any] = deep_research_engine.run_research(
                 topic=self.topic,
                 max_iterations=self.max_iterations,
+                urls_per_round=self.urls_per_round,
                 on_progress=lambda msg: self.progress_updated.emit(msg),
+                is_aborted=lambda: self._abort_requested,
             )
             if result.get("status") == "success":
                 self.research_completed.emit(result)

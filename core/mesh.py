@@ -98,50 +98,11 @@ def get_local_lan_ips() -> List[str]:
 
 
 def harvest_lan_candidate_ips(max_subnet_hosts: int = 254) -> List[str]:
-    # Harvests candidate LAN IPs via arp -a / ip neigh plus active local /24 subnet enumeration
-    local_ips: Set[str] = set(get_local_lan_ips())
-    candidates: Set[str] = set()
+    # Discovers active LAN peer IPs via unprivileged icmplib + getmac (no raw sockets or arp regex)
+    from core.lan_scanner import scan_active_lan_peers
 
-    # 1. Harvest neighbor cache via arp -a (Windows/Linux) and ip neigh (Linux)
-    commands: List[List[str]] = [["arp", "-a"]]
-    if sys.platform != "win32":
-        commands.append(["ip", "neigh"])
-
-    ip_pattern: re.Pattern[str] = re.compile(r"\b(\d{1,3}(?:\.\d{1,3}){3})\b")
-    for cmd in commands:
-        try:
-            creation_flags: int = 0x08000000 if sys.platform == "win32" else 0
-            proc = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                timeout=2.5,
-                check=False,
-                creationflags=creation_flags,
-            )
-            for match in ip_pattern.findall(proc.stdout or ""):
-                if is_private_lan_or_tailscale_ip(match) and match not in local_ips:
-                    if not match.endswith(".255") and not match.endswith(".0"):
-                        candidates.add(match)
-        except Exception:
-            continue
-
-    # 2. Enumerate active local /24 subnet hosts around each private local interface
-    for local_ip in local_ips:
-        try:
-            net = ipaddress.ip_network(f"{local_ip}/24", strict=False)
-            added: int = 0
-            for host in net.hosts():
-                host_str: str = str(host)
-                if host_str not in local_ips and is_private_lan_or_tailscale_ip(host_str):
-                    candidates.add(host_str)
-                    added += 1
-                    if added >= max_subnet_hosts:
-                        break
-        except Exception:
-            continue
-
-    return sorted(candidates)
+    peers: List[Dict[str, Any]] = scan_active_lan_peers(max_subnet_hosts=max_subnet_hosts)
+    return [str(p["ip"]) for p in peers if p.get("ip")]
 
 
 def derive_pairing_key(shared_secret: bytes, pairing_code: str) -> bytes:
@@ -479,6 +440,8 @@ class MeshManager(QObject):
             return False
 
         if not CRYPTO_AVAILABLE:
+            from core.dependencies import notify_missing_dependency
+            notify_missing_dependency("cryptography", feature_name="Peer-to-Peer Mesh AES-128-GCM encryption")
             logger.warning(
                 "Python package 'cryptography' is not installed; Peer-to-Peer Mesh server cannot start. "
                 "Install it via: pip install cryptography"
@@ -581,19 +544,46 @@ class MeshManager(QObject):
             return None
 
     def discover_lan_peers(self) -> List[Dict[str, Any]]:
-        # Discovers Ethorax instances on private RFC1918 & Tailscale networks across ports 11435-11438
-        self_node_id, _ = self.get_node_identity()
-        candidate_ips: List[str] = harvest_lan_candidate_ips()
+        # Discovers Ethorax instances on private LAN & Tailscale networks using icmplib + getmac ARP-like scan
+        from core.lan_scanner import scan_active_lan_peers
 
-        # Also re-probe any currently cached IPs first
+        scan_start: float = time.time()
+        self_node_id, _ = self.get_node_identity()
+
+        cached_ips: List[str] = []
         with self._lock:
             for cached_ip, _cached_port in self._routing_cache.values():
-                if is_private_lan_or_tailscale_ip(cached_ip) and cached_ip not in candidate_ips:
-                    candidate_ips.insert(0, cached_ip)
+                if is_private_lan_or_tailscale_ip(cached_ip) and cached_ip not in cached_ips:
+                    cached_ips.append(cached_ip)
+
+        logger.info("[Mesh] Starting LAN peer discovery via icmplib (privileged=False) + getmac...")
+        active_lan_peers: List[Dict[str, Any]] = scan_active_lan_peers(
+            extra_candidate_ips=cached_ips,
+            max_subnet_hosts=254,
+            icmp_timeout=0.75,
+            icmp_count=1,
+        )
+
+        mac_by_ip: Dict[str, str] = {}
+        candidate_ips: List[str] = []
+        for entry in active_lan_peers:
+            ip_val: str = str(entry.get("ip", "")).strip()
+            if ip_val:
+                candidate_ips.append(ip_val)
+                mac_by_ip[ip_val] = str(entry.get("mac", "")).strip()
+
+        # Also ensure previously cached peer IPs (e.g., Tailscale peers) are probed even if ICMP is filtered
+        for cached_ip in cached_ips:
+            if cached_ip not in candidate_ips:
+                candidate_ips.insert(0, cached_ip)
 
         if not candidate_ips:
+            logger.info("[Mesh] No active LAN peers discovered to probe for Ethorax Mesh.")
             return []
 
+        logger.debug(
+            f"[Mesh] Probing {len(candidate_ips)} active LAN peer(s) across Mesh ports {MESH_PORT_POOL}..."
+        )
         discovered_by_id: Dict[str, Dict[str, Any]] = {}
         tasks: List[Tuple[str, int]] = []
         for ip in candidate_ips:
@@ -607,9 +597,15 @@ class MeshManager(QObject):
                 result: Optional[Dict[str, Any]] = fut.result()
                 if result is not None:
                     nid: str = result["node_id"]
+                    peer_ip: str = str(result["ip"])
+                    result["mac"] = mac_by_ip.get(peer_ip, "")
                     discovered_by_id[nid] = result
+                    logger.info(
+                        f"[Mesh] Discovered Ethorax peer '{result['hostname']}' at {peer_ip}:{result['port']} "
+                        f"(MAC={result['mac'] or 'N/A'}, node_id={nid[:8]}..., paired={result['paired']})"
+                    )
                     with self._lock:
-                        self._routing_cache[nid] = (result["ip"], int(result["port"]))
+                        self._routing_cache[nid] = (peer_ip, int(result["port"]))
 
         discovered_list: List[Dict[str, Any]] = sorted(
             discovered_by_id.values(),
@@ -618,7 +614,10 @@ class MeshManager(QObject):
         with self._lock:
             self._discovered_nodes = discovered_list
 
-        logger.debug(f"LAN Mesh discovery finished: found {len(discovered_list)} Ethorax peer(s).")
+        elapsed_ms: float = (time.time() - scan_start) * 1000.0
+        logger.info(
+            f"[Mesh] LAN Mesh discovery finished in {elapsed_ms:.0f}ms: found {len(discovered_list)} Ethorax peer(s)."
+        )
         return discovered_list
 
     def get_discovered_nodes(self) -> List[Dict[str, Any]]:
@@ -1171,7 +1170,7 @@ class MeshManager(QObject):
         # Dispatches authenticated RPC actions safely (marshaling ONLY UI-bound tools to Qt main thread)
         from core.settings import (
             get_configured_main_model,
-            get_configured_slm_model,
+            get_configured_tool_filter_model,
             load_settings,
         )
         from core.toolextractor import (
@@ -1222,7 +1221,8 @@ class MeshManager(QObject):
                 "status": "success",
                 "hostname": node_name,
                 "main_model": get_configured_main_model(settings),
-                "slm_model": get_configured_slm_model(settings),
+                "slm_model": get_configured_tool_filter_model(settings),
+                "tool_filter_model": get_configured_tool_filter_model(settings),
                 "sessions": sessions,
                 "active_session": active_session,
                 "tools": tools,
@@ -1289,23 +1289,23 @@ class MeshManager(QObject):
         prompt_text: str,
         summaries: List[Dict[str, str]],
     ) -> List[str]:
-        # Runs local Ollama SLM + semantic keyword union synchronously for an incoming remote SLM filter request
-        from core.settings import get_configured_slm_model, load_settings
+        # Runs local Ollama tool filter + semantic keyword union synchronously for an incoming remote filter request
+        from core.settings import get_configured_tool_filter_model, load_settings
         from core.toolextractor import _extract_semantic_keyword_tools
 
         keyword_matches: List[str] = _extract_semantic_keyword_tools(prompt_text, summaries)
         settings: Dict[str, Any] = load_settings()
         host: str = str(settings.get("ollama_host", "127.0.0.1"))
         port: int = int(settings.get("ollama_port", 11434))
-        slm_model: str = get_configured_slm_model(settings)
+        filter_model: str = get_configured_tool_filter_model(settings)
         endpoint: str = f"http://{host}:{port}/api/generate"
 
         tools_formatted: str = "\n".join([f"- {t['name']}: {t['description']}" for t in summaries])
         request_body: Dict[str, Any] = {
-            "model": slm_model,
+            "model": filter_model,
             "prompt": f"Available Tools:\n{tools_formatted}\n\nUser Prompt:\n{prompt_text}\n\nJSON array of relevant tool names:",
             "system": (
-                "You are a strict speculative tool selector. Output ONLY a valid JSON array of tool name strings "
+                "You are a strict tool selector. Output ONLY a valid JSON array of tool name strings "
                 "needed for the user prompt. If none, output []."
             ),
             "stream": False,
@@ -1338,7 +1338,6 @@ class MeshManager(QObject):
         from core.chat import (
             build_default_system_prompt,
             chat_session_manager,
-            format_timestamped_user_message,
             sync_system_message_date,
         )
 
@@ -1360,9 +1359,8 @@ class MeshManager(QObject):
         if len(session_data.get("messages", [])) <= 1:
             session_data["title"] = prompt_text[:28] + ("..." if len(prompt_text) > 28 else "")
 
-        timestamped_prompt: str = format_timestamped_user_message(prompt_text)
         session_data["model"] = main_model
-        session_data["messages"].append({"role": "user", "content": timestamped_prompt})
+        session_data["messages"].append({"role": "user", "content": prompt_text})
         chat_session_manager.save_session(session_data)
 
         summaries: List[Dict[str, str]] = tool_extractor.get_tool_summaries()

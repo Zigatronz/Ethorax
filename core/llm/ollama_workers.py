@@ -1,0 +1,595 @@
+from __future__ import annotations
+import json
+import re
+import time
+import urllib.error
+import urllib.request
+from datetime import datetime
+from typing import Any, Dict, List, Optional, Set
+from PySide6.QtCore import QObject, QThread, Signal
+from core.llm.attachments import to_ethorax_relative_path
+from core.llm.submodels import generate_session_title_via_slm
+from core.logger import logger
+from core.ui.settings.config_store import (
+    get_configured_main_model,
+    get_configured_tool_filter_model,
+    get_os_username,
+    load_settings,
+)
+
+
+# Global pool of background threads to prevent premature C++ QThread destruction while running
+_ACTIVE_KEEP_ALIVE_THREADS: Set[QThread] = set()
+
+# Base system instruction template for desktop Ethorax sessions
+DEFAULT_SYSTEM_BASE_PROMPT: str = (
+    "You are Ethorax, a desktop AI command launcher. "
+    "Never confuse your own assistant name (Ethorax) with the user's name. "
+    "Provide concise, direct answers formatted in clean standard Markdown "
+    "(headings, bullet lists, tables, bold text, inline code, and fenced code blocks where helpful), "
+    "and use provided tools when appropriate. "
+    "If the user attaches image(s), their relative paths are listed in the message; call the 'analyze_image' VLM tool "
+    "whenever you need to inspect or answer questions about an image. "
+    "If the user attaches PDF document(s), their relative paths are listed in the message; call the 'read_pdf' tool "
+    "to extract and read their Markdown contents. "
+    "For complex coding, debugging, or refactoring requests, you may delegate to the 'ask_coder' tool. "
+    "Whenever the user asks personal or self-referential questions (such as their name, preferences, pets, location, or past facts), "
+    "ALWAYS check <user_memory> or call 'search_memory' before answering. "
+    "Whenever the user says 'remember that...', shares persistent personal facts or preferences, or corrects previous info, "
+    "call 'save_memory' or 'update_memory'. "
+    "Whenever the user asks to find, pull, show, or fetch images, photos, or wallpapers from the web, "
+    "call the 'search_web_images' tool so real images are downloaded and displayed directly in the chat UI. "
+    "For reminders, recurring routines, or automated condition monitors, use 'create_task', 'list_tasks', 'update_task', 'toggle_task', or 'delete_task'. "
+    "If the user includes a webpage URL (http:// or https://), call the 'fetch_webpage' tool to read its content. "
+    "For weather tools, OMIT the 'location' parameter completely when the user asks about their own or local weather "
+    "(never pass placeholder text like 'your location', 'my location', or 'here'). "
+    "For conditional requests (such as checking the current time before sending a notification), "
+    "first call the check tool (e.g. get_current_datetime), inspect its returned output, "
+    "and then call the action tool (e.g. send_notification) if and only if the condition is met."
+)
+
+
+def format_system_date_context(now: Optional[datetime] = None) -> str:
+    # Returns day-only date context for the system prompt so Ollama's prefix KV cache stays valid all day
+    dt: datetime = now if now is not None else datetime.now()
+    return f"Current date: {dt.strftime('%A, %d/%m/%Y')}."
+
+
+def sync_system_message_date(content: str, now: Optional[datetime] = None) -> str:
+    # Injects or updates only the day-level 'Current date: ...' line while preserving byte-identical prefix within a day
+    date_line: str = format_system_date_context(now)
+    if date_line in content:
+        return content
+    pattern: re.Pattern[str] = re.compile(r"Current date:\s*[^\n.]+?\.")
+    if pattern.search(content):
+        return pattern.sub(date_line, content, count=1)
+    stripped: str = content.rstrip()
+    if not stripped:
+        return date_line
+    return f"{stripped}\n{date_line}"
+
+
+def build_default_system_prompt(now: Optional[datetime] = None) -> str:
+    # Builds the default desktop system prompt with explicit user identity separation and stable day context
+    settings: Dict[str, Any] = load_settings()
+    username: str = str(settings.get("username", "")).strip() or get_os_username()
+    identity_line: str = (
+        f"Assistant identity: Ethorax. Active user's name: {username} "
+        f"(always refer to the user as {username} unless a newer name is stored in <user_memory>; "
+        f"never claim the user's name is Ethorax)."
+    )
+    combined: str = f"{DEFAULT_SYSTEM_BASE_PROMPT}\n{identity_line}"
+    return sync_system_message_date(combined, now=now)
+
+
+def format_timestamped_user_message(prompt_text: str, now: Optional[datetime] = None) -> str:
+    # Returns clean user prompt text without injecting timestamp prefixes into user messages
+    return str(prompt_text or "").strip()
+
+
+def _normalize_tool_arguments(raw_args: Any) -> Dict[str, Any]:
+    # Normalizes runtime tool arguments from dict or JSON string while ignoring echoed schema definitions
+    parsed: Dict[str, Any] = {}
+    if isinstance(raw_args, str):
+        stripped: str = raw_args.strip()
+        if not stripped:
+            return {}
+        try:
+            decoded: Any = json.loads(stripped)
+            if isinstance(decoded, dict):
+                parsed = dict(decoded)
+            else:
+                return {}
+        except Exception:
+            return {}
+    elif isinstance(raw_args, dict):
+        parsed = dict(raw_args)
+    else:
+        return {}
+
+    # Reject echoed JSON-schema definitions (e.g. {"type": "object", "properties": {...}})
+    if parsed.get("type") == "object" and isinstance(parsed.get("properties"), dict):
+        return {}
+    return parsed
+
+
+def _normalize_single_tool_call(item: Any) -> Optional[Dict[str, Any]]:
+    # Normalizes either {"type": "function", "function": {...}} or flat {"name": "...", ...} into Ollama format
+    if not isinstance(item, dict):
+        return None
+
+    func_obj: Any = item.get("function")
+    if isinstance(func_obj, dict):
+        source: Dict[str, Any] = func_obj
+    elif isinstance(item.get("name"), str):
+        source = item
+    else:
+        return None
+
+    func_name: str = str(source.get("name", "")).strip()
+    if not func_name:
+        return None
+
+    # Prefer standard "arguments", falling back to phi4-mini's "parameters"
+    if "arguments" in source and source.get("arguments") is not None:
+        raw_args: Any = source.get("arguments")
+    elif "parameters" in source and source.get("parameters") is not None:
+        raw_args = source.get("parameters")
+    else:
+        raw_args = {}
+
+    norm_args: Dict[str, Any] = _normalize_tool_arguments(raw_args)
+    return {
+        "function": {
+            "name": func_name,
+            "arguments": norm_args,
+        }
+    }
+
+
+def _extract_text_tool_calls(content: str) -> List[Dict[str, Any]]:
+    # Fallback parser for models like phi4-mini that emit raw JSON tool calls inside message.content
+    if not content or not content.strip():
+        return []
+
+    cleaned: str = re.sub(r"<think>.*?</think>", "", content, flags=re.DOTALL | re.IGNORECASE).strip()
+    if "<think>" in cleaned and "</think>" in cleaned:
+        think_end: int = cleaned.rfind("</think>")
+        cleaned = cleaned[think_end + len("</think>"):].strip()
+
+    fence_match = re.search(r"```(?:json)?\s*(.*?)\s*```", cleaned, flags=re.DOTALL | re.IGNORECASE)
+    candidate_texts: List[str] = []
+    if fence_match is not None:
+        candidate_texts.append(fence_match.group(1).strip())
+    candidate_texts.append(cleaned)
+
+    parsed_payloads: List[Any] = []
+    decoder: json.JSONDecoder = json.JSONDecoder()
+
+    for text_block in candidate_texts:
+        if not text_block:
+            continue
+        try:
+            parsed_payloads.append(json.loads(text_block))
+            break
+        except Exception:
+            found_any: bool = False
+            idx: int = 0
+            length: int = len(text_block)
+            while idx < length:
+                ch: str = text_block[idx]
+                if ch in ("[", "{"):
+                    try:
+                        obj, end_idx = decoder.raw_decode(text_block, idx)
+                        parsed_payloads.append(obj)
+                        idx = end_idx
+                        found_any = True
+                        continue
+                    except Exception:
+                        idx += 1
+                        continue
+                idx += 1
+            if found_any:
+                break
+
+    normalized_calls: List[Dict[str, Any]] = []
+    for payload in parsed_payloads:
+        if isinstance(payload, list):
+            for elem in payload:
+                norm = _normalize_single_tool_call(elem)
+                if norm is not None:
+                    normalized_calls.append(norm)
+        elif isinstance(payload, dict):
+            if isinstance(payload.get("tool_calls"), list):
+                for elem in payload["tool_calls"]:
+                    norm = _normalize_single_tool_call(elem)
+                    if norm is not None:
+                        normalized_calls.append(norm)
+            else:
+                norm = _normalize_single_tool_call(payload)
+                if norm is not None:
+                    normalized_calls.append(norm)
+
+    return normalized_calls
+
+
+class OllamaKeepAliveWorker(QThread):
+    # Emits (success, model_name, message)
+    keep_alive_finished: Signal = Signal(bool, str, str)
+
+    def __init__(
+        self,
+        host: str,
+        port: int,
+        model_name: str,
+        keep_alive: str = "10m",
+        parent: Optional[QObject] = None,
+    ) -> None:
+        super().__init__(parent)
+        self.host: str = host
+        self.port: int = port
+        self.model_name: str = model_name
+        self.keep_alive: str = keep_alive
+
+    def run(self) -> None:
+        # Sends empty token prompt with keep_alive to lock model into GPU VRAM
+        endpoint: str = f"http://{self.host}:{self.port}/api/generate"
+        payload: Dict[str, Any] = {
+            "model": self.model_name,
+            "prompt": "",
+            "keep_alive": self.keep_alive,
+        }
+        logger.debug(f"Pre-warming model '{self.model_name}' with keep_alive={self.keep_alive} at {endpoint}")
+
+        try:
+            raw_data: bytes = json.dumps(payload).encode("utf-8")
+            req: urllib.request.Request = urllib.request.Request(
+                endpoint,
+                data=raw_data,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=8.0) as resp:
+                resp.read()
+                logger.info(
+                    f"Model '{self.model_name}' successfully pre-warmed and kept alive in VRAM for {self.keep_alive}."
+                )
+                self.keep_alive_finished.emit(True, self.model_name, "Model kept alive in VRAM")
+        except Exception as exc:
+            logger.debug(f"Keep-alive ping for '{self.model_name}' returned: {exc}")
+            self.keep_alive_finished.emit(False, self.model_name, str(exc))
+
+
+def warm_up_both_models(keep_alive: str = "10m") -> None:
+    # Pre-warms both the Tool Filtering model and the Main LLM in Ollama VRAM for 10 minutes
+    settings: Dict[str, Any] = load_settings()
+    host: str = str(settings.get("ollama_host", "127.0.0.1"))
+    port: int = int(settings.get("ollama_port", 11434))
+    filter_model: str = get_configured_tool_filter_model(settings)
+    main_model: str = get_configured_main_model(settings)
+
+    for model_name in {filter_model, main_model}:
+        if not model_name.strip():
+            continue
+        worker = OllamaKeepAliveWorker(
+            host=host,
+            port=port,
+            model_name=model_name,
+            keep_alive=keep_alive,
+            parent=None,
+        )
+        _ACTIVE_KEEP_ALIVE_THREADS.add(worker)
+
+        def _cleanup(w: QThread = worker) -> None:
+            _ACTIVE_KEEP_ALIVE_THREADS.discard(w)
+            w.deleteLater()
+
+        worker.finished.connect(_cleanup)
+        worker.start()
+
+
+class OllamaHealthCheckWorker(QThread):
+    # Emits (is_online, installed_models, error_message)
+    health_checked: Signal = Signal(bool, list, str)
+
+    def __init__(
+        self,
+        host: str,
+        port: int,
+        parent: Optional[QObject] = None,
+    ) -> None:
+        super().__init__(parent)
+        self.host: str = host
+        self.port: int = port
+
+    def run(self) -> None:
+        # Pings the Ollama daemon tags endpoint to check connectivity
+        url: str = f"http://{self.host}:{self.port}/api/tags"
+        logger.debug(f"Checking Ollama connectivity at {url}...")
+        try:
+            req: urllib.request.Request = urllib.request.Request(
+                url,
+                headers={"User-Agent": "Ethorax-Launcher/1.0"},
+                method="GET",
+            )
+            with urllib.request.urlopen(req, timeout=4.0) as resp:
+                data_bytes: bytes = resp.read()
+                data_json: Dict[str, Any] = json.loads(data_bytes.decode("utf-8"))
+                models_list: List[Dict[str, Any]] = data_json.get("models", [])
+                model_names: List[str] = [m.get("name", "") for m in models_list if "name" in m]
+                logger.debug(f"Ollama online. Discovered {len(model_names)} models: {model_names}")
+                self.health_checked.emit(True, model_names, "")
+        except Exception as exc:
+            logger.warning(f"Ollama health check failed: {exc}")
+            self.health_checked.emit(False, [], str(exc))
+
+
+class SessionRenameWorker(QThread):
+    # Emits (session_id, generated_title) upon SLM title summarization
+    title_generated: Signal = Signal(str, str)
+
+    def __init__(
+        self,
+        session_id: str,
+        messages: List[Dict[str, Any]],
+        full_conversation: bool = False,
+        parent: Optional[QObject] = None,
+    ) -> None:
+        super().__init__(parent)
+        self.session_id: str = str(session_id or "").strip()
+        self.messages: List[Dict[str, Any]] = list(messages or [])
+        self.full_conversation: bool = bool(full_conversation)
+
+    def run(self) -> None:
+        if not self.session_id or not self.messages:
+            return
+        title: str = generate_session_title_via_slm(
+            self.messages,
+            full_conversation=self.full_conversation,
+        )
+        if title:
+            self.title_generated.emit(self.session_id, title)
+
+
+class OllamaChatWorker(QThread):
+    # Emits full assistant response string upon normal text completion
+    response_ready: Signal = Signal(str)
+    # Emits (tool_name, tool_arguments_dict) when model requests tool execution
+    tool_call_requested: Signal = Signal(str, dict)
+    # Emits extracted reasoning or <think> trace text for the expandable AI Steps bubble
+    thinking_extracted: Signal = Signal(str)
+    # Emits (recalled_count, preview_text) when targeted long-term memories are injected for the turn
+    memory_injected: Signal = Signal(int, str)
+    # Emits failure details on network or timeout error
+    request_failed: Signal = Signal(str)
+
+    def __init__(
+        self,
+        messages: List[Dict[str, Any]],
+        tools: List[Dict[str, Any]],
+        host: str,
+        port: int,
+        model_name: str,
+        keep_alive: str = "10m",
+        parent: Optional[QObject] = None,
+    ) -> None:
+        super().__init__(parent)
+        self.messages: List[Dict[str, Any]] = messages
+        self.tools: List[Dict[str, Any]] = tools
+        self.host: str = host
+        self.port: int = port
+        self.model_name: str = model_name
+        self.keep_alive: str = keep_alive
+        self._is_aborted: bool = False
+        self.extra_tool_calls: List[Dict[str, Any]] = []
+
+    def abort(self) -> None:
+        # Aborts the current network request
+        self._is_aborted = True
+
+    def _send_chat_request(self, endpoint: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+        # Sends HTTP POST to Ollama /api/chat with 120s timeout and fallback if server does not support think parameter
+        raw_data: bytes = json.dumps(payload).encode("utf-8")
+        req: urllib.request.Request = urllib.request.Request(
+            endpoint,
+            data=raw_data,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=120.0) as response:
+                resp_bytes: bytes = response.read()
+                return dict(json.loads(resp_bytes.decode("utf-8")))
+        except urllib.error.HTTPError as http_err:
+            if http_err.code == 400 and "think" in payload:
+                fallback_payload: Dict[str, Any] = dict(payload)
+                fallback_payload.pop("think", None)
+                retry_data: bytes = json.dumps(fallback_payload).encode("utf-8")
+                retry_req: urllib.request.Request = urllib.request.Request(
+                    endpoint,
+                    data=retry_data,
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(retry_req, timeout=120.0) as retry_resp:
+                    retry_bytes: bytes = retry_resp.read()
+                    return dict(json.loads(retry_bytes.decode("utf-8")))
+            raise
+
+    def run(self) -> None:
+        # Executes non-blocking API chat call to Ollama with keep_alive="10m" and think=False for low latency
+        endpoint: str = f"http://{self.host}:{self.port}/api/chat"
+        tool_names = [t.get("function", {}).get("name") for t in self.tools]
+
+        logger.debug(
+            f"Dispatching chat request to {self.model_name} at {endpoint} "
+            f"with {len(self.messages)} context messages and {len(self.tools)} tool schemas: {tool_names}"
+        )
+
+        # Normalize messages for Ollama /api/chat: pass relative image & PDF paths as text context for Main LLM
+        clean_messages: List[Dict[str, Any]] = []
+        has_system: bool = False
+        last_user_prompt: str = ""
+        is_initial_user_turn: bool = bool(
+            self.messages and str(self.messages[-1].get("role", "")).strip().lower() == "user"
+        )
+        settings: Dict[str, Any] = load_settings()
+        active_username: str = str(settings.get("username", "")).strip() or get_os_username()
+
+        for msg in self.messages:
+            role: str = str(msg.get("role", "user"))
+            content_str: str = str(msg.get("content", ""))
+            if role == "system":
+                has_system = True
+                if "Active user's name:" not in content_str:
+                    content_str = (
+                        f"{content_str.rstrip()}\n"
+                        f"Assistant identity: Ethorax. Active user's name: {active_username} "
+                        f"(never claim the user's name is Ethorax)."
+                    )
+                content_str = sync_system_message_date(content_str)
+            if role == "user":
+                last_user_prompt = content_str
+            raw_paths = msg.get("image_paths")
+            if isinstance(raw_paths, list) and raw_paths and role == "user":
+                rel_list: List[str] = [
+                    to_ethorax_relative_path(p_item)
+                    for p_item in raw_paths
+                    if str(p_item or "").strip()
+                ]
+                if rel_list:
+                    paths_note: str = ", ".join(rel_list)
+                    if paths_note not in content_str:
+                        content_str = (
+                            f"{content_str}\n\n"
+                            f"[Attached image(s): {paths_note} — use the 'analyze_image' tool if you need to inspect them]"
+                        ).strip()
+            raw_pdfs = msg.get("pdf_paths")
+            if isinstance(raw_pdfs, list) and raw_pdfs and role == "user":
+                pdf_rel_list: List[str] = [
+                    to_ethorax_relative_path(p_item)
+                    for p_item in raw_pdfs
+                    if str(p_item or "").strip()
+                ]
+                if pdf_rel_list:
+                    pdfs_note: str = ", ".join(pdf_rel_list)
+                    if pdfs_note not in content_str:
+                        content_str = (
+                            f"{content_str}\n\n"
+                            f"[Attached PDF(s): {pdfs_note} — use the 'read_pdf' tool to extract and read them]"
+                        ).strip()
+            entry: Dict[str, Any] = {
+                "role": role,
+                "content": content_str,
+            }
+            if role == "assistant" and msg.get("tool_calls"):
+                entry["tool_calls"] = msg["tool_calls"]
+            clean_messages.append(entry)
+
+        if not has_system:
+            clean_messages.insert(0, {"role": "system", "content": build_default_system_prompt()})
+
+        # Two-tier Memory Engine read flow: fast Tier-1 pre-filter -> SLM selection -> targeted <user_memory> injection
+        if is_initial_user_turn and last_user_prompt.strip():
+            try:
+                from core.memory import memory_engine
+
+                mem_block: str = memory_engine.build_memory_context_for_prompt(last_user_prompt)
+                if mem_block:
+                    clean_messages[0]["content"] = f"{clean_messages[0]['content']}\n\n{mem_block}"
+                    mem_lines_count: int = max(1, mem_block.count("\n- ("))
+                    self.memory_injected.emit(mem_lines_count, mem_block)
+            except Exception as exc:
+                logger.debug(f"Memory recall step skipped: {exc}")
+
+        payload: Dict[str, Any] = {
+            "model": self.model_name,
+            "messages": clean_messages,
+            "stream": False,
+            "think": False,
+            "keep_alive": self.keep_alive,
+            "options": {
+                "temperature": 0.2,
+                "num_ctx": 4096,
+            },
+        }
+
+        # Include tool schemas only if any were passed from the compulsory filter
+        if self.tools:
+            payload["tools"] = self.tools
+
+        start_time: float = time.time()
+        try:
+            resp_json: Dict[str, Any] = self._send_chat_request(endpoint, payload)
+            if self._is_aborted:
+                logger.debug("Chat request was aborted before response processing.")
+                return
+
+            elapsed_ms: float = (time.time() - start_time) * 1000.0
+            logger.debug(f"Ollama chat response received in {elapsed_ms:.1f}ms")
+
+            message_obj: Dict[str, Any] = resp_json.get("message", {})
+            raw_tool_calls: List[Dict[str, Any]] = list(message_obj.get("tool_calls", []) or [])
+            content: str = str(message_obj.get("content", "")).strip()
+
+            tool_calls: List[Dict[str, Any]] = []
+            for raw_tc in raw_tool_calls:
+                norm_tc = _normalize_single_tool_call(raw_tc)
+                if norm_tc is not None:
+                    tool_calls.append(norm_tc)
+
+            # Fallback parser for models like phi4-mini that output JSON tool calls in message.content
+            if not tool_calls and content and self.tools:
+                valid_tool_names: Set[str] = {
+                    str(t.get("function", {}).get("name", "")).strip()
+                    for t in self.tools
+                    if isinstance(t, dict) and t.get("function", {}).get("name")
+                }
+                extracted_calls: List[Dict[str, Any]] = _extract_text_tool_calls(content)
+                filtered_calls: List[Dict[str, Any]] = [
+                    tc
+                    for tc in extracted_calls
+                    if str(tc.get("function", {}).get("name", "")).strip() in valid_tool_names
+                ]
+                if filtered_calls:
+                    tool_calls = filtered_calls
+                    logger.info(
+                        f"Fallback text-JSON parser extracted {len(tool_calls)} valid tool call(s) "
+                        f"from '{self.model_name}' content."
+                    )
+
+            # Extract any <think>...</think> reasoning block for the expandable AI Steps bubble
+            if "<think>" in content and "</think>" in content:
+                think_matches = re.findall(r"<think>([\s\S]*?)</think>", content, flags=re.IGNORECASE)
+                combined_thought: str = "\n".join(m.strip() for m in think_matches if m.strip()).strip()
+                if combined_thought:
+                    self.thinking_extracted.emit(combined_thought)
+
+            if tool_calls:
+                first_call: Dict[str, Any] = tool_calls[0]
+                function_data: Dict[str, Any] = first_call.get("function", {})
+                func_name: str = str(function_data.get("name", ""))
+                func_args: Dict[str, Any] = _normalize_tool_arguments(
+                    function_data.get("arguments", function_data.get("parameters", {}))
+                )
+
+                if len(tool_calls) > 1:
+                    self.extra_tool_calls = tool_calls[1:]
+
+                logger.info(f"LLM decided to call tool: '{func_name}' with args {func_args}")
+                self.tool_call_requested.emit(func_name, func_args)
+            else:
+                if "<think>" in content and "</think>" in content:
+                    think_end: int = content.rfind("</think>")
+                    content = content[think_end + len("</think>"):].strip()
+                logger.debug(f"LLM generated textual response ({len(content)} chars): {content[:80]}...")
+                self.response_ready.emit(content)
+
+        except urllib.error.URLError as url_err:
+            logger.error(f"Ollama network error during chat request: {url_err}")
+            if not self._is_aborted:
+                self.request_failed.emit(f"Could not reach Ollama at {self.host}:{self.port}. Is Ollama running?")
+        except Exception as exc:
+            logger.error(f"Ollama chat execution exception: {exc}")
+            if not self._is_aborted:
+                self.request_failed.emit(f"Chat request failed: {str(exc)}")

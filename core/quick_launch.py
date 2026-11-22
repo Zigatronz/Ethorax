@@ -27,7 +27,9 @@ class QuickLaunchRequest:
     question: str = "What’s on your mind?"
     options: Optional[List[str]] = None
     callback: Optional[Callable[[str], None]] = None
+    on_dismiss_callback: Optional[Callable[[], None]] = None
     is_custom_dialog: bool = False
+    show_all_on_empty: bool = False
     placeholder: str = ""
     metadata: Dict[str, Any] = field(default_factory=dict)
 
@@ -397,6 +399,19 @@ class QuickLaunchWindow(QWidget):
         else:
             self.input_edit.setPlaceholderText("")
         self._clear_suggestions()
+        if request.is_custom_dialog and request.show_all_on_empty and request.options:
+            self._show_all_custom_options()
+
+    def _show_all_custom_options(self) -> None:
+        # Displays available custom dialog options immediately so users can arrow/Tab through them before typing
+        if not self.current_request.is_custom_dialog or not self.current_request.options:
+            return
+        max_limit: int = max(self._get_max_suggestions(), 10)
+        initial_matches: List[Dict[str, str]] = [
+            {"tool_name": opt, "display": opt, "description": "Dialog option"}
+            for opt in self.current_request.options[:max_limit]
+        ]
+        self._render_suggestions(initial_matches)
 
     def _get_max_suggestions(self) -> int:
         # Reads max suggestion limit from settings.json (default 5)
@@ -419,13 +434,18 @@ class QuickLaunchWindow(QWidget):
         self.box_frame.adjustSize()
 
     def _on_text_changed(self, text: str) -> None:
-        # Suggestions are ONLY shown when the input box contains characters
+        # Shows suggestions while typing (or immediately for dialogs configured with show_all_on_empty)
         query: str = text.strip()
         if not query:
-            self._clear_suggestions()
+            if self.current_request.is_custom_dialog and self.current_request.show_all_on_empty and self.current_request.options:
+                self._show_all_custom_options()
+            else:
+                self._clear_suggestions()
             return
 
         max_limit: int = self._get_max_suggestions()
+        if self.current_request.is_custom_dialog and self.current_request.show_all_on_empty:
+            max_limit = max(max_limit, 10)
         scored: List[Tuple[float, Dict[str, str]]] = []
 
         if self.current_request.is_custom_dialog and self.current_request.options:
@@ -543,7 +563,7 @@ class QuickLaunchWindow(QWidget):
             chosen: Dict[str, str] = dict(self._matched_items[index])
             is_dialog: bool = self.current_request.is_custom_dialog
             cb: Optional[Callable[[str], None]] = self.current_request.callback
-            self.close_Launcher()
+            self.close_Launcher(invoked_by_cancel=False)
             if is_dialog:
                 ans: str = chosen["display"]
                 if cb is not None:
@@ -556,7 +576,10 @@ class QuickLaunchWindow(QWidget):
         # Hides Quick Launch immediately when hitting Enter
         raw_text: str = self.input_edit.text().strip()
         if not raw_text:
-            self.close_Launcher()
+            if self._matched_items and 0 <= self._selected_index < len(self._matched_items):
+                self._activate_index(self._selected_index)
+                return
+            self.close_Launcher(invoked_by_cancel=True)
             return
 
         if self._matched_items and 0 <= self._selected_index < len(self._matched_items):
@@ -566,21 +589,21 @@ class QuickLaunchWindow(QWidget):
         # If in custom dialog mode and user typed custom text
         if self.current_request.is_custom_dialog:
             cb: Optional[Callable[[str], None]] = self.current_request.callback
-            self.close_Launcher()
+            self.close_Launcher(invoked_by_cancel=False)
             if cb is not None:
                 cb(raw_text)
             self.dialog_answered.emit(raw_text)
             return
 
         # Hand off unmatched freeform text to the 3-Pane Chat GUI for Main LLM execution
-        self.close_Launcher()
+        self.close_Launcher(invoked_by_cancel=False)
         self.handoff_to_chat.emit(raw_text)
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
         if event.key() in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab):
             self._autocomplete_selected_suggestion()
         elif event.key() == Qt.Key.Key_Escape:
-            self.close_Launcher()
+            self.close_Launcher(invoked_by_cancel=True)
         elif event.key() == Qt.Key.Key_Down and self._matched_items:
             self._selected_index = (self._selected_index + 1) % len(self._matched_items)
             self._refresh_selection_highlight()
@@ -591,11 +614,9 @@ class QuickLaunchWindow(QWidget):
             super().keyPressEvent(event)
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
-        pos = event.position().toPoint()
-        if not self.box_frame.geometry().contains(pos):
-            self.close_Launcher()
-        else:
-            super().mousePressEvent(event)
+        # Clicking outside the Quick Launch box never hides it; only Hotkey or Esc closes the UI
+        self.input_edit.setFocus(Qt.FocusReason.ActiveWindowFocusReason)
+        super().mousePressEvent(event)
 
     def _force_topmost_and_focus(self) -> None:
         # Promotes QuickLaunchWindow to the top of the OS z-order stack above Chat GUI and Settings UI
@@ -623,11 +644,19 @@ class QuickLaunchWindow(QWidget):
         QTimer.singleShot(30, self._force_topmost_and_focus)
         QTimer.singleShot(100, self._force_topmost_and_focus)
 
-    def close_Launcher(self) -> None:
+    def close_Launcher(self, invoked_by_cancel: bool = True) -> None:
         if not self.isVisible():
             return
+        dismiss_cb: Optional[Callable[[], None]] = (
+            self.current_request.on_dismiss_callback if invoked_by_cancel else None
+        )
         self._clear_suggestions()
         self.hide()
+        if dismiss_cb is not None:
+            try:
+                dismiss_cb()
+            except Exception as exc:
+                logger.error(f"QuickLaunch dismiss callback error: {exc}", exc_info=True)
         self.window_dismissed.emit()
 
 
@@ -681,6 +710,8 @@ class QuickLaunchManager(QObject):
         title: str = "",
         choices: Optional[List[str]] = None,
         placeholder: str = "",
+        on_dismiss_callback: Optional[Callable[[], None]] = None,
+        show_all_on_empty: bool = False,
     ) -> None:
         # Public API for extensions/scripts to enqueue a custom question & answer array dialog
         resolved_question: str = title or question or "Select an option"
@@ -689,7 +720,9 @@ class QuickLaunchManager(QObject):
             question=resolved_question,
             options=resolved_options,
             callback=callback,
+            on_dismiss_callback=on_dismiss_callback,
             is_custom_dialog=True,
+            show_all_on_empty=show_all_on_empty,
             placeholder=placeholder,
         )
         self.enqueue_request(req)

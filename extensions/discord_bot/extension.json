@@ -1,14 +1,21 @@
 {
     "id": "discord_bot",
     "name": "Discord Bot",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "author": "Zigatronz",
     "type": "productivity",
     "persist_chat": true,
-    "description": "Lightweight event-driven Discord Bot allowing authorized Admins and Members to chat with Ethorax's local Ollama LLM and run Ethorax tools remotely.",
+    "description": "Lightweight event-driven Discord Bot allowing authorized Admins and Members to chat with Ethorax's local Ollama LLM, plus full LLM tools to list servers/channels/members, read/send Discord messages, and manage user access groups.",
     "tools": [
         {
             "type": "function",
+            "ui_bound": false,
+            "keywords": [
+                "discord status",
+                "discord bot",
+                "discord online",
+                "discord latency"
+            ],
             "function": {
                 "name": "discord_bot_status",
                 "description": "Returns the Discord Bot connection state, bot username, gateway latency in ms, active guild count, and configured Admin/Member counts.",
@@ -21,6 +28,13 @@
         },
         {
             "type": "function",
+            "ui_bound": false,
+            "keywords": [
+                "discord bot",
+                "start discord",
+                "stop discord",
+                "restart discord"
+            ],
             "function": {
                 "name": "discord_bot_control",
                 "description": "Starts, stops, or restarts the background Discord Bot client.",
@@ -45,9 +59,17 @@
         },
         {
             "type": "function",
+            "ui_bound": false,
+            "keywords": [
+                "discord",
+                "send discord",
+                "discord channel",
+                "discord dm",
+                "message discord"
+            ],
             "function": {
                 "name": "discord_send_message",
-                "description": "Sends a text message through the connected Discord Bot to a specific Discord channel ID or user ID.",
+                "description": "Sends a text message through the connected Discord Bot to a specific Discord channel ID or user ID (DM).",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -77,6 +99,173 @@
         },
         {
             "type": "function",
+            "ui_bound": false,
+            "keywords": [
+                "discord guilds",
+                "discord servers",
+                "discord channels",
+                "list discord"
+            ],
+            "function": {
+                "name": "discord_list_guilds_and_channels",
+                "description": "Lists all Discord servers (guilds) the bot is connected to along with their text channel names and numeric IDs.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "guild_filter": {
+                            "type": "string",
+                            "description": "Optional guild name or guild ID substring filter."
+                        }
+                    },
+                    "required": []
+                }
+            }
+        },
+        {
+            "type": "function",
+            "ui_bound": false,
+            "keywords": [
+                "read discord",
+                "discord messages",
+                "discord history",
+                "discord channel messages",
+                "check discord"
+            ],
+            "function": {
+                "name": "discord_read_messages",
+                "description": "Reads recent messages from a Discord text channel ID or a user DM channel ID.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "target_id": {
+                            "type": "string",
+                            "description": "Numeric Discord channel ID (when target_type='channel') or user ID (when target_type='user')."
+                        },
+                        "limit": {
+                            "type": "integer",
+                            "description": "Number of recent messages to fetch (default 15, max 50)."
+                        },
+                        "target_type": {
+                            "type": "string",
+                            "description": "Whether target_id is a 'channel' or a 'user' DM (defaults to 'channel').",
+                            "enum": [
+                                "channel",
+                                "user"
+                            ]
+                        }
+                    },
+                    "required": [
+                        "target_id"
+                    ]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "ui_bound": false,
+            "keywords": [
+                "discord members",
+                "discord users",
+                "list discord members",
+                "who is on discord"
+            ],
+            "function": {
+                "name": "discord_list_members",
+                "description": "Lists members visible to the Discord Bot in a specific guild (or all connected guilds) along with their user IDs and Ethorax RBAC roles.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "guild_id": {
+                            "type": "string",
+                            "description": "Optional numeric Discord guild ID to filter members."
+                        },
+                        "search": {
+                            "type": "string",
+                            "description": "Optional username or display name substring filter."
+                        },
+                        "limit": {
+                            "type": "integer",
+                            "description": "Maximum number of members to return (default 50, max 200)."
+                        }
+                    },
+                    "required": []
+                }
+            }
+        },
+        {
+            "type": "function",
+            "ui_bound": false,
+            "keywords": [
+                "discord admin",
+                "discord member",
+                "discord access",
+                "discord group",
+                "discord permission",
+                "discord role",
+                "discord settings"
+            ],
+            "function": {
+                "name": "discord_manage_access_group",
+                "description": "Inspects or updates Discord Bot user access groups (Admin/Member user IDs), allowed channel IDs, DM permissions, mention-only mode, or command prefix.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "action": {
+                            "type": "string",
+                            "description": "Action to perform: list_groups, set_user_role, remove_user, add_allowed_channel, remove_allowed_channel, or update_policy.",
+                            "enum": [
+                                "list_groups",
+                                "set_user_role",
+                                "remove_user",
+                                "add_allowed_channel",
+                                "remove_allowed_channel",
+                                "update_policy"
+                            ]
+                        },
+                        "user_id": {
+                            "type": "string",
+                            "description": "Numeric Discord user ID (used with set_user_role or remove_user)."
+                        },
+                        "role": {
+                            "type": "string",
+                            "description": "Target RBAC group when action='set_user_role': 'Admin', 'Member', or 'Guest'.",
+                            "enum": [
+                                "Admin",
+                                "Member",
+                                "Guest"
+                            ]
+                        },
+                        "channel_id": {
+                            "type": "string",
+                            "description": "Numeric Discord channel ID (used with add_allowed_channel or remove_allowed_channel)."
+                        },
+                        "allow_dm": {
+                            "type": "boolean",
+                            "description": "Optional boolean for update_policy: allow direct messages."
+                        },
+                        "mention_only_in_guilds": {
+                            "type": "boolean",
+                            "description": "Optional boolean for update_policy: require @mention in guild channels."
+                        },
+                        "command_prefix": {
+                            "type": "string",
+                            "description": "Optional command prefix string for update_policy (e.g., '!')."
+                        }
+                    },
+                    "required": [
+                        "action"
+                    ]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "ui_bound": true,
+            "keywords": [
+                "discord wizard",
+                "discord setup",
+                "configure discord"
+            ],
             "function": {
                 "name": "open_discord_bot_wizard",
                 "description": "Opens the Discord Bot Setup Wizard UI to configure bot token, prefix, Admin/Member access groups, and bot controls.",

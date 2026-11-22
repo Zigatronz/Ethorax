@@ -343,13 +343,17 @@ class ThemeManager:
 theme_manager: ThemeManager = ThemeManager()
 
 
+# Minimum display duration for every Ethorax and OS notification (5 seconds)
+MIN_NOTIFICATION_DURATION_MS: int = 5000
+
+
 class KDENeonNotificationCard(QWidget):
     def __init__(
         self,
         title: str,
         message: str,
         level: str = "notify",
-        duration_ms: int = 4500,
+        duration_ms: int = MIN_NOTIFICATION_DURATION_MS,
         callback: Optional[Callable[[], None]] = None,
         on_closed: Optional[Callable[[KDENeonNotificationCard], None]] = None,
         parent: Optional[QWidget] = None,
@@ -358,7 +362,7 @@ class KDENeonNotificationCard(QWidget):
         self.title: str = title
         self.message: str = message
         self.level: str = level
-        self.duration_ms: int = max(1500, duration_ms)
+        self.duration_ms: int = max(MIN_NOTIFICATION_DURATION_MS, int(duration_ms))
         self.remaining_ms: int = self.duration_ms
         self.callback: Optional[Callable[[], None]] = callback
         self.on_closed: Optional[Callable[[KDENeonNotificationCard], None]] = on_closed
@@ -583,32 +587,48 @@ class NotificationManager:
         title: str,
         message: str,
         level: str = "notify",
-        duration_ms: int = 4500,
+        duration_ms: int = MIN_NOTIFICATION_DURATION_MS,
         callback: Optional[Callable[[], None]] = None,
         play_audio: bool = True,
+        style_override: Optional[str] = None,
     ) -> None:
+        # Enforces a 5-second minimum timeout on every notification regardless of caller value
+        effective_duration_ms: int = max(MIN_NOTIFICATION_DURATION_MS, int(duration_ms))
+
         # Plays corresponding sound cue (notify.wav, warning.wav, or error.wav)
         if play_audio:
             sound_key: str = level if level in ("notify", "warning", "error") else "notify"
             theme_manager.play_sound(sound_key)
 
-        # Determine configured notification style ('ethorax' vs 'os')
-        style: str = "ethorax"
-        if SETTINGS_PATH.is_file():
-            try:
-                with open(SETTINGS_PATH, "r", encoding="utf-8") as file_handle:
-                    data: Dict[str, Any] = json.load(file_handle)
-                    style = str(data.get("notification_style", "ethorax")).lower()
-            except Exception:
-                style = "ethorax"
+        # Determine configured notification style ('ethorax' vs 'os'), allowing an immediate override
+        style: str = str(style_override or "").strip().lower()
+        if not style:
+            style = "ethorax"
+            if SETTINGS_PATH.is_file():
+                try:
+                    with open(SETTINGS_PATH, "r", encoding="utf-8") as file_handle:
+                        data: Dict[str, Any] = json.load(file_handle)
+                        style = str(data.get("notification_style", "ethorax")).strip().lower()
+                except Exception:
+                    style = "ethorax"
 
-        if style == "os" and self._tray_icon is not None and self._tray_icon.isVisible():
+        if style == "os" and self._tray_icon is not None:
             icon_type = QSystemTrayIcon.MessageIcon.Information
             if level == "warning":
                 icon_type = QSystemTrayIcon.MessageIcon.Warning
             elif level == "error":
                 icon_type = QSystemTrayIcon.MessageIcon.Critical
-            self._tray_icon.showMessage(title, message, icon_type, duration_ms)
+
+            def _dispatch_os_tray() -> None:
+                try:
+                    if self._tray_icon is not None:
+                        if not self._tray_icon.isVisible():
+                            self._tray_icon.show()
+                        self._tray_icon.showMessage(title, message, icon_type, effective_duration_ms)
+                except Exception as exc:
+                    logger.warning(f"Failed to display OS tray notification: {exc}")
+
+            QTimer.singleShot(0, _dispatch_os_tray)
             return
 
         # Spawn KDE Neon style notification card in bottom-right corner
@@ -617,7 +637,7 @@ class NotificationManager:
                 title=title,
                 message=message,
                 level=level,
-                duration_ms=duration_ms,
+                duration_ms=effective_duration_ms,
                 callback=callback,
                 on_closed=self._on_card_closed,
             )

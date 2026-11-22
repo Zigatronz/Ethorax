@@ -203,6 +203,8 @@ class GlobalHotkeyEngine(QObject):
                     self.hotkey_triggered.emit()
 
         except ImportError:
+            from core.dependencies import notify_missing_dependency
+            notify_missing_dependency("python-xlib", feature_name="Linux X11 global hotkey listener")
             logger.warning("python-xlib not installed on Linux. Falling back to background simulated listener.")
             import time
             while self._is_running:

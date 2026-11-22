@@ -2,20 +2,48 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import threading
 import traceback
 from pathlib import Path
-from typing import Optional, List, Type, Dict, Any
+from typing import Optional, List, Type, Dict, Any, Tuple
 from types import TracebackType
-from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import QApplication
 
-# Ensure Ethorax root is on sys.path
+# Ensure Ethorax root is on sys.path before core imports
 BASE_DIR: Path = Path(__file__).resolve().parent
 if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
+try:
+    from PySide6.QtCore import Qt, QTimer
+    from PySide6.QtWidgets import QApplication
+except ImportError as pyside_exc:
+    missing_msg: str = (
+        f"Missing required library 'PySide6' ({pyside_exc}).\n"
+        "Please install dependencies first:\n"
+        "pip install -r requirements.txt"
+    )
+    sys.stderr.write(f"[Ethorax ERROR] {missing_msg}\n")
+    try:
+        import tkinter as tk
+        from tkinter import messagebox as tk_mb
+        root_tk = tk.Tk()
+        root_tk.withdraw()
+        tk_mb.showerror("Ethorax - Missing Dependency", missing_msg)
+        root_tk.destroy()
+    except Exception:
+        sys.stderr.flush()
+    sys.exit(1)
+
 from core.logger import logger
-from core.settings import load_settings, SettingsDialog, settings_notifier
+from core.dependencies import check_and_notify_startup_dependencies
+from core.settings import (
+    load_settings,
+    update_setting,
+    detect_address_from_ip,
+    get_configured_address,
+    SettingsDialog,
+    settings_notifier,
+)
 from core.messagebox import show_error_dialog, show_warning_dialog
 from core.tray import SystemTrayManager
 from core.hotkey import GlobalHotkeyEngine
@@ -28,6 +56,9 @@ from core.toolextractor import tool_extractor
 from core.notification import notification_manager, theme_manager, load_ethorax_icon
 from core.create_extension import CreateExtensionDialog
 from core.mesh import mesh_manager
+from core.searxng import searxng_manager
+from core.memory import memory_engine
+from core.tasks import task_engine
 
 
 class EthoraxApplication:
@@ -126,6 +157,10 @@ class EthoraxApplication:
 
         # Connect incoming peer-to-peer mesh notifications
         mesh_manager.incoming_notification.connect(self._on_mesh_incoming_notification)
+
+        # Connect SearXNG auto-discovery approval prompt & status updates
+        searxng_manager.approval_requested.connect(self._on_searxng_approval_requested)
+        searxng_manager.status_changed.connect(self._on_searxng_status_changed)
 
         # Subscribe to live settings reload for hotkey updates
         settings_notifier.all_settings_reloaded.connect(self._on_settings_updated)
@@ -258,6 +293,53 @@ class EthoraxApplication:
             callback=self.summon_chat_directly,
         )
 
+    def _on_searxng_approval_requested(self, candidate: Any) -> None:
+        # Prompts the user via Quick Launch Yes/No dialog when a valid SearXNG instance is discovered
+        url: str = str(getattr(candidate, "base_url", getattr(candidate, "url", ""))).strip()
+        instance_name: str = str(getattr(candidate, "instance_name", "SearXNG")).strip()
+        is_local: bool = bool(getattr(candidate, "is_local", getattr(candidate, "is_localhost", False)))
+        scope_tag: str = "Localhost" if is_local else "LAN"
+        peer_info: str = (
+            candidate.peer_summary()
+            if hasattr(candidate, "peer_summary")
+            else "Host status unknown"
+        )
+        question_text: str = (
+            f"Allow SearXNG online search ({instance_name})?\n"
+            f"{url} [{scope_tag}] — {peer_info}"
+        )
+
+        def _handle_decision(answer: str) -> None:
+            clean_ans: str = str(answer or "").strip().lower()
+            approved: bool = clean_ans in ("yes", "y", "allow", "true", "1")
+            searxng_manager.apply_user_decision(candidate, allowed=approved)
+            if approved:
+                notification_manager.notify(
+                    title="SearXNG Online Search Enabled",
+                    message=f"Connected to {url} ({peer_info}). Web search & Deep Research are now active.",
+                    level="notify",
+                )
+            else:
+                notification_manager.notify(
+                    title="SearXNG Declined",
+                    message=f"Online search via {url} was declined. You can change this anytime in Settings.",
+                    level="notify",
+                )
+
+        logger.info(f"Prompting user in Quick Launch for SearXNG approval: {url} ({peer_info})")
+        quick_launch.enqueue_dialog(
+            question=question_text,
+            options=["Yes", "No"],
+            callback=_handle_decision,
+            placeholder="Type Yes to allow SearXNG or No to decline...",
+        )
+
+    def _on_searxng_status_changed(self, available: bool, active_url: str) -> None:
+        # Synchronizes Chat GUI tools list and Deep Research toggle when SearXNG state changes
+        logger.debug(f"SearXNG status changed: available={available}, url='{active_url}'")
+        if hasattr(self.overlay, "on_searxng_status_changed"):
+            self.overlay.on_searxng_status_changed(available, active_url)
+
     def open_settings(self) -> None:
         # Opens modal settings dialog centered on the cursor's monitor
         dlg: SettingsDialog = SettingsDialog()
@@ -281,8 +363,174 @@ class EthoraxApplication:
         elif not mesh_enabled and mesh_manager.is_running():
             mesh_manager.stop()
 
+    @staticmethod
+    def _is_ollama_model_installed(model_name: str, installed_models: List[str]) -> bool:
+        # Checks whether a configured Ollama model tag is present among installed /api/tags entries
+        target: str = str(model_name or "").strip().lower()
+        if not target:
+            return False
+        normalized_installed: set[str] = {str(m or "").strip().lower() for m in installed_models if str(m or "").strip()}
+        if target in normalized_installed:
+            return True
+        if ":" not in target and f"{target}:latest" in normalized_installed:
+            return True
+        if target.endswith(":latest") and target[:-7] in normalized_installed:
+            return True
+        return False
+
+    def _pull_ollama_model_headless(self, model_name: str, role_label: str) -> None:
+        # Runs 'ollama pull <model_name>' headlessly in a background thread with start/completion notifications
+        target: str = str(model_name or "").strip()
+        if not target:
+            return
+
+        logger.info(f"[OllamaCheck] Starting headless install for {role_label}: ollama pull {target}")
+        notification_manager.notify(
+            title=f"Installing {role_label}",
+            message=f"Downloading '{target}' via Ollama in background...",
+            level="notify",
+            duration_ms=6000,
+        )
+
+        def _pull_worker() -> None:
+            cmd: List[str] = ["ollama", "pull", target]
+            kwargs: Dict[str, Any] = {
+                "stdin": subprocess.DEVNULL,
+                "stdout": subprocess.PIPE,
+                "stderr": subprocess.PIPE,
+                "text": True,
+                "encoding": "utf-8",
+                "errors": "replace",
+            }
+            if sys.platform == "win32":
+                # CREATE_NO_WINDOW prevents any visible cmd/console window from popping up
+                kwargs["creationflags"] = 0x08000000
+
+            try:
+                proc = subprocess.Popen(cmd, **kwargs)
+                stdout_text, stderr_text = proc.communicate()
+                if proc.returncode == 0:
+                    logger.info(f"[OllamaCheck] Successfully pulled Ollama model '{target}' for {role_label}.")
+                    notification_manager.notify(
+                        title=f"{role_label} Installed",
+                        message=f"Successfully installed '{target}' in Ollama.",
+                        level="notify",
+                        duration_ms=6000,
+                    )
+                    QTimer.singleShot(250, self.overlay, self.overlay._fetch_available_ollama_models)
+                else:
+                    err_detail: str = (stderr_text or stdout_text or f"exit code {proc.returncode}").strip()
+                    err_short: str = err_detail.splitlines()[-1][:180] if err_detail else f"exit code {proc.returncode}"
+                    logger.error(f"[OllamaCheck] Failed to pull '{target}' (rc={proc.returncode}): {err_detail}")
+                    notification_manager.notify(
+                        title=f"Failed to Install {target}",
+                        message=f"ollama pull {target} failed: {err_short}",
+                        level="error",
+                        duration_ms=8000,
+                    )
+            except FileNotFoundError:
+                err_msg: str = "The 'ollama' CLI was not found on PATH. Install Ollama or pull models manually."
+                logger.error(f"[OllamaCheck] {err_msg}")
+                notification_manager.notify(
+                    title="Ollama CLI Not Found",
+                    message=err_msg,
+                    level="error",
+                    duration_ms=8000,
+                )
+            except Exception as exc:
+                logger.error(f"[OllamaCheck] Unexpected error pulling '{target}': {exc}", exc_info=True)
+                notification_manager.notify(
+                    title=f"Ollama Pull Error ({target})",
+                    message=str(exc),
+                    level="error",
+                    duration_ms=8000,
+                )
+
+        threading.Thread(
+            target=_pull_worker,
+            name=f"Ethorax-OllamaPull-{target}",
+            daemon=True,
+        ).start()
+
+    def _enqueue_missing_model_prompt(
+        self,
+        setting_key: str,
+        role_label: str,
+        configured_model: str,
+        default_model: str,
+        installed_models: List[str],
+    ) -> None:
+        # Prompts the user in Quick Launch to install the model headlessly, pick an installed model, or Esc for blank
+        pull_target: str = configured_model or default_model
+        install_choice: str = f"Install {pull_target}"
+        options: List[str] = [install_choice]
+        for mod_name in installed_models:
+            clean_mod: str = str(mod_name or "").strip()
+            if clean_mod and clean_mod not in options:
+                options.append(clean_mod)
+
+        if not configured_model:
+            question_text: str = (
+                f"{role_label} is blank.\n"
+                f"Pick '{install_choice}', type/select an installed model, or press Esc to leave blank:"
+            )
+        else:
+            question_text = (
+                f"{role_label} '{configured_model}' is not installed in Ollama.\n"
+                f"Pick '{install_choice}', type/select an installed model, or press Esc to leave blank:"
+            )
+
+        def _handle_selection(answer: str) -> None:
+            clean_ans: str = str(answer or "").strip()
+            if not clean_ans:
+                _handle_leave_blank()
+                return
+
+            lower_ans: str = clean_ans.lower()
+            if lower_ans == install_choice.lower() or lower_ans == "install" or lower_ans.startswith("install "):
+                chosen_to_pull: str = pull_target
+                if lower_ans.startswith("install ") and len(clean_ans) > 8:
+                    chosen_to_pull = clean_ans[8:].strip() or pull_target
+                update_setting(setting_key, chosen_to_pull)
+                self._pull_ollama_model_headless(chosen_to_pull, role_label)
+                return
+
+            # User selected or typed an existing Ollama model name
+            update_setting(setting_key, clean_ans)
+            logger.info(f"[OllamaCheck] Updated {setting_key} ({role_label}) -> '{clean_ans}'")
+            notification_manager.notify(
+                title=f"{role_label} Updated",
+                message=f"{role_label} is now set to '{clean_ans}'.",
+                level="notify",
+                duration_ms=5000,
+            )
+
+        def _handle_leave_blank() -> None:
+            update_setting(setting_key, "")
+            logger.info(f"[OllamaCheck] User dismissed prompt (Esc); left {setting_key} ({role_label}) blank.")
+            notification_manager.notify(
+                title=f"{role_label} Left Blank",
+                message=f"{role_label} has been set to blank. You can configure it anytime in Settings.",
+                level="warning",
+                duration_ms=5000,
+            )
+
+        logger.info(
+            f"[OllamaCheck] Queueing Quick Launch prompt for {role_label} "
+            f"(configured='{configured_model}', default='{default_model}', available={len(installed_models)})"
+        )
+        quick_launch.enqueue_dialog(
+            question=question_text,
+            options=options,
+            callback=_handle_selection,
+            on_dismiss_callback=_handle_leave_blank,
+            show_all_on_empty=True,
+            placeholder="Select 'Install ...', pick an installed model (Tab), or Esc for blank...",
+        )
+
     def _run_startup_health_check(self) -> None:
-        # Pings Ollama daemon non-blocking in background thread
+        # Pings Ollama daemon non-blocking and verifies all 4 core models (Main LLM, SLM, Tool Filtering, VLM)
+        self.settings = load_settings()
         host: str = str(self.settings.get("ollama_host", "127.0.0.1"))
         port: int = int(self.settings.get("ollama_port", 11434))
 
@@ -295,31 +543,77 @@ class EthoraxApplication:
                     title="Ollama Daemon Unreachable",
                     message=f"Could not connect to {host}:{port}. Ensure 'ollama serve' is running.",
                     level="warning",
+                    duration_ms=6000,
                 )
-            else:
-                from core.settings import get_configured_main_model, get_configured_slm_model
-                logger.info(f"Connected to Ollama! Installed models: {installed_models}")
-                slm: str = get_configured_slm_model(self.settings)
-                main_m: str = get_configured_main_model(self.settings)
-                missing: List[str] = []
-                if slm and slm not in installed_models and not any(slm in m for m in installed_models):
-                    missing.append(slm)
-                if main_m and main_m not in installed_models and not any(main_m in m for m in installed_models):
-                    missing.append(main_m)
-                if missing:
-                    logger.warning(f"Recommended models missing in Ollama: {missing}")
-                    notification_manager.notify(
-                        title="Recommended Models Missing",
-                        message=f"Run 'ollama pull {' && ollama pull '.join(missing)}'",
-                        level="warning",
+                return
+
+            from core.settings import (
+                get_configured_coder_model,
+                get_configured_main_model,
+                get_configured_slm_model,
+                get_configured_tool_filter_model,
+                get_configured_vlm_model,
+            )
+
+            latest_settings: Dict[str, Any] = load_settings()
+            logger.info(f"Connected to Ollama! Installed models ({len(installed_models)}): {installed_models}")
+
+            required_slots: List[Tuple[str, str, str, str]] = [
+                ("main_model", "Main LLM", get_configured_main_model(latest_settings), "qwen3:8b"),
+                ("slm_model", "SLM", get_configured_slm_model(latest_settings), "phi4-mini:latest"),
+                ("tool_filter_model", "Tool Filtering Model", get_configured_tool_filter_model(latest_settings), "allenporter/xlam:1b"),
+                ("vlm_model", "Vision Model (VLM)", get_configured_vlm_model(latest_settings), "moondream:latest"),
+                ("coder_model", "Coder Model", get_configured_coder_model(latest_settings), "qwen2.5-coder:7b"),
+            ]
+
+            for setting_key, role_label, configured_val, default_val in required_slots:
+                is_blank: bool = not bool(configured_val)
+                is_missing: bool = bool(configured_val) and not self._is_ollama_model_installed(
+                    configured_val, installed_models
+                )
+                if is_blank or is_missing:
+                    logger.warning(
+                        f"[OllamaCheck] Model check failed for {role_label} ({setting_key}): "
+                        f"configured='{configured_val}', blank={is_blank}, missing={is_missing}"
+                    )
+                    self._enqueue_missing_model_prompt(
+                        setting_key=setting_key,
+                        role_label=role_label,
+                        configured_model=configured_val,
+                        default_model=default_val,
+                        installed_models=installed_models,
                     )
 
         self.health_worker.health_checked.connect(_on_health_result)
         self.health_worker.start()
 
+    def _auto_detect_address_if_blank(self) -> None:
+        # Populates settings['address'] from public IP geolocation in the background if currently blank
+        if get_configured_address(self.settings):
+            return
+
+        def _worker() -> None:
+            detected: str = detect_address_from_ip(timeout=6.0)
+            if not detected:
+                logger.debug("Startup IP address auto-detection returned no location.")
+                return
+            latest_settings: Dict[str, Any] = load_settings()
+            if not get_configured_address(latest_settings):
+                ok, msg = update_setting("address", detected)
+                logger.info(f"Startup auto-populated address setting: ok={ok} ({msg})")
+
+        threading.Thread(
+            target=_worker,
+            name="Ethorax-IPAddressDetect",
+            daemon=True,
+        ).start()
+
     def start(self) -> int:
         # Starts background engines, activates extensions, starts watcher & mesh, and enters Qt loop
         logger.info("Starting Ethorax application lifecycle...")
+
+        # Auto-detect approximate address from IP in background when settings['address'] is blank
+        self._auto_detect_address_if_blank()
 
         # Activate all enabled extensions on startup
         self.splash.set_status("Activating enabled extensions (on_active)...")
@@ -328,6 +622,11 @@ class EthoraxApplication:
         # Start super low-CPU OS-event watcher for extensions/
         self.splash.set_status("Starting low-CPU extension watcher...")
         extension_watcher.start()
+
+        # Start Long-Term Memory Engine (Tier 1 RAM index) and zero-CPU Task & Automation Engine
+        self.splash.set_status("Initializing Memory & Task Automation engines...")
+        memory_engine.start()
+        task_engine.start()
 
         # Start zero-broker Peer-to-Peer Mesh server if enabled
         if bool(self.settings.get("mesh_enabled", True)):
@@ -345,8 +644,10 @@ class EthoraxApplication:
         self.splash.set_status("Ready. At your service.")
         self.splash.finish_after_minimum(duration_ms=splash_duration_ms)
 
-        # Schedule non-blocking startup health check
-        QTimer.singleShot(splash_duration_ms + 100, self._run_startup_health_check)
+        # Schedule non-blocking dependency audit, Ollama 4-model check, and SearXNG discovery
+        QTimer.singleShot(splash_duration_ms + 50, check_and_notify_startup_dependencies)
+        QTimer.singleShot(splash_duration_ms + 150, self._run_startup_health_check)
+        QTimer.singleShot(splash_duration_ms + 550, searxng_manager.start_background_scan)
 
         logger.info(
             f"Ethorax is running. Press {self.settings.get('global_hotkey', 'Alt+Space')} "
@@ -410,6 +711,9 @@ class EthoraxApplication:
 
                 exiting_win.set_status("Stopping extension file watcher...")
                 extension_watcher.stop()
+
+                exiting_win.set_status("Stopping Task & Automation engine...")
+                task_engine.stop()
 
                 exiting_win.set_status("Shutting down Peer-to-Peer Mesh server...")
                 mesh_manager.stop()

@@ -172,7 +172,7 @@ def _collect_mesh_peer_ip_map() -> Dict[str, str]:
             if ip_val:
                 peer_map[ip_val] = name_val or ip_val
 
-        for disc in mesh_manager.get_discovered_peers():
+        for disc in mesh_manager.get_discovered_nodes():
             ip_val = str(disc.get("ip", "")).strip()
             name_val = str(disc.get("hostname", "") or disc.get("node_id", "")[:8]).strip()
             if ip_val and ip_val not in peer_map:
@@ -461,23 +461,30 @@ class SearxngManager(QObject):
                 )
                 return cand, needs_prompt
 
-        # Stage 3: Scan local LAN /24 subnet concurrently using fast TCP pre-filter + /config validation
-        lan_targets: List[str] = []
+        # Stage 3: Discover active LAN peers via unprivileged icmplib + getmac ARP-like scan, then probe SearXNG ports
+        from core.lan_scanner import scan_active_lan_peers
+
+        logger.info("[SearXNG] Localhost and known Mesh peers had no SearXNG; launching icmplib + getmac LAN peer scan...")
+        active_lan_peers: List[Dict[str, Any]] = scan_active_lan_peers(
+            max_subnet_hosts=254,
+            icmp_timeout=0.75,
+            icmp_count=1,
+        )
         seen_hosts: Set[str] = set(mesh_ips) | local_ips | {"127.0.0.1"}
-        for local_ip in local_ips:
-            try:
-                net = ipaddress.IPv4Network(f"{local_ip}/24", strict=False)
-                for host_obj in net.hosts():
-                    h_str: str = str(host_obj)
-                    if h_str not in seen_hosts:
-                        seen_hosts.add(h_str)
-                        lan_targets.append(h_str)
-            except Exception as exc:
-                logger.debug(f"[SearXNG] Could not expand subnet for {local_ip}: {exc}")
+        lan_targets: List[str] = []
+        for peer_entry in active_lan_peers:
+            h_str: str = str(peer_entry.get("ip", "")).strip()
+            if h_str and h_str not in seen_hosts:
+                seen_hosts.add(h_str)
+                lan_targets.append(h_str)
+                logger.debug(
+                    f"[SearXNG] Queued active LAN peer {h_str} (MAC={peer_entry.get('mac') or 'N/A'}) "
+                    f"for SearXNG port probing on {SEARXNG_COMMON_PORTS}."
+                )
 
         if lan_targets:
-            logger.debug(
-                f"[SearXNG] Scanning {len(lan_targets)} LAN IP(s) across ports {SEARXNG_COMMON_PORTS}..."
+            logger.info(
+                f"[SearXNG] Probing {len(lan_targets)} active LAN peer(s) across ports {SEARXNG_COMMON_PORTS}..."
             )
             cand = self._scan_hosts_parallel(lan_targets, peer_map, denied_urls, force_prompt)
             if cand is not None:
@@ -536,6 +543,7 @@ class SearxngManager(QObject):
         categories: str = "general",
         max_results: int = 6,
         timeout: float = 15.0,
+        time_range: str = "",
     ) -> Dict[str, Any]:
         # Executes a web search against the active SearXNG endpoint (JSON API with HTML fallback)
         clean_query: str = str(query or "").strip()
@@ -553,6 +561,8 @@ class SearxngManager(QObject):
         params: Dict[str, str] = {"q": clean_query, "format": "json"}
         if str(categories or "").strip():
             params["categories"] = str(categories).strip()
+        if str(time_range or "").strip():
+            params["time_range"] = str(time_range).strip()
 
         start_ts: float = time.time()
         json_url: str = f"{base_url}/search?{urllib.parse.urlencode(params)}"
@@ -571,15 +581,22 @@ class SearxngManager(QObject):
                 formatted: List[Dict[str, Any]] = []
                 for item in raw_results[:clamped_max]:
                     url_val: str = str(item.get("url", "")).strip()
-                    if not url_val:
+                    img_src: str = str(item.get("img_src", "") or "").strip()
+                    thumb_src: str = str(item.get("thumbnail_src", "") or item.get("thumbnail", "") or "").strip()
+                    if not url_val and not img_src:
                         continue
-                    formatted.append({
-                        "title": str(item.get("title", "")).strip() or url_val,
-                        "url": url_val,
+                    entry: Dict[str, Any] = {
+                        "title": str(item.get("title", "")).strip() or url_val or img_src,
+                        "url": url_val or img_src,
                         "snippet": str(item.get("content", "")).strip(),
                         "engine": str(item.get("engine", "")).strip(),
                         "published_date": str(item.get("publishedDate", "") or ""),
-                    })
+                    }
+                    if img_src:
+                        entry["img_src"] = img_src
+                    if thumb_src:
+                        entry["thumbnail_src"] = thumb_src
+                    formatted.append(entry)
                 elapsed_ms: float = (time.time() - start_ts) * 1000.0
                 logger.info(
                     f"[SearXNG] Query '{clean_query}' returned {len(formatted)} JSON result(s) in {elapsed_ms:.0f}ms"
@@ -632,6 +649,93 @@ class SearxngManager(QObject):
         except Exception as exc:
             logger.error(f"[SearXNG] Search failed for '{clean_query}': {exc}", exc_info=True)
             return {"status": "error", "message": f"SearXNG search failed: {exc}"}
+
+    def search_images(
+        self,
+        query: str,
+        max_results: int = 4,
+        timeout: float = 15.0,
+    ) -> Dict[str, Any]:
+        # Queries SearXNG images category, downloads verified images into userdata/history/attachments/
+        clean_query: str = str(query or "").strip()
+        if not clean_query:
+            return {"status": "error", "message": "Image search query cannot be empty."}
+
+        base_url: str = self.get_active_url()
+        if not self.is_available() or not base_url:
+            return {
+                "status": "error",
+                "message": "SearXNG online search is not available or not enabled.",
+            }
+
+        clamped_max: int = max(1, min(6, int(max_results or 4)))
+        raw_res: Dict[str, Any] = self.search(
+            query=clean_query,
+            categories="images",
+            max_results=max(clamped_max * 3, 10),
+            timeout=timeout,
+        )
+        if raw_res.get("status") != "success":
+            return raw_res
+
+        from core.llm.attachments import download_remote_image_to_attachments
+
+        candidates: List[Dict[str, Any]] = list(raw_res.get("results", []) or [])
+        saved_items: List[Dict[str, Any]] = []
+        image_paths: List[str] = []
+        seen_urls: Set[str] = set()
+
+        for item in candidates:
+            if len(image_paths) >= clamped_max:
+                break
+            primary_img: str = str(item.get("img_src", "") or "").strip()
+            thumb_img: str = str(item.get("thumbnail_src", "") or "").strip()
+            page_url: str = str(item.get("url", "") or "").strip()
+            title: str = str(item.get("title", "") or clean_query).strip()
+
+            rel_path: Optional[str] = None
+            used_url: str = ""
+            for candidate_url in (primary_img, thumb_img):
+                if not candidate_url or not candidate_url.lower().startswith(("http://", "https://")):
+                    continue
+                if candidate_url in seen_urls:
+                    continue
+                seen_urls.add(candidate_url)
+                rel_path = download_remote_image_to_attachments(candidate_url, timeout=min(10.0, timeout))
+                if rel_path:
+                    used_url = candidate_url
+                    break
+
+            if rel_path:
+                image_paths.append(rel_path)
+                saved_items.append({
+                    "title": title,
+                    "image_path": rel_path,
+                    "image_url": used_url,
+                    "source_url": page_url,
+                    "engine": str(item.get("engine", "") or ""),
+                })
+
+        if not image_paths:
+            return {
+                "status": "error",
+                "query": clean_query,
+                "message": "SearXNG returned results, but no downloadable image files could be verified.",
+                "results": candidates[:clamped_max],
+            }
+
+        logger.info(
+            f"[SearXNG] Image search '{clean_query}' downloaded {len(image_paths)} verified image(s)."
+        )
+        return {
+            "status": "success",
+            "query": clean_query,
+            "source": base_url,
+            "count": len(image_paths),
+            "image_paths": image_paths,
+            "results": saved_items,
+            "note": "Downloaded images are automatically rendered inline as thumbnails in the Ethorax chat UI.",
+        }
 
 
 # Global singleton SearXNG discovery and search manager

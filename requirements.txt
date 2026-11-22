@@ -8,5 +8,11 @@ retry-requests>=2.0.0
 curl_cffi>=0.7.0
 trafilatura>=1.12.0
 markdown>=3.6
+icmplib>=3.0.4
+getmac>=0.9.4
+geopy>=2.4.1
+neonize>=0.3.7
+pymupdf4llm>=0.0.17
+qrcode>=7.4.2
+stop-words>=2018.7.23
 python-xlib>=0.33; sys_platform == 'linux'
-

@@ -14,13 +14,20 @@
     ],
     "default_settings": {
         "username": "",
+        "address": "",
         "ollama_host": "127.0.0.1",
         "ollama_port": 11434,
         "main_model": "qwen3:8b",
-        "slm_model": "allenporter/xlam:1b",
-        "vlm_model": "",
+        "slm_model": "phi4-mini:latest",
+        "tool_filter_model": "allenporter/xlam:1b",
+        "vlm_model": "moondream:latest",
+        "coder_model": "qwen2.5-coder:7b",
         "slm_debounce_ms": 500,
         "global_hotkey": "Alt+Space",
+        "shortcut_new_session": "Ctrl+N",
+        "shortcut_next_session": "Ctrl+Tab",
+        "shortcut_prev_session": "Ctrl+Shift+Tab",
+        "start_with_os": false,
         "log_level": "DEBUG",
         "new_chat_on_open": false,
         "theme": "glassmorphic_dark",
@@ -28,6 +35,10 @@
         "notification_style": "ethorax",
         "notification_sound_enabled": true,
         "startup_splash_duration_ms": 1000,
+        "chat_win_width": 1180,
+        "chat_win_height": 700,
+        "chat_win_offset_x": -1,
+        "chat_win_offset_y": -1,
         "mesh_enabled": true,
         "mesh_discovery_enabled": true,
         "mesh_node_id": "",
@@ -38,11 +49,40 @@
         "searxng_enabled": false,
         "searxng_url": "",
         "searxng_approved_urls": [],
-        "searxng_denied_urls": []
+        "searxng_denied_urls": [],
+        "deep_research_max_iterations": 3,
+        "deep_research_queries_per_round": 3,
+        "deep_research_search_results_per_query": 5,
+        "deep_research_urls_per_round": 3,
+        "deep_research_max_page_chars": 7500,
+        "deep_research_page_timeout_sec": 15,
+        "deep_research_num_ctx": 8192,
+        "deep_research_planner_temp": 0.1,
+        "deep_research_report_temp": 0.25,
+        "deep_research_model_mode": "main_llm"
     },
     "core_tools": [
         {
             "type": "function",
+            "ui_bound": false,
+            "requires": [],
+            "keywords": [
+                "setting",
+                "settings",
+                "config",
+                "configuration",
+                "preference",
+                "preferences",
+                "option",
+                "options",
+                "hotkey",
+                "model",
+                "theme",
+                "username",
+                "address",
+                "host",
+                "port"
+            ],
             "function": {
                 "name": "get_setting",
                 "description": "Reads a specific configuration setting or all current settings in Ethorax.",
@@ -55,13 +95,20 @@
                             "enum": [
                                 "all",
                                 "username",
+                                "address",
                                 "ollama_host",
                                 "ollama_port",
                                 "main_model",
                                 "slm_model",
+                                "tool_filter_model",
                                 "vlm_model",
+                                "coder_model",
                                 "slm_debounce_ms",
                                 "global_hotkey",
+                                "shortcut_new_session",
+                                "shortcut_next_session",
+                                "shortcut_prev_session",
+                                "start_with_os",
                                 "log_level",
                                 "new_chat_on_open",
                                 "theme",
@@ -69,8 +116,22 @@
                                 "notification_style",
                                 "notification_sound_enabled",
                                 "startup_splash_duration_ms",
+                                "chat_win_width",
+                                "chat_win_height",
+                                "chat_win_offset_x",
+                                "chat_win_offset_y",
                                 "searxng_enabled",
                                 "searxng_url",
+                                "deep_research_max_iterations",
+                                "deep_research_queries_per_round",
+                                "deep_research_search_results_per_query",
+                                "deep_research_urls_per_round",
+                                "deep_research_max_page_chars",
+                                "deep_research_page_timeout_sec",
+                                "deep_research_num_ctx",
+                                "deep_research_planner_temp",
+                                "deep_research_report_temp",
+                                "deep_research_model_mode",
                                 "enabled_extensions"
                             ]
                         }
@@ -81,6 +142,26 @@
         },
         {
             "type": "function",
+            "ui_bound": false,
+            "requires": [],
+            "keywords": [
+                "change",
+                "update",
+                "set",
+                "modify",
+                "switch",
+                "setting",
+                "settings",
+                "config",
+                "theme",
+                "hotkey",
+                "model",
+                "username",
+                "address",
+                "log",
+                "notification",
+                "debounce"
+            ],
             "function": {
                 "name": "change_setting",
                 "description": "Modifies a system or application configuration setting in Ethorax.",
@@ -92,13 +173,20 @@
                             "description": "The exact setting key name to update.",
                             "enum": [
                                 "username",
+                                "address",
                                 "ollama_host",
                                 "ollama_port",
                                 "main_model",
                                 "slm_model",
+                                "tool_filter_model",
                                 "vlm_model",
+                                "coder_model",
                                 "slm_debounce_ms",
                                 "global_hotkey",
+                                "shortcut_new_session",
+                                "shortcut_next_session",
+                                "shortcut_prev_session",
+                                "start_with_os",
                                 "log_level",
                                 "new_chat_on_open",
                                 "theme",
@@ -106,8 +194,22 @@
                                 "notification_style",
                                 "notification_sound_enabled",
                                 "startup_splash_duration_ms",
+                                "chat_win_width",
+                                "chat_win_height",
+                                "chat_win_offset_x",
+                                "chat_win_offset_y",
                                 "searxng_enabled",
-                                "searxng_url"
+                                "searxng_url",
+                                "deep_research_max_iterations",
+                                "deep_research_queries_per_round",
+                                "deep_research_search_results_per_query",
+                                "deep_research_urls_per_round",
+                                "deep_research_max_page_chars",
+                                "deep_research_page_timeout_sec",
+                                "deep_research_num_ctx",
+                                "deep_research_planner_temp",
+                                "deep_research_report_temp",
+                                "deep_research_model_mode"
                             ]
                         },
                         "value": {
@@ -124,6 +226,18 @@
         },
         {
             "type": "function",
+            "ui_bound": true,
+            "requires": [],
+            "keywords": [
+                "open",
+                "show",
+                "settings",
+                "preferences",
+                "config",
+                "configuration",
+                "dialog",
+                "window"
+            ],
             "function": {
                 "name": "open_settings",
                 "description": "Opens the native Ethorax settings dialog window for configuration.",
@@ -139,6 +253,8 @@
                                 "quick_launch",
                                 "extensions",
                                 "mesh",
+                                "tasks",
+                                "memory",
                                 "about"
                             ]
                         }
@@ -149,6 +265,18 @@
         },
         {
             "type": "function",
+            "ui_bound": true,
+            "requires": [],
+            "keywords": [
+                "create",
+                "new",
+                "scaffold",
+                "build",
+                "extension",
+                "plugin",
+                "addon",
+                "wizard"
+            ],
             "function": {
                 "name": "create_extension",
                 "description": "Launches the Ethorax Extension Creation Wizard or scaffolds a new extension from a template.",
@@ -186,27 +314,43 @@
         },
         {
             "type": "function",
+            "ui_bound": true,
+            "requires": [],
+            "keywords": [
+                "extension",
+                "extensions",
+                "plugin",
+                "plugins",
+                "enable",
+                "disable",
+                "toggle",
+                "turn",
+                "activate",
+                "deactivate",
+                "manage"
+            ],
             "function": {
                 "name": "manage_extension",
-                "description": "Enables or disables an installed Ethorax extension and triggers its lifecycle hook.",
+                "description": "Enables or disables a single installed Ethorax extension, or bulk-enables / bulk-disables ALL installed extensions in one call.",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "ext_id": {
                             "type": "string",
-                            "description": "The extension ID (e.g., 'datetime', 'cookiejar', 'discord_bot')."
+                            "description": "The extension ID (e.g., 'datetime', 'cookiejar', 'discord_bot', 'whatsapp_bot', 'whatsapp_assist', 'weather'), or 'all' when performing a bulk action. Optional if action is 'enable_all' or 'disable_all'."
                         },
                         "action": {
                             "type": "string",
-                            "description": "Whether to enable or disable the extension.",
+                            "description": "Action to perform: 'enable' or 'disable' a specific extension, or 'enable_all' / 'disable_all' for all extensions at once.",
                             "enum": [
                                 "enable",
-                                "disable"
+                                "disable",
+                                "enable_all",
+                                "disable_all"
                             ]
                         }
                     },
                     "required": [
-                        "ext_id",
                         "action"
                     ]
                 }
@@ -214,6 +358,17 @@
         },
         {
             "type": "function",
+            "ui_bound": false,
+            "requires": [],
+            "keywords": [
+                "notify",
+                "notification",
+                "alert",
+                "toast",
+                "remind",
+                "popup",
+                "message"
+            ],
             "function": {
                 "name": "send_notification",
                 "description": "Dispatches a desktop notification using the configured Ethorax KDE Neon or OS style.",
@@ -247,6 +402,18 @@
         },
         {
             "type": "function",
+            "ui_bound": true,
+            "requires": [],
+            "keywords": [
+                "clear",
+                "reset",
+                "wipe",
+                "clean",
+                "chat",
+                "history",
+                "conversation",
+                "fresh"
+            ],
             "function": {
                 "name": "clear_chat_history",
                 "description": "Clears the active chat session context and starts a fresh conversation.",
@@ -264,6 +431,17 @@
         },
         {
             "type": "function",
+            "ui_bound": true,
+            "requires": [],
+            "keywords": [
+                "reload",
+                "refresh",
+                "rescan",
+                "extension",
+                "extensions",
+                "plugin",
+                "plugins"
+            ],
             "function": {
                 "name": "reload_extensions",
                 "description": "Reloads all installed Ethorax extensions in-place without restarting the application.",
@@ -276,6 +454,16 @@
         },
         {
             "type": "function",
+            "ui_bound": true,
+            "requires": [],
+            "keywords": [
+                "restart",
+                "reboot",
+                "relaunch",
+                "ethorax",
+                "app",
+                "application"
+            ],
             "function": {
                 "name": "restart_app",
                 "description": "Cleanly restarts the Ethorax desktop application.",
@@ -288,6 +476,23 @@
         },
         {
             "type": "function",
+            "ui_bound": false,
+            "requires": [],
+            "keywords": [
+                "mesh",
+                "peer",
+                "peers",
+                "machine",
+                "machines",
+                "device",
+                "devices",
+                "remote",
+                "paired",
+                "network",
+                "lan",
+                "tailscale",
+                "online"
+            ],
             "function": {
                 "name": "list_mesh_peers",
                 "description": "Lists all paired Peer-to-Peer Mesh Ethorax machines and their live online or offline status.",
@@ -300,6 +505,19 @@
         },
         {
             "type": "function",
+            "ui_bound": false,
+            "requires": [],
+            "keywords": [
+                "remote",
+                "peer",
+                "mesh",
+                "machine",
+                "device",
+                "notify",
+                "notification",
+                "alert",
+                "send"
+            ],
             "function": {
                 "name": "send_remote_notification",
                 "description": "Sends an encrypted desktop toast notification to a paired remote Ethorax machine on the LAN or Tailscale mesh.",
@@ -338,6 +556,22 @@
         },
         {
             "type": "function",
+            "ui_bound": false,
+            "requires": [],
+            "keywords": [
+                "remote",
+                "peer",
+                "mesh",
+                "machine",
+                "device",
+                "run",
+                "execute",
+                "tool",
+                "rpc",
+                "server",
+                "laptop",
+                "desktop"
+            ],
             "function": {
                 "name": "run_remote_tool",
                 "description": "Executes an allowed tool on a paired remote Ethorax machine over AES-128-GCM encrypted RPC and returns its result.",
@@ -366,6 +600,30 @@
         },
         {
             "type": "function",
+            "ui_bound": false,
+            "requires": [
+                "searxng"
+            ],
+            "keywords": [
+                "search",
+                "google",
+                "online",
+                "web",
+                "internet",
+                "news",
+                "latest",
+                "current",
+                "lookup",
+                "find",
+                "price",
+                "stock",
+                "release",
+                "article",
+                "articles",
+                "headline",
+                "headlines",
+                "searxng"
+            ],
             "function": {
                 "name": "web_search",
                 "description": "Searches the web online via the connected SearXNG instance and returns ranked results with titles, URLs, and snippets.",
@@ -393,6 +651,70 @@
         },
         {
             "type": "function",
+            "ui_bound": false,
+            "requires": [
+                "searxng"
+            ],
+            "keywords": [
+                "image",
+                "images",
+                "wallpaper",
+                "wallpapers",
+                "photo",
+                "photos",
+                "picture",
+                "pictures",
+                "pic",
+                "pics",
+                "gallery",
+                "pull",
+                "art",
+                "illustration",
+                "backdrop",
+                "background",
+                "meme",
+                "memes"
+            ],
+            "function": {
+                "name": "search_web_images",
+                "description": "Searches the web for actual images via SearXNG, downloads verified images into Ethorax chat attachments, and displays them directly inside the chat UI.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": {
+                            "type": "string",
+                            "description": "Image search query (e.g., 'cyberpunk city wallpaper 4k', 'red panda photo')."
+                        },
+                        "max_results": {
+                            "type": "integer",
+                            "description": "Maximum number of images to download and display (default 4, max 6)."
+                        }
+                    },
+                    "required": [
+                        "query"
+                    ]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "ui_bound": false,
+            "requires": [],
+            "keywords": [
+                "fetch",
+                "read",
+                "scrape",
+                "open",
+                "webpage",
+                "website",
+                "url",
+                "link",
+                "http",
+                "https",
+                "page",
+                "article",
+                "summarize"
+            ],
             "function": {
                 "name": "fetch_webpage",
                 "description": "Fetches a webpage URL using curl_cffi and extracts clean readable Markdown using trafilatura.",
@@ -416,6 +738,23 @@
         },
         {
             "type": "function",
+            "ui_bound": false,
+            "requires": [
+                "searxng"
+            ],
+            "keywords": [
+                "research",
+                "deep",
+                "investigate",
+                "report",
+                "comprehensive",
+                "in-depth",
+                "analyze",
+                "study",
+                "compare",
+                "comparison",
+                "survey"
+            ],
             "function": {
                 "name": "deep_research",
                 "description": "Runs iterative multi-step Deep Research using SearXNG, curl_cffi webpage retrieval, trafilatura Markdown extraction, and LLM synthesis to produce a cited Markdown report.",
@@ -439,6 +778,601 @@
         },
         {
             "type": "function",
+            "ui_bound": false,
+            "requires": [],
+            "keywords": [
+                "image",
+                "images",
+                "photo",
+                "picture",
+                "screenshot",
+                "attached",
+                "attachment",
+                "look",
+                "see",
+                "describe",
+                "ocr",
+                "vision",
+                "vlm",
+                "visual",
+                "inspect"
+            ],
+            "function": {
+                "name": "analyze_image",
+                "description": "Inspects an attached or local image using the configured Vision Language Model (VLM) tool and returns a detailed visual analysis answering the requested question.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "image_path": {
+                            "type": "string",
+                            "description": "Relative path to the attached image (e.g., 'userdata/history/attachments/img_....png')."
+                        },
+                        "question": {
+                            "type": "string",
+                            "description": "Specific visual question or instruction for the VLM (defaults to describing and analyzing the image)."
+                        }
+                    },
+                    "required": [
+                        "image_path"
+                    ]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "ui_bound": false,
+            "requires": [],
+            "keywords": [
+                "session",
+                "sessions",
+                "chat",
+                "chats",
+                "history",
+                "conversation",
+                "conversations",
+                "list",
+                "previous",
+                "past"
+            ],
+            "function": {
+                "name": "list_chat_sessions",
+                "description": "Lists saved Ethorax chat sessions with their IDs, titles, models, timestamps, and message counts.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "limit": {
+                            "type": "integer",
+                            "description": "Optional maximum number of recent sessions to return (default 20)."
+                        }
+                    },
+                    "required": []
+                }
+            }
+        },
+        {
+            "type": "function",
+            "ui_bound": false,
+            "requires": [],
+            "keywords": [
+                "session",
+                "info",
+                "details",
+                "metadata",
+                "current",
+                "active",
+                "stats",
+                "conversation"
+            ],
+            "function": {
+                "name": "get_session_info",
+                "description": "Returns detailed metadata and summary info for a specific chat session (or the currently active session if session_id is omitted).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "session_id": {
+                            "type": "string",
+                            "description": "Optional session ID (e.g., 'session_a1b2c3d4'). Omit to inspect the active session."
+                        }
+                    },
+                    "required": []
+                }
+            }
+        },
+        {
+            "type": "function",
+            "ui_bound": false,
+            "requires": [],
+            "keywords": [
+                "pdf",
+                "document",
+                "doc",
+                "file",
+                "attached",
+                "attachment",
+                "paper",
+                "report",
+                "page",
+                "pages",
+                "extract",
+                "read"
+            ],
+            "function": {
+                "name": "read_pdf",
+                "description": "Reads an attached or local PDF document and converts its content to clean Markdown using PyMuPDF4LLM.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "pdf_path": {
+                            "type": "string",
+                            "description": "Relative path to the attached PDF file (e.g., 'userdata/history/attachments/pdf_....pdf')."
+                        },
+                        "pages": {
+                            "type": "string",
+                            "description": "Optional 1-based page selection such as '1-3' or '1,4,5'. Omit to read the full document."
+                        },
+                        "max_chars": {
+                            "type": "integer",
+                            "description": "Optional character cap for extracted Markdown (default 16000)."
+                        }
+                    },
+                    "required": [
+                        "pdf_path"
+                    ]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "ui_bound": false,
+            "requires": [],
+            "keywords": [
+                "code",
+                "coding",
+                "program",
+                "programming",
+                "script",
+                "debug",
+                "fix",
+                "refactor",
+                "python",
+                "javascript",
+                "typescript",
+                "rust",
+                "cpp",
+                "java",
+                "sql",
+                "regex",
+                "algorithm",
+                "function",
+                "class",
+                "bug",
+                "traceback",
+                "error",
+                "coder"
+            ],
+            "function": {
+                "name": "ask_coder",
+                "description": "Delegates complex programming, code generation, debugging, refactoring, or technical code review tasks to Ethorax's dedicated local Coder LLM model.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "prompt": {
+                            "type": "string",
+                            "description": "Clear coding instruction, bug report, or technical specification."
+                        },
+                        "language": {
+                            "type": "string",
+                            "description": "Optional target programming language (e.g., 'python', 'typescript', 'rust', 'bash')."
+                        },
+                        "context_code": {
+                            "type": "string",
+                            "description": "Optional existing source code snippet or error traceback for context."
+                        }
+                    },
+                    "required": [
+                        "prompt"
+                    ]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "ui_bound": false,
+            "requires": [],
+            "keywords": [
+                "task",
+                "tasks",
+                "schedule",
+                "remind",
+                "reminder",
+                "alarm",
+                "timer",
+                "cron",
+                "recurring",
+                "daily",
+                "weekly",
+                "monthly",
+                "automate",
+                "automation",
+                "monitor",
+                "alert",
+                "every"
+            ],
+            "function": {
+                "name": "create_task",
+                "description": "Creates a scheduled automated task, reminder, recurring calendar routine, or condition-guarded background monitor in Ethorax's Task Engine.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "name": {
+                            "type": "string",
+                            "description": "Human-readable name for the task (e.g., 'Daily Standup Reminder', 'High CPU Alert')."
+                        },
+                        "schedule": {
+                            "type": "object",
+                            "description": "Schedule config: {'type': 'once'|'interval'|'calendar', 'run_at': 'YYYY-MM-DDTHH:MM:SS', 'interval_sec': 300, 'calendar': {'frequency': 'daily'|'weekly'|'monthly'|'annually', 'time': '09:00', 'day_of_week': 1, 'day_of_month': 1, 'month': 1}}."
+                        },
+                        "process": {
+                            "type": "object",
+                            "description": "Action config: {'mode': 'direct'|'slm', 'direct_actions': [{'tool_name': 'send_notification', 'tool_args': {'title': '...', 'message': '...'}}], 'slm_prompt': '...', 'allowed_tools': ['send_notification']}."
+                        },
+                        "condition": {
+                            "type": "object",
+                            "description": "Optional guard condition: {'tool_name': '...', 'tool_args': {}, 'extract_path': '', 'operator': '==|!=|>|<|>=|<=|contains|regex', 'target_value': '...'}."
+                        },
+                        "fire_policy": {
+                            "type": "object",
+                            "description": "Optional fire policy: {'mode': 'always'|'on_change'|'cooldown', 'cooldown_sec': 1800}."
+                        },
+                        "auto_disable_on_fire": {
+                            "type": "boolean",
+                            "description": "If true, disables the task automatically after it fires once (ideal for one-time alarms/reminders)."
+                        }
+                    },
+                    "required": [
+                        "name",
+                        "schedule",
+                        "process"
+                    ]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "ui_bound": false,
+            "requires": [],
+            "keywords": [
+                "task",
+                "tasks",
+                "schedule",
+                "scheduled",
+                "reminders",
+                "alarms",
+                "automations",
+                "jobs",
+                "list",
+                "show"
+            ],
+            "function": {
+                "name": "list_tasks",
+                "description": "Lists scheduled Ethorax automation tasks with their IDs, names, schedules, guard conditions, next_run timestamps, and enabled states.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "filter_enabled": {
+                            "type": "boolean",
+                            "description": "Optional filter: true for only enabled tasks, false for only disabled tasks, omit for all tasks."
+                        }
+                    },
+                    "required": []
+                }
+            }
+        },
+        {
+            "type": "function",
+            "ui_bound": false,
+            "requires": [],
+            "keywords": [
+                "task",
+                "tasks",
+                "update",
+                "edit",
+                "modify",
+                "reschedule",
+                "change",
+                "reminder"
+            ],
+            "function": {
+                "name": "update_task",
+                "description": "Updates an existing scheduled task by task_id (rename, change schedule, condition, fire_policy, process actions, or auto_disable_on_fire).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "task_id": {
+                            "type": "string",
+                            "description": "The unique task ID returned by list_tasks or create_task."
+                        },
+                        "updates": {
+                            "type": "object",
+                            "description": "Dictionary of fields to update (e.g., name, schedule, condition, fire_policy, process, enabled, auto_disable_on_fire)."
+                        }
+                    },
+                    "required": [
+                        "task_id",
+                        "updates"
+                    ]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "ui_bound": false,
+            "requires": [],
+            "keywords": [
+                "task",
+                "tasks",
+                "delete",
+                "remove",
+                "cancel",
+                "clear",
+                "reminder",
+                "alarm"
+            ],
+            "function": {
+                "name": "delete_task",
+                "description": "Deletes a scheduled task permanently from Ethorax's Task Engine.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "task_id": {
+                            "type": "string",
+                            "description": "The unique task ID to delete."
+                        }
+                    },
+                    "required": [
+                        "task_id"
+                    ]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "ui_bound": false,
+            "requires": [],
+            "keywords": [
+                "task",
+                "tasks",
+                "enable",
+                "disable",
+                "pause",
+                "resume",
+                "toggle",
+                "turn",
+                "reminder"
+            ],
+            "function": {
+                "name": "toggle_task",
+                "description": "Enables or disables a scheduled task by task_id and recalculates its next run time.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "task_id": {
+                            "type": "string",
+                            "description": "The unique task ID to enable or disable."
+                        },
+                        "enabled": {
+                            "type": "boolean",
+                            "description": "Set to true to enable the task or false to disable it."
+                        }
+                    },
+                    "required": [
+                        "task_id",
+                        "enabled"
+                    ]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "ui_bound": false,
+            "requires": [],
+            "keywords": [
+                "remember",
+                "memory",
+                "memories",
+                "save",
+                "store",
+                "note",
+                "fact",
+                "preference",
+                "prefer",
+                "like",
+                "love",
+                "hate",
+                "name",
+                "birthday",
+                "live",
+                "pet",
+                "family",
+                "favorite",
+                "my"
+            ],
+            "function": {
+                "name": "save_memory",
+                "description": "Saves a persistent long-term user fact, preference, relationship, or context into Ethorax's Memory Engine (auto-merges if an identical topic already exists).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "summary": {
+                            "type": "string",
+                            "description": "Concise index summary of the fact (strictly <= 100 characters, e.g., 'Zigatronz has 2 cats (one black, one white)')."
+                        },
+                        "content": {
+                            "type": "string",
+                            "description": "Detailed, self-contained third-person fact body stored for targeted recall."
+                        },
+                        "tags": {
+                            "type": "array",
+                            "items": {
+                                "type": "string"
+                            },
+                            "description": "Optional list of lowercase category tags (e.g., ['pets', 'personal'])."
+                        }
+                    },
+                    "required": [
+                        "summary",
+                        "content"
+                    ]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "ui_bound": false,
+            "requires": [],
+            "keywords": [
+                "memory",
+                "memories",
+                "update",
+                "edit",
+                "change",
+                "correct",
+                "fact",
+                "preference",
+                "remember"
+            ],
+            "function": {
+                "name": "update_memory",
+                "description": "Updates an existing long-term memory entry when facts, preferences, or details change.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "memory_id": {
+                            "type": "string",
+                            "description": "The memory ID (e.g., 'mem_a1b2c3d4') to update."
+                        },
+                        "summary": {
+                            "type": "string",
+                            "description": "Optional updated short summary (<= 100 characters)."
+                        },
+                        "content": {
+                            "type": "string",
+                            "description": "Optional updated detailed memory content."
+                        },
+                        "tags": {
+                            "type": "array",
+                            "items": {
+                                "type": "string"
+                            },
+                            "description": "Optional replacement list of tags."
+                        }
+                    },
+                    "required": [
+                        "memory_id"
+                    ]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "ui_bound": false,
+            "requires": [],
+            "keywords": [
+                "memory",
+                "memories",
+                "forget",
+                "delete",
+                "remove",
+                "erase",
+                "fact"
+            ],
+            "function": {
+                "name": "delete_memory",
+                "description": "Deletes a stored long-term memory entry permanently by memory_id.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "memory_id": {
+                            "type": "string",
+                            "description": "The memory ID (e.g., 'mem_a1b2c3d4') to delete."
+                        }
+                    },
+                    "required": [
+                        "memory_id"
+                    ]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "ui_bound": false,
+            "requires": [],
+            "keywords": [
+                "my",
+                "me",
+                "name",
+                "who",
+                "remember",
+                "recall",
+                "memory",
+                "memories",
+                "know",
+                "about",
+                "favorite",
+                "prefer",
+                "preference",
+                "live",
+                "location",
+                "address",
+                "birthday",
+                "pet",
+                "pets",
+                "family",
+                "friend",
+                "job",
+                "work",
+                "saved",
+                "profile",
+                "personal",
+                "fact",
+                "facts",
+                "tell"
+            ],
+            "function": {
+                "name": "search_memory",
+                "description": "Searches Ethorax's long-term memory store across summaries, tags, and detailed contents using weighted multi-word ranking.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": {
+                            "type": "string",
+                            "description": "Keywords or question describing what to recall from long-term memory."
+                        },
+                        "limit": {
+                            "type": "integer",
+                            "description": "Maximum number of top matching memories to return (default 5)."
+                        }
+                    },
+                    "required": [
+                        "query"
+                    ]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "ui_bound": true,
+            "requires": [],
+            "keywords": [
+                "exit",
+                "quit",
+                "close",
+                "shutdown",
+                "terminate",
+                "stop",
+                "ethorax",
+                "app"
+            ],
             "function": {
                 "name": "exit_app",
                 "description": "Gracefully terminates the Ethorax application and triggers extension deactivation.",

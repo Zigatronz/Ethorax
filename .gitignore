@@ -2,3 +2,6 @@
 *__pycache__*
 *.log
 /userdata/history
+/extensions/mediaforge-studio
+/userdata/memory
+/userdata/mesh

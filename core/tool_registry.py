@@ -1,0 +1,770 @@
+from __future__ import annotations
+import json
+import re
+import time
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+from core.extension_manager import extension_manager
+from core.logger import logger
+from core.notification import notification_manager, theme_manager
+from core.ui.settings.config_store import (
+    CONSTANTS_PATH,
+    get_setting,
+    load_settings,
+    update_setting,
+)
+
+
+# Handler signature: (arguments, context) -> (result_dict, persist_chat_bool)
+ToolHandler = Callable[[Dict[str, Any], Optional[Dict[str, Any]]], Tuple[Dict[str, Any], bool]]
+
+def _load_english_stopwords() -> Set[str]:
+    # Loads English stopwords from the stop-words package with safe missing-dependency fallback
+    try:
+        from stop_words import get_stop_words
+
+        return set(get_stop_words("english"))
+    except ImportError:
+        from core.dependencies import notify_missing_dependency
+
+        notify_missing_dependency("stop-words", "English stopword filtering")
+        return set()
+
+
+# Stopwords ignored during metadata-driven keyword matching
+_STOPWORDS: Set[str] = _load_english_stopwords()
+
+# Common HTTP URL detector for automatic fetch_webpage activation
+_URL_PATTERN: re.Pattern[str] = re.compile(r"(?:https?://|www\.)\S+", re.IGNORECASE)
+
+
+class ToolRegistry:
+    # Unified metadata-driven registry for core tools and dynamically loaded extension tools
+    def __init__(self) -> None:
+        self._core_handlers: Dict[str, ToolHandler] = {}
+        self._core_ui_bound_overrides: Dict[str, bool] = {}
+
+    def register_core_tool(
+        self,
+        name: str,
+        ui_bound: Optional[bool] = None,
+    ) -> Callable[[ToolHandler], ToolHandler]:
+        # Decorator registering a core tool handler without hardcoded dispatch chains
+        clean_name: str = str(name or "").strip()
+
+        def _decorator(fn: ToolHandler) -> ToolHandler:
+            if clean_name:
+                self._core_handlers[clean_name] = fn
+                if ui_bound is not None:
+                    self._core_ui_bound_overrides[clean_name] = bool(ui_bound)
+            return fn
+
+        return _decorator
+
+    def _check_requirement(self, requirement: str) -> bool:
+        # Evaluates declarative capability requirements declared in tool manifests
+        req_key: str = str(requirement or "").strip().lower()
+        if not req_key:
+            return True
+        if req_key == "searxng":
+            try:
+                from core.searxng import searxng_manager
+
+                return bool(searxng_manager.is_available())
+            except Exception:
+                return False
+        if req_key == "vlm":
+            try:
+                from core.ui.settings.config_store import get_configured_vlm_model
+
+                return bool(get_configured_vlm_model())
+            except Exception:
+                return False
+        if req_key == "coder":
+            try:
+                from core.ui.settings.config_store import get_configured_coder_model
+
+                return bool(get_configured_coder_model())
+            except Exception:
+                return False
+        return True
+
+    def _requirements_satisfied(self, raw_tool: Dict[str, Any]) -> bool:
+        reqs: Any = raw_tool.get("requires", [])
+        if not isinstance(reqs, list) or not reqs:
+            return True
+        return all(self._check_requirement(str(r)) for r in reqs)
+
+    def _load_raw_core_tools(self) -> List[Dict[str, Any]]:
+        if not CONSTANTS_PATH.is_file():
+            return []
+        try:
+            with open(CONSTANTS_PATH, "r", encoding="utf-8") as fh:
+                data: Dict[str, Any] = json.load(fh)
+            return [t for t in list(data.get("core_tools", []) or []) if isinstance(t, dict)]
+        except Exception as exc:
+            logger.error(f"Failed to read core_tools from constants.json: {exc}")
+            return []
+
+    def _strip_to_ollama_schema(self, raw_tool: Dict[str, Any]) -> Dict[str, Any]:
+        # Returns clean Ollama-compatible tool schema stripped of Ethorax internal metadata keys
+        return {
+            "type": str(raw_tool.get("type", "function")),
+            "function": dict(raw_tool.get("function", {})),
+        }
+
+    def get_core_tool_schemas(self, include_metadata: bool = False) -> List[Dict[str, Any]]:
+        # Returns all currently available core tool schemas from constants.json
+        results: List[Dict[str, Any]] = []
+        for raw_tool in self._load_raw_core_tools():
+            if not self._requirements_satisfied(raw_tool):
+                continue
+            results.append(dict(raw_tool) if include_metadata else self._strip_to_ollama_schema(raw_tool))
+        return results
+
+    def get_all_tool_metadata(self) -> List[Dict[str, Any]]:
+        # Aggregates core tool definitions and enabled extension tool definitions with metadata intact
+        combined: List[Dict[str, Any]] = self.get_core_tool_schemas(include_metadata=True)
+        enabled_exts: Dict[str, Dict[str, Any]] = extension_manager.get_enabled_extensions()
+        for _ext_id, manifest in enabled_exts.items():
+            for raw_tool in list(manifest.get("tools", []) or []):
+                if not isinstance(raw_tool, dict):
+                    continue
+                if not self._requirements_satisfied(raw_tool):
+                    continue
+                if "function" in raw_tool and "name" in raw_tool["function"]:
+                    combined.append(dict(raw_tool))
+        return combined
+
+    def get_all_tool_schemas(self) -> List[Dict[str, Any]]:
+        # Aggregates clean Ollama-ready schemas across core tools and enabled extensions
+        return [self._strip_to_ollama_schema(t) for t in self.get_all_tool_metadata()]
+
+    def get_tool_summaries(self) -> List[Dict[str, str]]:
+        # Produces compact name + description summaries for SLM filtering and UI panels
+        summaries: List[Dict[str, str]] = []
+        for schema in self.get_all_tool_schemas():
+            func_data: Dict[str, Any] = schema.get("function", {})
+            name: str = str(func_data.get("name", "")).strip()
+            desc: str = str(func_data.get("description", "")).strip()
+            if name:
+                summaries.append({"name": name, "description": desc})
+        return summaries
+
+    def filter_schemas_by_names(self, tool_names: List[str]) -> List[Dict[str, Any]]:
+        # Returns Ollama-ready tool schemas matching the requested tool names
+        name_set: Set[str] = set(tool_names)
+        return [
+            schema
+            for schema in self.get_all_tool_schemas()
+            if schema.get("function", {}).get("name") in name_set
+        ]
+
+    def is_ui_bound_tool(self, tool_name: str) -> bool:
+        # Determines whether a tool must execute on the Qt GUI main thread via declarative manifest metadata
+        clean: str = str(tool_name or "").strip()
+        if not clean:
+            return False
+        if clean in self._core_ui_bound_overrides:
+            return self._core_ui_bound_overrides[clean]
+        for raw_tool in self._load_raw_core_tools():
+            if str(raw_tool.get("function", {}).get("name", "")).strip() == clean:
+                return bool(raw_tool.get("ui_bound", False))
+        all_exts: Dict[str, Dict[str, Any]] = getattr(
+            extension_manager,
+            "extensions",
+            extension_manager.get_enabled_extensions(),
+        )
+        for _ext_id, manifest in all_exts.items():
+            for raw_tool in list(manifest.get("tools", []) or []):
+                if not isinstance(raw_tool, dict):
+                    continue
+                if str(raw_tool.get("function", {}).get("name", "")).strip() == clean:
+                    return bool(raw_tool.get("ui_bound", False))
+        return False
+
+    def match_keyword_tools(
+        self,
+        prompt: str,
+        tool_summaries: Optional[List[Dict[str, str]]] = None,
+        max_tools: int = 8,
+    ) -> List[str]:
+        # Matches candidate tools dynamically using manifest 'keywords', tool names, and descriptions
+        clean_prompt: str = str(prompt or "").strip().lower()
+        if not clean_prompt:
+            return []
+
+        raw_tokens: List[str] = re.findall(r"[a-z0-9_]+", clean_prompt)
+        all_tokens: Set[str] = set(raw_tokens)
+        meaningful_tokens: Set[str] = {t for t in raw_tokens if t not in _STOPWORDS and len(t) >= 2}
+        has_url: bool = bool(_URL_PATTERN.search(clean_prompt))
+        has_image_attachment: bool = "[attached image" in clean_prompt or "userdata/history/attachments/img_" in clean_prompt
+        has_pdf_attachment: bool = "[attached pdf" in clean_prompt or "userdata/history/attachments/pdf_" in clean_prompt
+
+        allowed_names: Optional[Set[str]] = None
+        if tool_summaries is not None:
+            allowed_names = {
+                str(item.get("name", "")).strip()
+                for item in tool_summaries
+                if isinstance(item, dict) and str(item.get("name", "")).strip()
+            }
+
+        scored: List[Tuple[int, str]] = []
+        for raw_tool in self.get_all_tool_metadata():
+            func_obj: Dict[str, Any] = dict(raw_tool.get("function", {}) or {})
+            name: str = str(func_obj.get("name", "")).strip()
+            if not name:
+                continue
+            if allowed_names is not None and name not in allowed_names:
+                continue
+
+            score: int = 0
+            name_lower: str = name.lower()
+            if name_lower in clean_prompt:
+                score += 12
+
+            # Direct attachment & URL signals
+            if has_url and name == "fetch_webpage":
+                score += 12
+            if has_image_attachment and name == "analyze_image":
+                score += 14
+            if has_pdf_attachment and name == "read_pdf":
+                score += 14
+
+            # Score manifest-declared keywords (supports both single words and multi-word phrases)
+            manifest_keywords: List[str] = [
+                str(k).strip().lower()
+                for k in list(raw_tool.get("keywords", []) or [])
+                if str(k).strip()
+            ]
+            for kw in manifest_keywords:
+                if " " in kw:
+                    if kw in clean_prompt:
+                        score += 6
+                elif kw in all_tokens:
+                    score += 4
+
+            # Score tool name components and description words for extensions without custom keywords
+            name_parts: Set[str] = {p for p in name_lower.split("_") if p not in _STOPWORDS and len(p) >= 3}
+            for part in name_parts:
+                if part in meaningful_tokens:
+                    score += 3
+
+            desc_lower: str = str(func_obj.get("description", "")).lower()
+            desc_tokens: Set[str] = {
+                t for t in re.findall(r"[a-z0-9_]+", desc_lower) if t not in _STOPWORDS and len(t) >= 4
+            }
+            overlap: int = len(meaningful_tokens & desc_tokens)
+            if overlap >= 2:
+                score += min(4, overlap)
+
+            if score >= 4:
+                scored.append((score, name))
+
+        scored.sort(key=lambda item: (-item[0], item[1]))
+        selected: List[str] = [name for _score, name in scored[:max_tools]]
+        return selected
+
+    def execute(
+        self,
+        tool_name: str,
+        arguments: Dict[str, Any],
+        context: Optional[Dict[str, Any]] = None,
+    ) -> Tuple[Dict[str, Any], bool]:
+        # Dispatches execution to a registered core handler or an enabled extension module
+        clean_name: str = str(tool_name or "").strip()
+        safe_args: Dict[str, Any] = dict(arguments or {})
+        logger.info(f"Executing tool: '{clean_name}' with arguments: {safe_args}")
+
+        core_handler: Optional[ToolHandler] = self._core_handlers.get(clean_name)
+        if core_handler is not None:
+            try:
+                return core_handler(safe_args, context)
+            except Exception as exc:
+                logger.error(f"Error executing core tool '{clean_name}': {exc}", exc_info=True)
+                theme_manager.play_sound("error")
+                return {"status": "error", "message": str(exc)}, True
+
+        # Dispatch to enabled extensions
+        enabled_exts: Dict[str, Dict[str, Any]] = extension_manager.get_enabled_extensions()
+        for ext_id, manifest in enabled_exts.items():
+            tools: List[Dict[str, Any]] = list(manifest.get("tools", []) or [])
+            for t in tools:
+                if t.get("function", {}).get("name") == clean_name:
+                    persist_chat: bool = bool(manifest.get("persist_chat", True))
+                    main_py_path: Path = Path(manifest["_main_file"])
+
+                    if not main_py_path.is_file():
+                        logger.error(f"Missing main entrypoint for extension '{ext_id}': {main_py_path}")
+                        theme_manager.play_sound("error")
+                        return {"status": "error", "message": f"Missing entrypoint {main_py_path}"}, persist_chat
+
+                    try:
+                        logger.debug(
+                            f"Dispatching extension tool '{clean_name}' on extension '{ext_id}' with args={safe_args}"
+                        )
+                        module = extension_manager.get_module(ext_id)
+                        if module is None:
+                            err_msg: str = f"Failed to load module for extension '{ext_id}' ({main_py_path})"
+                            logger.error(err_msg)
+                            theme_manager.play_sound("error")
+                            return {"status": "error", "message": err_msg}, persist_chat
+
+                        named_fn = getattr(module, clean_name, None)
+                        execute_fn = getattr(module, "execute", None)
+                        run_fn = getattr(module, "run", None)
+
+                        if callable(named_fn):
+                            result: Any = named_fn(**safe_args)
+                            logger.info(f"Extension '{ext_id}.{clean_name}()' executed: {result}")
+                        elif callable(execute_fn):
+                            result = execute_fn(**safe_args)
+                            logger.info(f"Extension '{ext_id}.execute()' executed for '{clean_name}': {result}")
+                        elif callable(run_fn):
+                            result = run_fn(**safe_args)
+                            logger.info(f"Extension '{ext_id}.run()' executed for '{clean_name}': {result}")
+                        else:
+                            err_msg = (
+                                f"Extension '{ext_id}' has no callable '{clean_name}()', 'execute()', "
+                                f"or 'run()' function in {main_py_path}"
+                            )
+                            logger.error(err_msg)
+                            theme_manager.play_sound("error")
+                            return {"status": "error", "message": err_msg}, persist_chat
+
+                        if isinstance(result, dict) and "status" in result:
+                            if str(result.get("status", "")).lower() == "error":
+                                err_detail: str = str(result.get("message", "Extension tool returned error"))
+                                logger.error(f"Extension tool '{ext_id}.{clean_name}' returned error: {err_detail}")
+                                theme_manager.play_sound("error")
+                            return result, persist_chat
+
+                        return {"status": "success", "result": result}, persist_chat
+                    except Exception as exc:
+                        logger.error(
+                            f"Error executing extension tool '{clean_name}' in '{ext_id}': {exc}",
+                            exc_info=True,
+                        )
+                        theme_manager.play_sound("error")
+                        return {"status": "error", "message": str(exc)}, persist_chat
+
+        logger.error(f"Tool '{clean_name}' was requested but not recognized in system or enabled extensions")
+        theme_manager.play_sound("error")
+        return {"status": "error", "message": f"Tool '{clean_name}' not recognized"}, True
+
+
+# Global singleton registry instance
+tool_registry: ToolRegistry = ToolRegistry()
+
+# Convenience decorator bound to the global registry
+register_core_tool = tool_registry.register_core_tool
+
+
+@register_core_tool("get_setting", ui_bound=False)
+def _handle_get_setting(arguments: Dict[str, Any], _context: Optional[Dict[str, Any]]) -> Tuple[Dict[str, Any], bool]:
+    key: str = str(arguments.get("key", "")).strip()
+    if not key or key.lower() == "all":
+        return {"status": "success", "settings": load_settings()}, True
+    val: Any = get_setting(key, None)
+    if val is None:
+        return {"status": "error", "message": f"Setting key '{key}' does not exist"}, True
+    return {"status": "success", "key": key, "value": val}, True
+
+
+@register_core_tool("change_setting", ui_bound=False)
+def _handle_change_setting(arguments: Dict[str, Any], _context: Optional[Dict[str, Any]]) -> Tuple[Dict[str, Any], bool]:
+    key: str = str(arguments.get("key", "")).strip()
+    value: Any = arguments.get("value", "")
+    ok, msg = update_setting(key, value)
+    if not ok:
+        logger.warning(f"Core tool 'change_setting' failed for {key}={value}: {msg}")
+        theme_manager.play_sound("error")
+        return {"status": "error", "message": msg}, True
+    logger.info(f"Core tool 'change_setting' updated {key} -> {value}: {msg}")
+    return {"status": "success", "message": msg}, True
+
+
+@register_core_tool("open_settings", ui_bound=True)
+def _handle_open_settings(arguments: Dict[str, Any], _context: Optional[Dict[str, Any]]) -> Tuple[Dict[str, Any], bool]:
+    focus_tab: str = str(arguments.get("focus_tab", "general")).strip().lower()
+    logger.info(f"Core tool 'open_settings' triggered with focus_tab='{focus_tab}'")
+    return {"status": "success", "action": "open_settings", "focus_tab": focus_tab}, True
+
+
+@register_core_tool("create_extension", ui_bound=True)
+def _handle_create_extension(arguments: Dict[str, Any], _context: Optional[Dict[str, Any]]) -> Tuple[Dict[str, Any], bool]:
+    ext_name: str = str(arguments.get("ext_name", "")).strip()
+    category: str = str(arguments.get("category", "utility")).strip()
+    template_key: str = str(arguments.get("template") or arguments.get("template_key") or "default").strip().lower()
+    description: str = str(arguments.get("description", "")).strip()
+    if ext_name:
+        from core.create_extension import scaffold_extension
+
+        ok, ext_id, msg = scaffold_extension(
+            ext_name=ext_name,
+            category=category,
+            template_id=template_key,
+            description=description,
+            open_folder_after=True,
+        )
+        if ok:
+            return {
+                "status": "success",
+                "extension_id": ext_id,
+                "message": msg,
+                "path": f"extensions/{ext_id}",
+            }, True
+        theme_manager.play_sound("error")
+        return {"status": "error", "message": msg}, True
+    return {
+        "status": "success",
+        "action": "open_create_extension_wizard",
+        "template_key": template_key,
+        "category": category,
+    }, True
+
+
+@register_core_tool("manage_extension", ui_bound=True)
+def _handle_manage_extension(arguments: Dict[str, Any], _context: Optional[Dict[str, Any]]) -> Tuple[Dict[str, Any], bool]:
+    ext_id: str = str(arguments.get("ext_id") or arguments.get("extension_id") or "").strip().lower()
+    action_arg: str = str(arguments.get("action", "")).strip().lower()
+    all_exts: Dict[str, Dict[str, Any]] = extension_manager.get_all_extensions()
+
+    is_bulk: bool = action_arg in ("enable_all", "disable_all") or ext_id in ("all", "*")
+    if is_bulk:
+        bulk_enable: bool = action_arg == "enable_all" or (
+            action_arg in ("enable", "") and ext_id in ("all", "*")
+        )
+        if action_arg == "disable":
+            bulk_enable = False
+        succeeded: List[str] = []
+        failed: List[str] = []
+        for eid in sorted(all_exts.keys()):
+            ok_item: bool = (
+                extension_manager.enable_extension(eid)
+                if bulk_enable
+                else extension_manager.disable_extension(eid)
+            )
+            if ok_item:
+                succeeded.append(eid)
+            else:
+                failed.append(eid)
+        verb: str = "enabled" if bulk_enable else "disabled"
+        return {
+            "status": "success" if not failed else "partial",
+            "action": "enable_all" if bulk_enable else "disable_all",
+            "affected_count": len(succeeded),
+            "affected_extensions": succeeded,
+            "failed_extensions": failed,
+            "message": f"Bulk {verb} {len(succeeded)}/{len(all_exts)} extension(s).",
+        }, True
+
+    if action_arg in ("enable", "disable"):
+        should_enable: bool = action_arg == "enable"
+    else:
+        enable_flag: Any = arguments.get("enable", True)
+        should_enable = bool(enable_flag)
+        if isinstance(enable_flag, str):
+            should_enable = enable_flag.strip().lower() in ("true", "1", "yes", "enable", "enabled", "on")
+
+    if ext_id not in all_exts:
+        theme_manager.play_sound("error")
+        return {
+            "status": "error",
+            "message": f"Extension '{ext_id}' not found. Available: {list(all_exts.keys())}",
+        }, True
+
+    if should_enable:
+        success: bool = extension_manager.enable_extension(ext_id)
+        action_str: str = "enabled"
+    else:
+        success = extension_manager.disable_extension(ext_id)
+        action_str = "disabled"
+
+    if success:
+        return {"status": "success", "message": f"Extension '{ext_id}' has been {action_str}."}, True
+    theme_manager.play_sound("error")
+    return {"status": "error", "message": f"Failed to change state for extension '{ext_id}'."}, True
+
+
+@register_core_tool("reload_extensions", ui_bound=True)
+def _handle_reload_extensions(_arguments: Dict[str, Any], _context: Optional[Dict[str, Any]]) -> Tuple[Dict[str, Any], bool]:
+    summary: Dict[str, Any] = extension_manager.reload_extensions()
+    return {
+        "status": "success",
+        "action": "reload_extensions",
+        "summary": summary,
+        "message": f"Reloaded {summary.get('total', 0)} extensions ({summary.get('active', 0)} active).",
+    }, True
+
+
+@register_core_tool("restart_app", ui_bound=True)
+def _handle_restart_app(_arguments: Dict[str, Any], _context: Optional[Dict[str, Any]]) -> Tuple[Dict[str, Any], bool]:
+    logger.info("Core tool 'restart_app' triggered. Initiating application restart.")
+    return {"status": "success", "action": "restart_app"}, False
+
+
+@register_core_tool("list_mesh_peers", ui_bound=False)
+def _handle_list_mesh_peers(_arguments: Dict[str, Any], _context: Optional[Dict[str, Any]]) -> Tuple[Dict[str, Any], bool]:
+    from core.mesh import mesh_manager
+
+    start_ts: float = time.time()
+    peers: List[Dict[str, Any]] = mesh_manager.get_paired_peers()
+    local_id, local_host = mesh_manager.get_node_identity()
+    is_running: bool = mesh_manager.is_running()
+    elapsed_ms: float = (time.time() - start_ts) * 1000.0
+    logger.debug(
+        f"Core tool 'list_mesh_peers' resolved {len(peers)} paired peer(s) in {elapsed_ms:.1f}ms "
+        f"(local='{local_host}', port={mesh_manager.active_mesh_port}, running={is_running})"
+    )
+    return {
+        "status": "success",
+        "local_node": {
+            "node_id": local_id,
+            "hostname": local_host,
+            "port": mesh_manager.active_mesh_port,
+            "running": is_running,
+        },
+        "peers": peers,
+        "count": len(peers),
+    }, True
+
+
+@register_core_tool("send_remote_notification", ui_bound=False)
+def _handle_send_remote_notification(
+    arguments: Dict[str, Any],
+    _context: Optional[Dict[str, Any]],
+) -> Tuple[Dict[str, Any], bool]:
+    from core.mesh import mesh_manager
+
+    target_peer: str = str(arguments.get("target_peer", "")).strip()
+    title: str = str(arguments.get("title", "Ethorax Mesh Notification")).strip()
+    message: str = str(arguments.get("message", "")).strip()
+    level: str = str(arguments.get("level", "notify")).strip().lower()
+    if level not in ("notify", "warning", "error"):
+        level = "notify"
+    ok, resp, err = mesh_manager.send_rpc(
+        target_peer=target_peer,
+        action="notify",
+        payload={"title": title, "message": message, "level": level},
+        timeout=12.0,
+    )
+    if not ok:
+        theme_manager.play_sound("error")
+        return {"status": "error", "message": err}, True
+    return {"status": "success", "target_peer": target_peer, "remote_response": resp}, True
+
+
+@register_core_tool("run_remote_tool", ui_bound=False)
+def _handle_run_remote_tool(arguments: Dict[str, Any], _context: Optional[Dict[str, Any]]) -> Tuple[Dict[str, Any], bool]:
+    from core.mesh import mesh_manager
+
+    target_peer: str = str(arguments.get("target_peer", "")).strip()
+    remote_tool: str = str(arguments.get("tool_name", "")).strip()
+    remote_args: Dict[str, Any] = dict(arguments.get("arguments", {}) or {})
+    ok, resp, err = mesh_manager.send_rpc(
+        target_peer=target_peer,
+        action="execute_tool",
+        payload={"tool_name": remote_tool, "arguments": remote_args},
+        timeout=25.0,
+    )
+    if not ok:
+        theme_manager.play_sound("error")
+        return {"status": "error", "message": err}, True
+    return {"status": "success", "target_peer": target_peer, "remote_response": resp}, True
+
+
+@register_core_tool("send_notification", ui_bound=False)
+def _handle_send_notification(
+    arguments: Dict[str, Any],
+    _context: Optional[Dict[str, Any]],
+) -> Tuple[Dict[str, Any], bool]:
+    title: str = str(arguments.get("title", "Ethorax Notification")).strip()
+    message: str = str(arguments.get("message", "")).strip()
+    level: str = str(arguments.get("level", "notify")).strip().lower()
+    if level not in ("notify", "warning", "error"):
+        level = "notify"
+    notification_manager.notify(title=title, message=message, level=level)
+    return {"status": "success", "message": f"Notification dispatched ({level}): {title}"}, True
+
+
+@register_core_tool("web_search", ui_bound=False)
+def _handle_web_search(arguments: Dict[str, Any], _context: Optional[Dict[str, Any]]) -> Tuple[Dict[str, Any], bool]:
+    from core.searxng import searxng_manager
+
+    if not searxng_manager.is_available():
+        return {"status": "error", "message": "SearXNG online search is currently disabled or unavailable."}, True
+    query_str: str = str(arguments.get("query", "")).strip()
+    try:
+        max_results: int = max(1, min(15, int(arguments.get("max_results", 6))))
+    except Exception:
+        max_results = 6
+    categories: str = str(arguments.get("categories", "general")).strip() or "general"
+    time_range: str = str(arguments.get("time_range", "")).strip()
+    return searxng_manager.search(
+        query=query_str,
+        max_results=max_results,
+        categories=categories,
+        time_range=time_range,
+    ), True
+
+
+@register_core_tool("search_web_images", ui_bound=False)
+def _handle_search_web_images(
+    arguments: Dict[str, Any],
+    _context: Optional[Dict[str, Any]],
+) -> Tuple[Dict[str, Any], bool]:
+    from core.searxng import searxng_manager
+
+    if not searxng_manager.is_available():
+        return {"status": "error", "message": "SearXNG image search is currently disabled or unavailable."}, True
+    query_str: str = str(arguments.get("query", "")).strip()
+    try:
+        max_results: int = max(1, min(6, int(arguments.get("max_results", 4))))
+    except Exception:
+        max_results = 4
+    return searxng_manager.search_images(query=query_str, max_results=max_results), True
+
+
+@register_core_tool("fetch_webpage", ui_bound=False)
+def _handle_fetch_webpage(arguments: Dict[str, Any], _context: Optional[Dict[str, Any]]) -> Tuple[Dict[str, Any], bool]:
+    from core.deep_research import fetch_webpage_markdown
+
+    target_url: str = str(arguments.get("url", "")).strip()
+    if target_url and not target_url.lower().startswith(("http://", "https://")) and target_url.lower().startswith("www."):
+        target_url = f"https://{target_url}"
+    try:
+        max_chars: int = max(500, min(20000, int(arguments.get("max_chars", 7500))))
+    except Exception:
+        max_chars = 7500
+    return fetch_webpage_markdown(target_url, max_chars=max_chars), True
+
+
+@register_core_tool("deep_research", ui_bound=False)
+def _handle_deep_research(arguments: Dict[str, Any], _context: Optional[Dict[str, Any]]) -> Tuple[Dict[str, Any], bool]:
+    from core.deep_research import deep_research_engine
+    from core.searxng import searxng_manager
+
+    if not searxng_manager.is_available():
+        return {"status": "error", "message": "Deep Research requires an approved SearXNG instance to be active."}, True
+    topic_str: str = str(arguments.get("topic", "")).strip()
+    max_iters: Optional[int] = None
+    if arguments.get("max_iterations") is not None:
+        try:
+            max_iters = max(1, min(8, int(arguments.get("max_iterations"))))
+        except Exception:
+            max_iters = None
+    return deep_research_engine.run_research(topic=topic_str, max_iterations=max_iters), True
+
+
+@register_core_tool("analyze_image", ui_bound=False)
+def _handle_analyze_image(arguments: Dict[str, Any], _context: Optional[Dict[str, Any]]) -> Tuple[Dict[str, Any], bool]:
+    from core.llm.submodels import run_vlm_image_analysis
+
+    img_path: str = str(arguments.get("image_path", "")).strip()
+    question: str = str(arguments.get("question", "")).strip()
+    if not img_path:
+        return {"status": "error", "message": "Missing required 'image_path' argument."}, True
+    return run_vlm_image_analysis(image_path=img_path, question=question), True
+
+
+@register_core_tool("list_chat_sessions", ui_bound=False)
+def _handle_list_chat_sessions(
+    arguments: Dict[str, Any],
+    _context: Optional[Dict[str, Any]],
+) -> Tuple[Dict[str, Any], bool]:
+    from core.llm.session_manager import chat_session_manager
+
+    try:
+        limit_val: int = max(1, min(100, int(arguments.get("limit", 20))))
+    except Exception:
+        limit_val = 20
+    all_sessions: List[Dict[str, Any]] = chat_session_manager.list_sessions()
+    return {
+        "status": "success",
+        "active_session_id": chat_session_manager.active_session_id,
+        "total_sessions": len(all_sessions),
+        "sessions": all_sessions[:limit_val],
+    }, True
+
+
+@register_core_tool("get_session_info", ui_bound=False)
+def _handle_get_session_info(
+    arguments: Dict[str, Any],
+    _context: Optional[Dict[str, Any]],
+) -> Tuple[Dict[str, Any], bool]:
+    from core.llm.session_manager import chat_session_manager
+
+    req_id: str = str(arguments.get("session_id", "")).strip()
+    info: Optional[Dict[str, Any]] = chat_session_manager.get_session_info(req_id)
+    if info is None:
+        return {"status": "error", "message": f"Chat session '{req_id}' not found."}, True
+    return {"status": "success", "session": info}, True
+
+
+@register_core_tool("read_pdf", ui_bound=False)
+def _handle_read_pdf(arguments: Dict[str, Any], _context: Optional[Dict[str, Any]]) -> Tuple[Dict[str, Any], bool]:
+    from core.llm.attachments import extract_pdf_markdown
+
+    pdf_path: str = str(arguments.get("pdf_path", "")).strip()
+    pages_spec: str = str(arguments.get("pages", "") or "").strip()
+    try:
+        max_chars_val: int = max(1000, min(60000, int(arguments.get("max_chars", 16000))))
+    except Exception:
+        max_chars_val = 16000
+    if not pdf_path:
+        return {"status": "error", "message": "Missing required 'pdf_path' argument."}, True
+    return extract_pdf_markdown(pdf_path=pdf_path, pages=pages_spec, max_chars=max_chars_val), True
+
+
+@register_core_tool("ask_coder", ui_bound=False)
+def _handle_ask_coder(arguments: Dict[str, Any], _context: Optional[Dict[str, Any]]) -> Tuple[Dict[str, Any], bool]:
+    from core.llm.submodels import run_coder_model_request
+
+    code_prompt: str = str(arguments.get("prompt", "")).strip()
+    language_hint: str = str(arguments.get("language", "") or "").strip()
+    context_code: str = str(arguments.get("context_code", "") or "")
+    if not code_prompt:
+        return {"status": "error", "message": "Missing required 'prompt' argument."}, True
+    return run_coder_model_request(prompt=code_prompt, language=language_hint, context_code=context_code), True
+
+
+def _make_task_handler(t_name: str) -> ToolHandler:
+    def _handler(arguments: Dict[str, Any], _context: Optional[Dict[str, Any]]) -> Tuple[Dict[str, Any], bool]:
+        from core.tasks import execute_task_tool
+
+        return execute_task_tool(t_name, arguments), True
+
+    return _handler
+
+
+for _task_tool_name in ("create_task", "list_tasks", "update_task", "delete_task", "toggle_task"):
+    tool_registry.register_core_tool(_task_tool_name, ui_bound=False)(_make_task_handler(_task_tool_name))
+
+
+def _make_memory_handler(m_name: str) -> ToolHandler:
+    def _handler(arguments: Dict[str, Any], _context: Optional[Dict[str, Any]]) -> Tuple[Dict[str, Any], bool]:
+        from core.memory import execute_memory_tool
+
+        return execute_memory_tool(m_name, arguments), True
+
+    return _handler
+
+
+for _mem_tool_name in ("save_memory", "update_memory", "delete_memory", "search_memory"):
+    tool_registry.register_core_tool(_mem_tool_name, ui_bound=False)(_make_memory_handler(_mem_tool_name))
+
+
+@register_core_tool("clear_chat_history", ui_bound=True)
+def _handle_clear_chat_history(
+    _arguments: Dict[str, Any],
+    _context: Optional[Dict[str, Any]],
+) -> Tuple[Dict[str, Any], bool]:
+    logger.info("Core tool 'clear_chat_history' triggered")
+    return {"status": "success", "action": "clear_chat_history"}, True
+
+
+@register_core_tool("exit_app", ui_bound=True)
+def _handle_exit_app(_arguments: Dict[str, Any], _context: Optional[Dict[str, Any]]) -> Tuple[Dict[str, Any], bool]:
+    logger.info("Core tool 'exit_app' triggered. Initiating application shutdown.")
+    return {"status": "success", "action": "exit_app"}, False

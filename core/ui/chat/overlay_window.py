@@ -1,0 +1,3158 @@
+from __future__ import annotations
+import json
+import sys
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Set, Tuple
+from PySide6.QtCore import QEvent, QPoint, QSize, Qt, QThread, QTimer, Signal
+from PySide6.QtGui import (
+    QAction,
+    QCloseEvent,
+    QDragEnterEvent,
+    QDragLeaveEvent,
+    QDropEvent,
+    QKeyEvent,
+    QKeySequence,
+    QMouseEvent,
+    QMoveEvent,
+    QPixmap,
+    QResizeEvent,
+    QShortcut,
+)
+from PySide6.QtWidgets import (
+    QApplication,
+    QComboBox,
+    QFileDialog,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QMenu,
+    QPushButton,
+    QScrollArea,
+    QSizePolicy,
+    QVBoxLayout,
+    QWidget,
+)
+from core.chat import (
+    OllamaChatWorker,
+    OllamaHealthCheckWorker,
+    SessionRenameWorker,
+    _normalize_tool_arguments,
+    chat_session_manager,
+    download_remote_image_to_attachments,
+    resolve_ethorax_path,
+    save_chat_image_bytes,
+    save_chat_pdf_bytes,
+    warm_up_both_models,
+)
+from core.create_extension import CreateExtensionDialog
+from core.deep_research import DeepResearchWorker
+from core.logger import logger
+from core.mesh import MeshRpcWorker, mesh_manager
+from core.notification import (
+    ETHORAX_WORDMARK_SVG,
+    MODERN_SCROLLBAR_QSS,
+    get_cursor_screen,
+    load_ethorax_icon,
+    load_svg_pixmap,
+    notification_manager,
+    theme_manager,
+)
+from core.quick_launch import quick_launch
+from core.searxng import searxng_manager
+from core.settings import (
+    SettingsDialog,
+    get_app_metadata,
+    get_configured_main_model,
+    get_configured_tool_filter_model,
+    get_configured_vlm_model,
+    get_os_username,
+    load_settings,
+    save_settings,
+    settings_notifier,
+    update_setting,
+)
+from core.toolextractor import SLMFilterWorker, tool_extractor
+from core.ui.chat.input_bar import (
+    SUPPORTED_IMAGE_SUFFIXES,
+    SUPPORTED_PDF_SUFFIXES,
+    ActiveToolsBar,
+    ChatPromptInput,
+)
+from core.ui.chat.media_preview import ClickableImageLabel, ImagePreviewDialog
+from core.ui.chat.steps_card import AIStepsCard
+from core.ui.widgets import (
+    CollapsibleMessageCard,
+    MarkdownBubbleView,
+    build_centered_plus_icon,
+    clear_layout,
+    extract_markdown_image_urls,
+    style_combobox_popup,
+)
+
+
+# Base directory for loading brand assets
+BASE_DIR: Path = Path(__file__).resolve().parent.parent.parent.parent
+
+
+class ChatOverlayWindow(QWidget):
+    # Emits when chat window hides or closes to tray
+    overlay_closed: Signal = Signal()
+    # Emits when exit_app command is executed
+    app_exit_requested: Signal = Signal()
+    # Emits when restart_app command is executed
+    app_restart_requested: Signal = Signal()
+    # Emits when reload_extensions command is executed
+    reload_extensions_requested: Signal = Signal()
+
+    def __init__(self, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+
+        # Standard bordered, resizable desktop window that remembers size & screen-relative position
+        self.setWindowFlags(Qt.WindowType.Window)
+        self.setWindowTitle("Ethorax")
+        self.setWindowIcon(load_ethorax_icon())
+        self.setMinimumSize(880, 560)
+        self.setAcceptDrops(True)
+
+        self._is_processing: bool = False
+        self._is_restoring_geometry: bool = False
+        self._current_slm_worker: Optional[SLMFilterWorker] = None
+        self._current_chat_worker: Optional[OllamaChatWorker] = None
+        self._current_research_worker: Optional[DeepResearchWorker] = None
+        # Pool of active QThreads to prevent premature C++ QThread destruction
+        self._running_workers: Set[QThread] = set()
+        self._candidate_tool_names: List[str] = []
+        self._turn_tool_names: List[str] = []
+        self._turn_collected_image_paths: List[str] = []
+        self._pending_user_prompt: Optional[str] = None
+        self._pending_user_msg_index: Optional[int] = None
+        self._pending_images: List[Dict[str, Any]] = []
+        self._pending_pdfs: List[Dict[str, Any]] = []
+        self._deep_research_mode: bool = False
+        self._inline_status_widget: Optional[QFrame] = None
+        self._active_ai_steps_card: Optional[AIStepsCard] = None
+        self._active_tools_bar: Optional[ActiveToolsBar] = None
+        self._active_request_model: str = ""
+        self._tool_call_depth: int = 0
+        self._executed_tools_in_turn: Set[str] = set()
+
+        # Remote Mesh machine control state ("local" or paired peer node_id)
+        self._target_machine_id: str = "local"
+        self._target_machine_name: str = mesh_manager.get_node_identity()[1]
+        self._remote_state: Optional[Dict[str, Any]] = None
+        self._current_remote_slm_worker: Optional[MeshRpcWorker] = None
+
+        # Debounce timer for SLM real-time speculative filtering
+        self.slm_debounce_timer: QTimer = QTimer(self)
+        self.slm_debounce_timer.setSingleShot(True)
+        self.slm_debounce_timer.timeout.connect(self._trigger_slm_filter)
+
+        # Debounce timer for persisting resized/repositioned window geometry cleanly
+        self._geom_save_timer: QTimer = QTimer(self)
+        self._geom_save_timer.setSingleShot(True)
+        self._geom_save_timer.setInterval(250)
+        self._geom_save_timer.timeout.connect(self._persist_window_geometry)
+
+        self._init_ui()
+        self.installEventFilter(self)
+        self.input_field.installEventFilter(self)
+
+        # Window-wide Escape shortcut hides the Chat UI cleanly from any focused child widget
+        self._esc_shortcut: QShortcut = QShortcut(QKeySequence(Qt.Key.Key_Escape), self)
+        self._esc_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
+        self._esc_shortcut.activated.connect(self._hide_overlay_on_escape)
+
+        self._apply_theme_styles()
+        self._restore_window_geometry()
+        self._load_initial_session()
+        self._update_tool_pills([])
+        self._refresh_machine_dropdown()
+        self._fetch_available_ollama_models()
+        self.on_searxng_status_changed(searxng_manager.is_available(), searxng_manager.get_active_url())
+
+        # Subscribe to live settings, theme, and Mesh peer/session updates
+        settings_notifier.all_settings_reloaded.connect(self._on_settings_saved)
+        mesh_manager.peers_updated.connect(self._refresh_machine_dropdown)
+        mesh_manager.remote_sessions_changed.connect(self._on_remote_sessions_changed)
+
+    def _is_worker_running(self, worker: Optional[QThread]) -> bool:
+        # Safely checks if a QThread wrapper still points to a live C++ object that is currently running
+        if worker is None:
+            return False
+        try:
+            return bool(worker.isRunning())
+        except RuntimeError:
+            return False
+
+    def _register_worker(self, worker: QThread) -> None:
+        # Retains reference to running QThread until finished and clears pointer references before deleteLater
+        self._running_workers.add(worker)
+
+        def _cleanup() -> None:
+            if self._current_slm_worker is worker:
+                self._current_slm_worker = None
+            if self._current_chat_worker is worker:
+                self._current_chat_worker = None
+            if self._current_research_worker is worker:
+                self._current_research_worker = None
+            self._running_workers.discard(worker)
+            try:
+                worker.deleteLater()
+            except RuntimeError:
+                logger.debug("Worker C++ object was already deleted during cleanup.")
+
+        worker.finished.connect(_cleanup)
+
+    def _init_ui(self) -> None:
+        # Edge-to-edge full-window container for the bordered resizable 3-pane workspace
+        outer_layout: QVBoxLayout = QVBoxLayout(self)
+        outer_layout.setContentsMargins(0, 0, 0, 0)
+        outer_layout.setSpacing(0)
+
+        self.card_container: QFrame = QFrame(self)
+        self.card_container.setObjectName("cardContainer")
+        self.card_container.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+
+        card_layout: QHBoxLayout = QHBoxLayout(self.card_container)
+        card_layout.setContentsMargins(0, 0, 0, 0)
+        card_layout.setSpacing(0)
+
+        # Left Pane: Session History
+        self.left_pane: QWidget = self._build_left_pane()
+        self.left_pane.setMinimumWidth(210)
+        self.left_pane.setMaximumWidth(280)
+        card_layout.addWidget(self.left_pane, 2)
+
+        # Divider line 1
+        div1: QFrame = QFrame()
+        div1.setFrameShape(QFrame.Shape.VLine)
+        div1.setStyleSheet("color: rgba(255, 255, 255, 0.08);")
+        card_layout.addWidget(div1)
+
+        # Center Pane: Transcript & Input
+        self.center_pane: QWidget = self._build_center_pane()
+        self.center_pane.setMinimumWidth(420)
+        card_layout.addWidget(self.center_pane, 5)
+
+        # Divider line 2
+        div2: QFrame = QFrame()
+        div2.setFrameShape(QFrame.Shape.VLine)
+        div2.setStyleSheet("color: rgba(255, 255, 255, 0.08);")
+        card_layout.addWidget(div2)
+
+        # Right Pane: Speculative SLM Tools & Mesh Control
+        self.right_pane: QWidget = self._build_right_pane()
+        self.right_pane.setMinimumWidth(220)
+        self.right_pane.setMaximumWidth(300)
+        card_layout.addWidget(self.right_pane, 2)
+
+        outer_layout.addWidget(self.card_container)
+
+    def _restore_window_geometry(self) -> None:
+        # Restores remembered size and screen-relative position onto the monitor containing the cursor
+        settings: Dict[str, Any] = load_settings()
+        saved_w: int = int(settings.get("chat_win_width", 1180) or 1180)
+        saved_h: int = int(settings.get("chat_win_height", 720) or 720)
+        saved_dx: int = int(settings.get("chat_win_offset_x", -1))
+        saved_dy: int = int(settings.get("chat_win_offset_y", -1))
+
+        screen = get_cursor_screen()
+        self._is_restoring_geometry = True
+        try:
+            if screen is not None:
+                avail = screen.availableGeometry()
+                target_w: int = min(max(self.minimumWidth(), saved_w), max(self.minimumWidth(), avail.width()))
+                target_h: int = min(max(self.minimumHeight(), saved_h), max(self.minimumHeight(), avail.height()))
+                if saved_dx >= 0 and saved_dy >= 0:
+                    max_dx: int = max(0, avail.width() - target_w)
+                    max_dy: int = max(0, avail.height() - target_h)
+                    target_x: int = avail.x() + min(saved_dx, max_dx)
+                    target_y: int = avail.y() + min(saved_dy, max_dy)
+                else:
+                    target_x = avail.x() + max(0, (avail.width() - target_w) // 2)
+                    target_y = avail.y() + max(0, (avail.height() - target_h) // 2)
+                self.resize(target_w, target_h)
+                self.move(target_x, target_y)
+            else:
+                self.resize(max(self.minimumWidth(), saved_w), max(self.minimumHeight(), saved_h))
+        finally:
+            self._is_restoring_geometry = False
+
+    def _persist_window_geometry(self) -> None:
+        # Persists current Chat UI size and screen-relative offset quietly to settings.json
+        if self._is_restoring_geometry:
+            return
+        if self.isMinimized() or self.isMaximized():
+            return
+        width: int = max(self.minimumWidth(), int(self.width()))
+        height: int = max(self.minimumHeight(), int(self.height()))
+
+        screen = self.screen() or get_cursor_screen()
+        offset_x: int = -1
+        offset_y: int = -1
+        if screen is not None:
+            avail = screen.availableGeometry()
+            pos = self.pos()
+            offset_x = max(0, int(pos.x() - avail.x()))
+            offset_y = max(0, int(pos.y() - avail.y()))
+
+        settings: Dict[str, Any] = load_settings()
+        if (
+            int(settings.get("chat_win_width", 0)) == width
+            and int(settings.get("chat_win_height", 0)) == height
+            and int(settings.get("chat_win_offset_x", -1)) == offset_x
+            and int(settings.get("chat_win_offset_y", -1)) == offset_y
+        ):
+            return
+
+        settings["chat_win_width"] = width
+        settings["chat_win_height"] = height
+        settings["chat_win_offset_x"] = offset_x
+        settings["chat_win_offset_y"] = offset_y
+        save_settings(settings)
+
+    def _configure_transparent_scroll_area(self, scroll: QScrollArea) -> None:
+        # Ensures QScrollArea and its viewport never render a white default background
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        scroll.setAutoFillBackground(False)
+        viewport: QWidget = scroll.viewport()
+        viewport.setAutoFillBackground(False)
+        viewport.setStyleSheet("background: transparent; background-color: transparent; border: none;")
+        scroll.setStyleSheet(
+            "QScrollArea { background: transparent; background-color: transparent; border: none; }\n"
+            + MODERN_SCROLLBAR_QSS
+        )
+
+    def _apply_theme_styles(self) -> None:
+        # Dynamically styles the bordered 3-pane window according to the active theme pack
+        theme: Dict[str, Any] = theme_manager.get_active_theme()
+        colors: Dict[str, str] = theme.get("colors", {})
+        bg_primary: str = colors.get("bg_primary", "#0f121a")
+        accent_col: str = colors.get("accent", "#38bdf8")
+
+        # Resolve translucent rgba themes to a crisp opaque backing for the bordered OS window
+        window_bg: str = "#0f121a" if bg_primary.strip().startswith("rgba(") else bg_primary
+
+        self.setStyleSheet(f"ChatOverlayWindow {{ background-color: {window_bg}; color: #f8fafc; }}")
+        self.card_container.setStyleSheet(
+            f"""
+            QFrame#cardContainer {{
+                background-color: {window_bg};
+                border: none;
+                border-radius: 0px;
+            }}
+            QWidget#leftPane, QWidget#centerPane, QWidget#rightPane,
+            QWidget#sessionListWidget, QWidget#transcriptContainer, QWidget#toolsWidget {{
+                background: transparent;
+                background-color: transparent;
+            }}
+            QLabel {{
+                background: transparent;
+                border: none;
+            }}
+            {MODERN_SCROLLBAR_QSS}
+            """
+        )
+        self.btn_new_chat.setStyleSheet(
+            f"""
+            QPushButton {{
+                background-color: rgba(56, 189, 248, 0.15);
+                color: {accent_col};
+                border: 1px solid rgba(56, 189, 248, 0.32);
+                border-radius: 8px;
+                padding: 8px 12px;
+                font-weight: 600;
+                font-size: 13px;
+            }}
+            QPushButton:hover {{
+                background-color: rgba(56, 189, 248, 0.25);
+            }}
+            """
+        )
+
+    def _build_left_pane(self) -> QWidget:
+        # Constructs the Left Pane for conversation session history with Rename/Delete & Brand Logo
+        pane: QWidget = QWidget()
+        pane.setObjectName("leftPane")
+        layout: QVBoxLayout = QVBoxLayout(pane)
+        layout.setContentsMargins(14, 16, 14, 14)
+        layout.setSpacing(10)
+
+        header_lbl: QLabel = QLabel("Sessions")
+        header_lbl.setStyleSheet("font-size: 13px; font-weight: 700; color: #94a3b8; letter-spacing: 0.4px;")
+        layout.addWidget(header_lbl)
+
+        self.btn_new_chat: QPushButton = QPushButton("+ New Chat")
+        self.btn_new_chat.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_new_chat.clicked.connect(self._create_new_session)
+        layout.addWidget(self.btn_new_chat)
+
+        self.session_scroll: QScrollArea = QScrollArea()
+        self._configure_transparent_scroll_area(self.session_scroll)
+
+        self.session_list_widget: QWidget = QWidget()
+        self.session_list_widget.setObjectName("sessionListWidget")
+        self.session_list_widget.setAutoFillBackground(False)
+        self.session_list_widget.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        self.session_list_widget.setStyleSheet("background: transparent; background-color: transparent;")
+        self.session_list_layout: QVBoxLayout = QVBoxLayout(self.session_list_widget)
+        self.session_list_layout.setContentsMargins(0, 0, 0, 0)
+        self.session_list_layout.setSpacing(5)
+        self.session_list_layout.addStretch()
+
+        self.session_scroll.setWidget(self.session_list_widget)
+        layout.addWidget(self.session_scroll, 1)
+
+        footer_box: QFrame = QFrame()
+        footer_box.setObjectName("leftFooterBox")
+        footer_box.setStyleSheet(
+            "QFrame#leftFooterBox { border-top: 1px solid rgba(255, 255, 255, 0.08); padding-top: 8px; background: transparent; }"
+        )
+        footer_layout: QHBoxLayout = QHBoxLayout(footer_box)
+        footer_layout.setContentsMargins(2, 6, 2, 2)
+        footer_layout.setSpacing(8)
+
+        logo_lbl: QLabel = QLabel()
+        scaled_pix: QPixmap = load_svg_pixmap(ETHORAX_WORDMARK_SVG, height=18)
+        if not scaled_pix.isNull():
+            logo_lbl.setPixmap(scaled_pix)
+        else:
+            logo_lbl.setText("ETHORAX")
+            logo_lbl.setStyleSheet("color: #f8fafc; font-weight: 800; font-size: 11px;")
+        footer_layout.addWidget(logo_lbl)
+
+        meta: Dict[str, Any] = get_app_metadata()
+        version_str: str = str(meta.get("version", "1.0.0"))
+        self.version_lbl: QLabel = QLabel(f"v{version_str}")
+        self.version_lbl.setStyleSheet("color: #64748b; font-size: 11px; font-weight: 600; font-family: monospace;")
+        footer_layout.addWidget(self.version_lbl)
+        footer_layout.addStretch()
+
+        platform_tag: QLabel = QLabel("Win32" if sys.platform == "win32" else "Linux")
+        platform_tag.setStyleSheet("color: #475569; font-size: 10px; font-family: monospace;")
+        footer_layout.addWidget(platform_tag)
+
+        layout.addWidget(footer_box)
+
+        return pane
+
+    def _build_center_pane(self) -> QWidget:
+        # Constructs the Center Pane for chat transcript and command input
+        pane: QWidget = QWidget()
+        pane.setObjectName("centerPane")
+        layout: QVBoxLayout = QVBoxLayout(pane)
+        layout.setContentsMargins(22, 16, 22, 16)
+        layout.setSpacing(10)
+
+        header_box: QHBoxLayout = QHBoxLayout()
+        header_box.setSpacing(8)
+
+        self.lbl_session_title: QLabel = QLabel("Active Session")
+        self.lbl_session_title.setStyleSheet("font-size: 15px; font-weight: 700; color: #f8fafc;")
+        header_box.addWidget(self.lbl_session_title)
+        header_box.addStretch()
+
+        model_tag_lbl: QLabel = QLabel("Model:")
+        model_tag_lbl.setStyleSheet("color: #94a3b8; font-size: 11px; font-weight: 600;")
+        header_box.addWidget(model_tag_lbl)
+
+        self.combo_main_model: QComboBox = QComboBox()
+        self.combo_main_model.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.combo_main_model.setToolTip("Quick-pick active Ollama model (populated dynamically from Ollama)")
+        self.combo_main_model.setMinimumWidth(155)
+        self.combo_main_model.setStyleSheet(
+            """
+            QComboBox {
+                background-color: rgba(14, 165, 233, 0.15);
+                color: #38bdf8;
+                border: 1px solid rgba(56, 189, 248, 0.32);
+                border-radius: 6px;
+                padding: 3px 10px;
+                font-size: 11px;
+                font-weight: 700;
+                font-family: monospace;
+            }
+            QComboBox:hover {
+                background-color: rgba(14, 165, 233, 0.24);
+                border: 1px solid #38bdf8;
+            }
+            QComboBox::drop-down {
+                border: none;
+                width: 18px;
+            }
+            """
+        )
+        style_combobox_popup(self.combo_main_model)
+        self.combo_main_model.currentTextChanged.connect(self._on_main_model_combo_changed)
+        header_box.addWidget(self.combo_main_model)
+
+        self.btn_settings_quick: QPushButton = QPushButton("Settings")
+        self.btn_settings_quick.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_settings_quick.setStyleSheet(
+            "QPushButton { background: rgba(255, 255, 255, 0.08); color: #cbd5e1; "
+            "border-radius: 6px; padding: 4px 10px; font-size: 11px; border: none; }"
+            "QPushButton:hover { background: rgba(255, 255, 255, 0.15); color: #ffffff; }"
+        )
+        self.btn_settings_quick.clicked.connect(lambda: self._open_settings_dialog("general"))
+        header_box.addWidget(self.btn_settings_quick)
+
+        layout.addLayout(header_box)
+
+        self.transcript_scroll: QScrollArea = QScrollArea()
+        self._configure_transparent_scroll_area(self.transcript_scroll)
+
+        self.transcript_container: QWidget = QWidget()
+        self.transcript_container.setObjectName("transcriptContainer")
+        self.transcript_container.setAutoFillBackground(False)
+        self.transcript_container.setStyleSheet("background: transparent; background-color: transparent;")
+        self.transcript_layout: QVBoxLayout = QVBoxLayout(self.transcript_container)
+        self.transcript_layout.setContentsMargins(4, 4, 8, 4)
+        self.transcript_layout.setSpacing(12)
+
+        self.transcript_scroll.setWidget(self.transcript_container)
+        layout.addWidget(self.transcript_scroll, 1)
+
+        self.pending_attachments_bar: QFrame = QFrame()
+        self.pending_attachments_bar.setObjectName("pendingAttachmentsBar")
+        self.pending_attachments_bar.setVisible(False)
+        self.pending_attachments_bar.setStyleSheet(
+            """
+            QFrame#pendingAttachmentsBar {
+                background-color: rgba(15, 23, 42, 0.85);
+                border: 1px solid rgba(56, 189, 248, 0.35);
+                border-radius: 9px;
+            }
+            """
+        )
+        self.pending_attachments_layout: QHBoxLayout = QHBoxLayout(self.pending_attachments_bar)
+        self.pending_attachments_layout.setContentsMargins(8, 6, 8, 6)
+        self.pending_attachments_layout.setSpacing(8)
+        layout.addWidget(self.pending_attachments_bar)
+
+        # Input Row: Geometrically Centered '+' Expand Menu + Prompt Box + Run Button
+        input_box: QHBoxLayout = QHBoxLayout()
+        input_box.setSpacing(8)
+
+        self.btn_plus_menu: QPushButton = QPushButton("")
+        self.btn_plus_menu.setFixedSize(42, 44)
+        self.btn_plus_menu.setIconSize(QSize(18, 18))
+        self.btn_plus_menu.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_plus_menu.setToolTip("Attach image, attach PDF, or toggle Deep Research mode")
+        self._apply_plus_button_style()
+        self.btn_plus_menu.clicked.connect(self._open_plus_menu)
+        input_box.addWidget(self.btn_plus_menu)
+
+        self.input_field: ChatPromptInput = ChatPromptInput()
+        self.input_field.setPlaceholderText("Ask AI, paste/drop an image or PDF, or type a command...")
+        self.input_field.setStyleSheet(
+            """
+            QLineEdit {
+                background-color: #0b0d14;
+                border: 1px solid rgba(255, 255, 255, 0.18);
+                border-radius: 10px;
+                padding: 12px 16px;
+                color: #f8fafc;
+                font-size: 14px;
+            }
+            QLineEdit:focus {
+                border: 1px solid #38bdf8;
+                background-color: #0f121d;
+            }
+            """
+        )
+        self.input_field.textChanged.connect(self._on_input_text_changed)
+        self.input_field.returnPressed.connect(self._on_user_submit)
+        self.input_field.image_pasted.connect(self._on_clipboard_image_pasted)
+        self.input_field.image_files_pasted.connect(self._add_image_files)
+        self.input_field.pdf_files_pasted.connect(self._add_pdf_files)
+        input_box.addWidget(self.input_field, 1)
+
+        self.btn_send: QPushButton = QPushButton("Run")
+        self.btn_send.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_send.setStyleSheet(
+            """
+            QPushButton {
+                background-color: #0284c7;
+                color: #ffffff;
+                border-radius: 10px;
+                padding: 12px 20px;
+                font-size: 14px;
+                font-weight: 600;
+                border: none;
+            }
+            QPushButton:hover {
+                background-color: #0369a1;
+            }
+            QPushButton:disabled {
+                background-color: #334155;
+                color: #94a3b8;
+            }
+            """
+        )
+        self.btn_send.clicked.connect(self._on_user_submit)
+        input_box.addWidget(self.btn_send)
+
+        layout.addLayout(input_box)
+
+        return pane
+
+    def _build_right_pane(self) -> QWidget:
+        # Constructs the Right Pane displaying compact speculative SLM tools & Mesh control
+        pane: QWidget = QWidget()
+        pane.setObjectName("rightPane")
+        layout: QVBoxLayout = QVBoxLayout(pane)
+        layout.setContentsMargins(14, 16, 14, 14)
+        layout.setSpacing(8)
+
+        header_row: QHBoxLayout = QHBoxLayout()
+        header_lbl: QLabel = QLabel("Tool Filtering Candidates")
+        header_lbl.setStyleSheet("font-size: 13px; font-weight: 700; color: #94a3b8;")
+        header_row.addWidget(header_lbl)
+        header_row.addStretch()
+
+        self.lbl_tools_count: QLabel = QLabel("0/0")
+        self.lbl_tools_count.setStyleSheet(
+            "color: #38bdf8; font-size: 10px; font-family: monospace; font-weight: 700;"
+        )
+        header_row.addWidget(self.lbl_tools_count)
+        layout.addLayout(header_row)
+
+        self.lbl_slm_model_info: QLabel = QLabel(f"Tool Filter: {get_configured_tool_filter_model()}")
+        self.lbl_slm_model_info.setStyleSheet("font-size: 10px; color: #64748b; font-family: monospace;")
+        layout.addWidget(self.lbl_slm_model_info)
+
+        self.tools_scroll: QScrollArea = QScrollArea()
+        self._configure_transparent_scroll_area(self.tools_scroll)
+
+        self.tools_widget: QWidget = QWidget()
+        self.tools_widget.setObjectName("toolsWidget")
+        self.tools_widget.setAutoFillBackground(False)
+        self.tools_widget.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.tools_widget.setStyleSheet("background: transparent; background-color: transparent;")
+        self.tools_layout: QVBoxLayout = QVBoxLayout(self.tools_widget)
+        self.tools_layout.setContentsMargins(0, 0, 2, 0)
+        self.tools_layout.setSpacing(4)
+
+        self.tools_scroll.setWidget(self.tools_widget)
+        layout.addWidget(self.tools_scroll, 1)
+
+        slm_footer_box: QFrame = QFrame()
+        slm_footer_box.setObjectName("slmFooterBox")
+        slm_footer_box.setStyleSheet(
+            "QFrame#slmFooterBox { border-top: 1px solid rgba(255, 255, 255, 0.08); padding-top: 8px; background: transparent; }"
+        )
+        slm_footer_layout: QVBoxLayout = QVBoxLayout(slm_footer_box)
+        slm_footer_layout.setContentsMargins(2, 4, 2, 2)
+        slm_footer_layout.setSpacing(3)
+
+        status_row: QHBoxLayout = QHBoxLayout()
+        status_row.setSpacing(6)
+
+        self.slm_status_dot: QLabel = QLabel("●")
+        self.slm_status_dot.setStyleSheet("color: #10b981; font-size: 10px;")
+        status_row.addWidget(self.slm_status_dot)
+
+        self.lbl_slm_status: QLabel = QLabel("Tool Filtering: Ready")
+        self.lbl_slm_status.setStyleSheet("color: #cbd5e1; font-size: 11px; font-weight: 600;")
+        status_row.addWidget(self.lbl_slm_status)
+        status_row.addStretch()
+
+        slm_footer_layout.addLayout(status_row)
+
+        self.lbl_slm_keepalive: QLabel = QLabel("Tool Filter + LLM Kept Alive: 10m VRAM")
+        self.lbl_slm_keepalive.setStyleSheet("color: #64748b; font-size: 10px; font-family: monospace;")
+        slm_footer_layout.addWidget(self.lbl_slm_keepalive)
+
+        layout.addWidget(slm_footer_box)
+
+        mesh_divider: QFrame = QFrame()
+        mesh_divider.setFrameShape(QFrame.Shape.HLine)
+        mesh_divider.setFixedHeight(1)
+        mesh_divider.setStyleSheet("background-color: rgba(255, 255, 255, 0.10); border: none;")
+        layout.addWidget(mesh_divider)
+
+        self.mesh_ctrl_box: QFrame = QFrame()
+        self.mesh_ctrl_box.setObjectName("meshControlBox")
+        self.mesh_ctrl_box.setStyleSheet(
+            """
+            QFrame#meshControlBox {
+                background-color: rgba(16, 185, 129, 0.11);
+                border: 1.5px solid rgba(16, 185, 129, 0.45);
+                border-radius: 10px;
+            }
+            """
+        )
+        mesh_ctrl_layout: QVBoxLayout = QVBoxLayout(self.mesh_ctrl_box)
+        mesh_ctrl_layout.setContentsMargins(10, 10, 10, 10)
+        mesh_ctrl_layout.setSpacing(8)
+
+        mesh_hdr_row: QHBoxLayout = QHBoxLayout()
+        mesh_hdr_row.setContentsMargins(0, 0, 0, 0)
+        mesh_hdr_row.setSpacing(8)
+
+        self.lbl_machine_icon: QLabel = QLabel("🖥️")
+        self.lbl_machine_icon.setFixedSize(28, 28)
+        self.lbl_machine_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_machine_icon.setStyleSheet(
+            "font-size: 18px; background-color: rgba(16, 185, 129, 0.22); "
+            "border: 1px solid rgba(16, 185, 129, 0.45); border-radius: 7px;"
+        )
+        mesh_hdr_row.addWidget(self.lbl_machine_icon)
+
+        machine_text_col: QVBoxLayout = QVBoxLayout()
+        machine_text_col.setContentsMargins(0, 0, 0, 0)
+        machine_text_col.setSpacing(1)
+
+        self.lbl_machine_mode_tag: QLabel = QLabel("LOCAL MACHINE")
+        self.lbl_machine_mode_tag.setStyleSheet(
+            "color: #34d399; font-size: 10px; font-weight: 800; letter-spacing: 0.9px; background: transparent;"
+        )
+        machine_text_col.addWidget(self.lbl_machine_mode_tag)
+
+        self.lbl_machine_status: QLabel = QLabel("● Local")
+        self.lbl_machine_status.setWordWrap(True)
+        self.lbl_machine_status.setStyleSheet(
+            "color: #ecfdf5; font-size: 14px; font-weight: 800; background: transparent;"
+        )
+        machine_text_col.addWidget(self.lbl_machine_status)
+
+        mesh_hdr_row.addLayout(machine_text_col, 1)
+
+        btn_refresh_peers: QPushButton = QPushButton("↻")
+        btn_refresh_peers.setFixedSize(26, 26)
+        btn_refresh_peers.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_refresh_peers.setToolTip("Scan LAN & refresh paired Mesh machines")
+        btn_refresh_peers.setStyleSheet(
+            "QPushButton { background: rgba(255, 255, 255, 0.08); color: #cbd5e1; border: none; border-radius: 6px; font-size: 14px; font-weight: 700; }"
+            "QPushButton:hover { background: rgba(56, 189, 248, 0.26); color: #ffffff; }"
+        )
+        btn_refresh_peers.clicked.connect(self._on_refresh_mesh_peers_clicked)
+        mesh_hdr_row.addWidget(btn_refresh_peers, 0, Qt.AlignmentFlag.AlignTop)
+        mesh_ctrl_layout.addLayout(mesh_hdr_row)
+
+        self.combo_target_machine: QComboBox = QComboBox()
+        self.combo_target_machine.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.combo_target_machine.setToolTip("Select Local or a paired remote Ethorax machine to control")
+        self.combo_target_machine.setStyleSheet(
+            """
+            QComboBox {
+                background-color: #0b0d14;
+                color: #f8fafc;
+                border: 1.5px solid rgba(16, 185, 129, 0.45);
+                border-radius: 7px;
+                padding: 6px 10px;
+                font-size: 12px;
+                font-weight: 700;
+                font-family: monospace;
+            }
+            QComboBox:hover, QComboBox:focus {
+                border: 1.5px solid #38bdf8;
+            }
+            QComboBox::drop-down {
+                border: none;
+                width: 20px;
+            }
+            """
+        )
+        style_combobox_popup(self.combo_target_machine)
+        self.combo_target_machine.currentIndexChanged.connect(self._on_target_machine_changed)
+        mesh_ctrl_layout.addWidget(self.combo_target_machine)
+
+        self.btn_card_back_local: QPushButton = QPushButton("↩ Return to Local Machine")
+        self.btn_card_back_local.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_card_back_local.setVisible(False)
+        self.btn_card_back_local.setStyleSheet(
+            "QPushButton { background-color: rgba(16, 185, 129, 0.22); color: #6ee7b7; "
+            "border: 1px solid rgba(52, 211, 153, 0.65); border-radius: 7px; "
+            "padding: 6px 10px; font-size: 11px; font-weight: 800; }"
+            "QPushButton:hover { background-color: rgba(16, 185, 129, 0.38); color: #ffffff; }"
+        )
+        self.btn_card_back_local.clicked.connect(self._switch_back_to_local)
+        mesh_ctrl_layout.addWidget(self.btn_card_back_local)
+
+        layout.addWidget(self.mesh_ctrl_box)
+
+        return pane
+
+    def _resolve_active_display_model(self) -> str:
+        # Resolves the currently active model name dynamically for Local or Remote mode
+        if self._is_remote_mode() and self._remote_state is not None:
+            remote_model: str = str(self._remote_state.get("main_model", "")).strip()
+            if remote_model:
+                return remote_model
+        if self._active_request_model.strip():
+            return self._active_request_model.strip()
+        combo_text: str = self.combo_main_model.currentText().strip() if hasattr(self, "combo_main_model") else ""
+        if combo_text:
+            return combo_text
+        return get_configured_main_model()
+
+    def _sync_main_model_combo(self, model_name: str) -> None:
+        # Synchronizes the Center Pane model dropdown without triggering recursive save signals
+        clean_model: str = model_name.strip() or get_configured_main_model()
+        self.combo_main_model.blockSignals(True)
+        if clean_model and self.combo_main_model.findText(clean_model) == -1:
+            self.combo_main_model.addItem(clean_model)
+        if clean_model:
+            self.combo_main_model.setCurrentText(clean_model)
+        self.combo_main_model.blockSignals(False)
+
+    def _on_main_model_combo_changed(self, selected_model: str) -> None:
+        # Updates settings.json immediately when user quick-picks an LLM/SLM from the Center Pane dropdown
+        if self._is_remote_mode():
+            return
+        clean_model: str = selected_model.strip()
+        if not clean_model:
+            return
+        current_saved: str = get_configured_main_model()
+        if clean_model != current_saved:
+            logger.info(f"Center pane quick-pick changed main_model to '{clean_model}'")
+            update_setting("main_model", clean_model)
+            warm_up_both_models("10m")
+
+    def _fetch_available_ollama_models(self) -> None:
+        # Queries local Ollama server in background to populate installed models into quick-pick dropdown
+        settings: Dict[str, Any] = load_settings()
+        worker: OllamaHealthCheckWorker = OllamaHealthCheckWorker(
+            host=str(settings.get("ollama_host", "127.0.0.1")),
+            port=int(settings.get("ollama_port", 11434)),
+            parent=None,
+        )
+        self._register_worker(worker)
+        worker.health_checked.connect(self._on_ollama_models_fetched)
+        worker.start()
+
+    def _on_ollama_models_fetched(self, is_online: bool, models: List[str], _error: str = "") -> None:
+        if not is_online or not models:
+            return
+        current_text: str = self.combo_main_model.currentText().strip() or get_configured_main_model()
+        self.combo_main_model.blockSignals(True)
+        self.combo_main_model.clear()
+        for m_name in models:
+            clean_m: str = str(m_name).strip()
+            if clean_m and self.combo_main_model.findText(clean_m) == -1:
+                self.combo_main_model.addItem(clean_m)
+        if current_text and self.combo_main_model.findText(current_text) == -1:
+            self.combo_main_model.addItem(current_text)
+        if current_text:
+            self.combo_main_model.setCurrentText(current_text)
+        self.combo_main_model.blockSignals(False)
+
+    def _load_initial_session(self) -> None:
+        # Loads the most recent chat session or reuses/creates a single fresh empty session
+        settings: Dict[str, Any] = load_settings()
+        self._sync_main_model_combo(get_configured_main_model(settings))
+        self.lbl_slm_model_info.setText(f"Tool Filter: {get_configured_tool_filter_model(settings)}")
+
+        if settings.get("new_chat_on_open", False):
+            session_data: Dict[str, Any] = chat_session_manager.get_or_create_fresh_empty_session()
+            self._render_transcript(session_data)
+        else:
+            session_data = chat_session_manager.get_or_create_active_session()
+            self._render_transcript(session_data)
+
+        self._refresh_session_list()
+
+    def refresh_active_view(self) -> None:
+        # Refreshes both the Center Pane transcript and Left Pane sessions list from disk or remote peer
+        if self._is_processing:
+            logger.debug("Skipping refresh_active_view while a chat request is actively processing.")
+            return
+
+        if self._is_remote_mode():
+            logger.debug(
+                f"Refreshing remote Chat GUI state from peer '{self._target_machine_name}' ({self._target_machine_id[:8]})."
+            )
+            worker: MeshRpcWorker = MeshRpcWorker(
+                manager=mesh_manager,
+                target_peer=self._target_machine_id,
+                action="get_state",
+                payload={},
+                timeout=12.0,
+                parent=None,
+            )
+            self._register_worker(worker)
+            worker.rpc_completed.connect(self._on_remote_state_loaded)
+            worker.start()
+            return
+
+        settings: Dict[str, Any] = load_settings()
+        self._sync_main_model_combo(get_configured_main_model(settings))
+        self.lbl_slm_model_info.setText(f"Tool Filter: {get_configured_tool_filter_model(settings)}")
+        session_data: Dict[str, Any] = chat_session_manager.get_or_create_active_session()
+        logger.debug(
+            f"Refreshed local Chat GUI view (session='{session_data.get('id', '')}', "
+            f"messages={len(session_data.get('messages', []))})"
+        )
+        self._render_transcript(session_data)
+        self._refresh_session_list()
+        self._update_tool_pills(self._candidate_tool_names)
+        self._refresh_machine_dropdown()
+
+    def _on_remote_sessions_changed(self) -> None:
+        # Live-refreshes local Chat GUI whenever an incoming Mesh RPC modifies local sessions
+        if self._is_remote_mode() or self._is_processing:
+            return
+        logger.debug("Detected remote session modification via Mesh RPC; refreshing local Chat GUI.")
+        self.refresh_active_view()
+
+    def summon_overlay(self, initial_prompt: Optional[str] = None) -> None:
+        # Summons the bordered Chat GUI on the cursor monitor using remembered size & relative position
+        was_visible: bool = self.isVisible()
+        settings: Dict[str, Any] = load_settings()
+        created_fresh: bool = False
+        if settings.get("new_chat_on_open", False) and not was_visible and self._target_machine_id == "local":
+            logger.info("new_chat_on_open is enabled; ensuring a single fresh empty chat session on summon.")
+            self._sync_main_model_combo(get_configured_main_model(settings))
+            self.lbl_slm_model_info.setText(f"Tool Filter: {get_configured_tool_filter_model(settings)}")
+            fresh_session: Dict[str, Any] = chat_session_manager.get_or_create_fresh_empty_session()
+            self._render_transcript(fresh_session)
+            self._refresh_session_list()
+            self.input_field.clear()
+            self._refresh_machine_dropdown()
+            created_fresh = True
+
+        if not created_fresh:
+            self.refresh_active_view()
+
+        if not was_visible:
+            self._restore_window_geometry()
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+        self.input_field.setFocus()
+
+        if initial_prompt and initial_prompt.strip():
+            self.input_field.setText(initial_prompt.strip())
+            QTimer.singleShot(80, self._on_user_submit)
+
+    def bring_to_front(self) -> None:
+        # Callback used when user clicks a notification card
+        was_visible: bool = self.isVisible()
+        self.refresh_active_view()
+        if not was_visible:
+            self._restore_window_geometry()
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+        self.input_field.setFocus()
+
+    def _is_remote_mode(self) -> bool:
+        return self._target_machine_id != "local"
+
+    def _switch_back_to_local(self) -> None:
+        # Immediately returns Chat GUI focus back to the Local Ethorax machine
+        if self.combo_target_machine.count() > 0:
+            self.combo_target_machine.setCurrentIndex(0)
+
+    def _update_machine_status_label(self, status_suffix: str = "") -> None:
+        # High-clarity color/icon cues on the right-pane Mesh control card only
+        if not self._is_remote_mode():
+            local_name: str = mesh_manager.get_node_identity()[1]
+            self.mesh_ctrl_box.setStyleSheet(
+                """
+                QFrame#meshControlBox {
+                    background-color: rgba(16, 185, 129, 0.11);
+                    border: 1.5px solid rgba(16, 185, 129, 0.45);
+                    border-radius: 10px;
+                }
+                """
+            )
+            self.lbl_machine_icon.setText("🖥️")
+            self.lbl_machine_icon.setStyleSheet(
+                "font-size: 18px; background-color: rgba(16, 185, 129, 0.22); "
+                "border: 1px solid rgba(16, 185, 129, 0.45); border-radius: 7px;"
+            )
+            self.lbl_machine_mode_tag.setText("LOCAL MACHINE")
+            self.lbl_machine_mode_tag.setStyleSheet(
+                "color: #34d399; font-size: 10px; font-weight: 800; letter-spacing: 0.9px; background: transparent;"
+            )
+            self.lbl_machine_status.setText(f"● {local_name}")
+            self.lbl_machine_status.setStyleSheet(
+                "color: #ecfdf5; font-size: 14px; font-weight: 800; background: transparent;"
+            )
+            self.btn_card_back_local.setVisible(False)
+            self.combo_target_machine.setStyleSheet(
+                """
+                QComboBox {
+                    background-color: #0b0d14;
+                    color: #f8fafc;
+                    border: 1.5px solid rgba(16, 185, 129, 0.45);
+                    border-radius: 7px;
+                    padding: 6px 10px;
+                    font-size: 12px;
+                    font-weight: 700;
+                    font-family: monospace;
+                }
+                QComboBox:hover, QComboBox:focus { border: 1.5px solid #34d399; }
+                QComboBox::drop-down { border: none; width: 20px; }
+                """
+            )
+            style_combobox_popup(self.combo_target_machine)
+            self.input_field.setPlaceholderText("Ask AI, paste/drop an image or PDF, or type a command...")
+        else:
+            suffix: str = f" · {status_suffix}" if status_suffix else ""
+            is_offline: bool = status_suffix.lower() == "offline"
+            border_col: str = "#f59e0b" if is_offline else "#38bdf8"
+            bg_tint: str = "rgba(245, 158, 11, 0.18)" if is_offline else "rgba(14, 165, 233, 0.22)"
+            tag_col: str = "#fcd34d" if is_offline else "#7dd3fc"
+
+            self.mesh_ctrl_box.setStyleSheet(
+                f"""
+                QFrame#meshControlBox {{
+                    background-color: {bg_tint};
+                    border: 2px solid {border_col};
+                    border-radius: 10px;
+                }}
+                """
+            )
+            self.lbl_machine_icon.setText("🌐")
+            self.lbl_machine_icon.setStyleSheet(
+                f"font-size: 18px; background-color: rgba(14, 165, 233, 0.30); "
+                f"border: 1px solid {border_col}; border-radius: 7px;"
+            )
+            self.lbl_machine_mode_tag.setText("⚡ CONTROLLING REMOTE")
+            self.lbl_machine_mode_tag.setStyleSheet(
+                f"color: {tag_col}; font-size: 10px; font-weight: 800; letter-spacing: 0.9px; background: transparent;"
+            )
+            self.lbl_machine_status.setText(f"● {self._target_machine_name}{suffix}")
+            self.lbl_machine_status.setStyleSheet(
+                "color: #ffffff; font-size: 14px; font-weight: 800; background: transparent;"
+            )
+            self.btn_card_back_local.setVisible(True)
+            self.combo_target_machine.setStyleSheet(
+                f"""
+                QComboBox {{
+                    background-color: #081224;
+                    color: #e0f2fe;
+                    border: 1.5px solid {border_col};
+                    border-radius: 7px;
+                    padding: 6px 10px;
+                    font-size: 12px;
+                    font-weight: 700;
+                    font-family: monospace;
+                }}
+                QComboBox:hover, QComboBox:focus {{ border: 2px solid #7dd3fc; }}
+                QComboBox::drop-down {{ border: none; width: 20px; }}
+                """
+            )
+            style_combobox_popup(self.combo_target_machine)
+            self.input_field.setPlaceholderText(f"Remote command for {self._target_machine_name}...")
+
+    def _refresh_machine_dropdown(self) -> None:
+        # Populates the Right Pane machine selector with Local + paired Mesh peers
+        prev_id: str = self._target_machine_id
+        local_name: str = mesh_manager.get_node_identity()[1]
+        paired_peers: List[Dict[str, Any]] = mesh_manager.get_paired_peers()
+
+        self.combo_target_machine.blockSignals(True)
+        self.combo_target_machine.clear()
+        self.combo_target_machine.addItem(f"Local ({local_name})", userData="local")
+
+        target_index: int = 0
+        for idx, peer in enumerate(paired_peers, start=1):
+            p_id: str = str(peer["node_id"])
+            p_name: str = str(peer["display_name"])
+            state_str: str = "Online" if peer.get("online") else "Offline"
+            self.combo_target_machine.addItem(f"{p_name} ({state_str})", userData=p_id)
+            if p_id == prev_id:
+                target_index = idx
+                self._target_machine_name = p_name
+
+        self.combo_target_machine.setCurrentIndex(target_index)
+        self.combo_target_machine.blockSignals(False)
+
+        if target_index == 0 and prev_id != "local":
+            self._target_machine_id = "local"
+            self._remote_state = None
+            self._load_initial_session()
+            self._update_tool_pills([])
+
+        self._update_machine_status_label("Online" if self._is_remote_mode() and self._remote_state else "")
+
+    def _on_refresh_mesh_peers_clicked(self) -> None:
+        self.lbl_machine_status.setText("● Scanning LAN peers...")
+        mesh_manager.start_background_discovery()
+
+    def _on_target_machine_changed(self, index: int) -> None:
+        # Switches Chat GUI context between Local machine and selected Remote Ethorax peer
+        if index < 0:
+            return
+        selected_id: str = str(self.combo_target_machine.itemData(index) or "local")
+        self._candidate_tool_names = []
+        self.input_field.clear()
+
+        if selected_id == "local":
+            self._target_machine_id = "local"
+            self._target_machine_name = mesh_manager.get_node_identity()[1]
+            self._remote_state = None
+            self.combo_main_model.setEnabled(True)
+            self._update_machine_status_label()
+            self._load_initial_session()
+            self.on_searxng_status_changed(searxng_manager.is_available(), searxng_manager.get_active_url())
+            return
+
+        peers: List[Dict[str, Any]] = mesh_manager.get_paired_peers()
+        matched_peer: Optional[Dict[str, Any]] = next((p for p in peers if p["node_id"] == selected_id), None)
+        self._target_machine_id = selected_id
+        self._target_machine_name = (
+            str(matched_peer["display_name"]) if matched_peer else selected_id[:8]
+        )
+        self._clear_pending_attachments()
+        self._set_deep_research_mode(False)
+        self.combo_main_model.setEnabled(False)
+        self.on_searxng_status_changed(searxng_manager.is_available(), searxng_manager.get_active_url())
+        self._update_machine_status_label("Syncing...")
+        self._set_inline_processing_status(f"Syncing sessions & tools from {self._target_machine_name}...")
+
+        worker: MeshRpcWorker = MeshRpcWorker(
+            manager=mesh_manager,
+            target_peer=selected_id,
+            action="get_state",
+            payload={},
+            timeout=12.0,
+            parent=None,
+        )
+        self._register_worker(worker)
+        worker.rpc_completed.connect(self._on_remote_state_loaded)
+        worker.start()
+
+    def _on_remote_state_loaded(self, ok: bool, resp: Dict[str, Any], error: str) -> None:
+        self._set_inline_processing_status("")
+        if not self._is_remote_mode():
+            return
+        if not ok or resp.get("status") != "success":
+            err_msg: str = error or str(resp.get("message", "Unable to sync remote Ethorax peer."))
+            self._update_machine_status_label("Offline")
+            notification_manager.notify(
+                title=f"Remote Sync Failed ({self._target_machine_name})",
+                message=err_msg,
+                level="warning",
+            )
+            return
+
+        self._remote_state = resp
+        self._update_machine_status_label("Online")
+        remote_main: str = str(resp.get("main_model", "")).strip() or get_configured_main_model()
+        remote_filter: str = str(
+            resp.get("tool_filter_model", resp.get("slm_model", ""))
+        ).strip() or get_configured_tool_filter_model()
+        self._sync_main_model_combo(remote_main)
+        self.lbl_slm_model_info.setText(f"Remote Filter: {remote_filter}")
+
+        active_sess: Dict[str, Any] = dict(resp.get("active_session", {}))
+        self._render_transcript(active_sess)
+        self._refresh_session_list()
+        self._update_tool_pills([])
+
+    def _refresh_session_list(self) -> None:
+        # Clears and re-populates the Left Pane session list with full width matching '+ New Chat'
+        clear_layout(self.session_list_layout)
+
+        if self._is_remote_mode() and self._remote_state is not None:
+            sessions: List[Dict[str, Any]] = list(self._remote_state.get("sessions", []))
+            active_id: Optional[str] = str(self._remote_state.get("active_session", {}).get("id", ""))
+        else:
+            sessions = chat_session_manager.list_sessions()
+            active_id = chat_session_manager.active_session_id
+
+        for session in sessions:
+            s_id: str = session["id"]
+            s_title: str = session.get("title", "Conversation")
+            is_active: bool = (s_id == active_id)
+
+            row_frame: QFrame = QFrame()
+            row_frame.setObjectName("sessionRowFrame")
+            row_frame.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            if is_active:
+                row_frame.setStyleSheet(
+                    "QFrame#sessionRowFrame { background-color: rgba(30, 41, 59, 0.85); "
+                    "border: 1px solid rgba(56, 189, 248, 0.35); border-radius: 7px; }"
+                )
+            else:
+                row_frame.setStyleSheet(
+                    "QFrame#sessionRowFrame { background-color: transparent; border: 1px solid transparent; border-radius: 7px; }"
+                    "QFrame#sessionRowFrame:hover { background-color: rgba(255, 255, 255, 0.05); }"
+                )
+
+            row_layout: QHBoxLayout = QHBoxLayout(row_frame)
+            row_layout.setContentsMargins(6, 4, 4, 4)
+            row_layout.setSpacing(4)
+
+            btn_select: QPushButton = QPushButton(s_title)
+            btn_select.setMinimumWidth(0)
+            btn_select.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+            btn_select.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn_select.setToolTip(s_title)
+            if is_active:
+                btn_select.setStyleSheet(
+                    "QPushButton { text-align: left; background: transparent; color: #38bdf8; "
+                    "font-size: 12px; font-weight: 700; border: none; padding: 2px 4px; }"
+                )
+            else:
+                btn_select.setStyleSheet(
+                    "QPushButton { text-align: left; background: transparent; color: #94a3b8; "
+                    "font-size: 12px; border: none; padding: 2px 4px; }"
+                    "QPushButton:hover { color: #f1f5f9; }"
+                )
+            btn_select.clicked.connect(lambda checked=False, target_id=s_id: self._switch_session(target_id))
+            row_layout.addWidget(btn_select, 1)
+
+            btn_rename: QPushButton = QPushButton("✎")
+            btn_rename.setFixedSize(22, 22)
+            btn_rename.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn_rename.setToolTip("Rename Session (Manual or Auto Rename via SLM)")
+            btn_rename.setStyleSheet(
+                "QPushButton { background: transparent; color: #64748b; border: none; border-radius: 4px; font-size: 11px; }"
+                "QPushButton:hover { background: rgba(56, 189, 248, 0.18); color: #38bdf8; }"
+            )
+            btn_rename.clicked.connect(
+                lambda checked=False, target_id=s_id, cur_title=s_title: self._prompt_rename_session(target_id, cur_title)
+            )
+            row_layout.addWidget(btn_rename)
+
+            btn_delete: QPushButton = QPushButton("✕")
+            btn_delete.setFixedSize(22, 22)
+            btn_delete.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn_delete.setToolTip("Delete Session")
+            btn_delete.setStyleSheet(
+                "QPushButton { background: transparent; color: #64748b; border: none; border-radius: 4px; font-size: 11px; }"
+                "QPushButton:hover { background: rgba(239, 68, 68, 0.2); color: #ef4444; }"
+            )
+            btn_delete.clicked.connect(lambda checked=False, target_id=s_id: self._delete_session(target_id))
+            row_layout.addWidget(btn_delete)
+
+            self.session_list_layout.addWidget(row_frame)
+
+        self.session_list_layout.addStretch()
+
+    def _trigger_slm_session_rename(
+        self,
+        session_id: str,
+        messages: List[Dict[str, Any]],
+        full_conversation: bool = False,
+        notify_user: bool = False,
+    ) -> None:
+        # Runs SessionRenameWorker in background to generate a concise topic title via SLM
+        if not session_id or not messages or self._is_remote_mode():
+            return
+        worker: SessionRenameWorker = SessionRenameWorker(
+            session_id=session_id,
+            messages=messages,
+            full_conversation=full_conversation,
+            parent=None,
+        )
+        self._register_worker(worker)
+        worker.title_generated.connect(
+            lambda sid, new_title, show_notif=notify_user: self._on_slm_session_renamed(
+                sid,
+                new_title,
+                notify_user=show_notif,
+            )
+        )
+        worker.start()
+
+    def _on_slm_session_renamed(self, session_id: str, new_title: str, notify_user: bool = False) -> None:
+        # Applies SLM-generated session title to disk and updates the Left & Center Panes
+        clean_title: str = str(new_title or "").strip()
+        if not clean_title or self._is_remote_mode():
+            return
+        if chat_session_manager.rename_session(session_id, clean_title):
+            if chat_session_manager.active_session_id == session_id:
+                self.lbl_session_title.setText(clean_title)
+            self._refresh_session_list()
+            if notify_user:
+                notification_manager.notify(
+                    title="Session Auto-Renamed",
+                    message=f"Renamed session to '{clean_title}'.",
+                    level="info",
+                    duration_ms=5000,
+                )
+
+    def _maybe_auto_rename_session_after_first_reply(self, active_session: Dict[str, Any]) -> None:
+        # Automatically summarizes the first user prompt + first assistant reply into a concise session title via SLM
+        if self._is_remote_mode():
+            return
+        session_id: str = str(active_session.get("id", "")).strip()
+        messages: List[Dict[str, Any]] = list(active_session.get("messages", []) or [])
+        if not session_id or not messages:
+            return
+        assistant_replies: List[Dict[str, Any]] = [
+            m
+            for m in messages
+            if m.get("role") == "assistant" and str(m.get("content", "")).strip()
+        ]
+        if len(assistant_replies) != 1:
+            return
+        logger.debug(f"Triggering initial SLM auto-rename for session '{session_id}' after first assistant reply.")
+        self._trigger_slm_session_rename(
+            session_id=session_id,
+            messages=messages,
+            full_conversation=False,
+            notify_user=False,
+        )
+
+    def _prompt_rename_session(self, session_id: str, current_title: str) -> None:
+        # Uses Quick Launch FIFO dialog offering 'Auto Rename (SLM)' or manual title entry
+        auto_choice: str = "Auto Rename (SLM)"
+
+        def _apply_rename(new_title: str) -> None:
+            cleaned: str = new_title.strip()
+            if not cleaned:
+                return
+            if cleaned.lower() in ("auto rename (slm)", "auto rename", "auto"):
+                if self._is_remote_mode():
+                    notification_manager.notify(
+                        title="Auto Rename Unavailable Remotely",
+                        message="SLM Auto Rename is available on Local sessions.",
+                        level="info",
+                        duration_ms=5000,
+                    )
+                    return
+                sess_data: Optional[Dict[str, Any]] = chat_session_manager.load_session(session_id)
+                if not sess_data or not sess_data.get("messages"):
+                    notification_manager.notify(
+                        title="Nothing to Summarize",
+                        message="Session has no conversation messages yet.",
+                        level="warning",
+                        duration_ms=5000,
+                    )
+                    return
+                notification_manager.notify(
+                    title="Auto-Renaming Session",
+                    message="Summarizing full conversation via SLM...",
+                    level="info",
+                    duration_ms=5000,
+                )
+                self._trigger_slm_session_rename(
+                    session_id=session_id,
+                    messages=list(sess_data.get("messages", [])),
+                    full_conversation=True,
+                    notify_user=True,
+                )
+                return
+
+            if self._is_remote_mode():
+                worker = MeshRpcWorker(
+                    mesh_manager,
+                    self._target_machine_id,
+                    "rename_session",
+                    {"session_id": session_id, "new_title": cleaned},
+                    timeout=10.0,
+                    parent=None,
+                )
+                self._register_worker(worker)
+
+                def _on_renamed(ok: bool, resp: Dict[str, Any], _err: str) -> None:
+                    if ok and self._remote_state is not None:
+                        self._remote_state["sessions"] = resp.get("sessions", [])
+                        if self._remote_state.get("active_session", {}).get("id") == session_id:
+                            self._remote_state["active_session"]["title"] = cleaned
+                            self.lbl_session_title.setText(cleaned)
+                        self._refresh_session_list()
+
+                worker.rpc_completed.connect(_on_renamed)
+                worker.start()
+                return
+
+            if chat_session_manager.rename_session(session_id, cleaned):
+                if chat_session_manager.active_session_id == session_id:
+                    self.lbl_session_title.setText(cleaned)
+                self._refresh_session_list()
+
+        choices: List[str] = [auto_choice, current_title] if not self._is_remote_mode() else [current_title]
+        quick_launch.enqueue_dialog(
+            title=f"Rename '{current_title}'",
+            choices=choices,
+            callback=_apply_rename,
+            placeholder="Pick 'Auto Rename (SLM)' or type a custom title and press Enter...",
+        )
+
+    def _delete_session(self, session_id: str) -> None:
+        # Deletes the specified session on Local or Remote machine
+        if self._is_remote_mode():
+            worker = MeshRpcWorker(
+                mesh_manager,
+                self._target_machine_id,
+                "delete_session",
+                {"session_id": session_id},
+                timeout=10.0,
+                parent=None,
+            )
+            self._register_worker(worker)
+
+            def _on_deleted(ok: bool, resp: Dict[str, Any], _err: str) -> None:
+                if ok and self._remote_state is not None:
+                    self._remote_state["sessions"] = resp.get("sessions", [])
+                    if resp.get("active_session"):
+                        self._remote_state["active_session"] = resp["active_session"]
+                        self._render_transcript(resp["active_session"])
+                    self._refresh_session_list()
+
+            worker.rpc_completed.connect(_on_deleted)
+            worker.start()
+            return
+
+        was_active: bool = (session_id == chat_session_manager.active_session_id)
+        if chat_session_manager.delete_session(session_id):
+            if was_active:
+                next_session: Dict[str, Any] = chat_session_manager.get_or_create_active_session()
+                self._render_transcript(next_session)
+            self._refresh_session_list()
+
+    def _switch_session(self, session_id: str) -> None:
+        # Switches view to the requested Local or Remote session
+        if self._is_remote_mode():
+            worker = MeshRpcWorker(
+                mesh_manager,
+                self._target_machine_id,
+                "load_session",
+                {"session_id": session_id},
+                timeout=10.0,
+                parent=None,
+            )
+            self._register_worker(worker)
+
+            def _on_loaded(ok: bool, resp: Dict[str, Any], _err: str) -> None:
+                if ok and resp.get("session") and self._remote_state is not None:
+                    self._remote_state["active_session"] = resp["session"]
+                    self._render_transcript(resp["session"])
+                    self._refresh_session_list()
+
+            worker.rpc_completed.connect(_on_loaded)
+            worker.start()
+            return
+
+        logger.debug(f"Switching active view to session '{session_id}'")
+        session_data: Optional[Dict[str, Any]] = chat_session_manager.load_session(session_id)
+        if session_data is not None:
+            self._render_transcript(session_data)
+            self._refresh_session_list()
+
+    def _create_new_session(self) -> None:
+        # Creates a new conversation on Local or Remote machine and renders it
+        if self._is_remote_mode():
+            worker = MeshRpcWorker(
+                mesh_manager,
+                self._target_machine_id,
+                "create_session",
+                {},
+                timeout=10.0,
+                parent=None,
+            )
+            self._register_worker(worker)
+
+            def _on_created(ok: bool, resp: Dict[str, Any], _err: str) -> None:
+                if ok and resp.get("session") and self._remote_state is not None:
+                    self._remote_state["active_session"] = resp["session"]
+                    self._remote_state["sessions"] = resp.get("sessions", [])
+                    self._render_transcript(resp["session"])
+                    self._refresh_session_list()
+                    self.input_field.clear()
+                    self.input_field.setFocus()
+
+            worker.rpc_completed.connect(_on_created)
+            worker.start()
+            return
+
+        new_data: Dict[str, Any] = chat_session_manager.create_new_session()
+        self._render_transcript(new_data)
+        self._refresh_session_list()
+        self.input_field.clear()
+        self.input_field.setFocus()
+
+    def _compute_assistant_bubble_max_width(self) -> int:
+        # Computes responsive Markdown bubble max-width based on current center pane width
+        pane_w: int = self.center_pane.width() if hasattr(self, "center_pane") else 640
+        return max(420, min(860, int(pane_w * 0.84)))
+
+    def _render_transcript(self, session_data: Dict[str, Any]) -> None:
+        # Recursively clears previous widgets and renders clean messages in the Center Pane
+        self.lbl_session_title.setText(session_data.get("title", "Conversation"))
+        self._inline_status_widget = None
+        self._active_ai_steps_card = None
+        self._active_tools_bar = None
+
+        clear_layout(self.transcript_layout)
+        self.transcript_layout.addStretch()
+
+        session_default_model: str = str(session_data.get("model", ""))
+        messages: List[Dict[str, Any]] = session_data.get("messages", [])
+
+        covered_tool_indices: Set[int] = set()
+        for idx, msg in enumerate(messages):
+            if msg.get("role") == "assistant" and msg.get("ai_steps"):
+                back_i: int = idx - 1
+                while back_i >= 0 and messages[back_i].get("role") in ("tool", "assistant"):
+                    if messages[back_i].get("role") == "tool":
+                        covered_tool_indices.add(back_i)
+                    elif messages[back_i].get("role") == "assistant" and not str(messages[back_i].get("content", "")).strip():
+                        back_i -= 1
+                        continue
+                    else:
+                        break
+                    back_i -= 1
+
+        for idx, msg in enumerate(messages):
+            role: str = str(msg.get("role", ""))
+            content: str = str(msg.get("content", ""))
+            tool_name: str = str(msg.get("name", ""))
+            msg_model: str = str(msg.get("model", session_default_model))
+            msg_image_paths: List[str] = list(msg.get("image_paths", []) or [])
+            msg_pdf_paths: List[str] = list(msg.get("pdf_paths", []) or [])
+            msg_ai_steps: List[Dict[str, str]] = list(msg.get("ai_steps", []) or [])
+
+            if role == "assistant" and not content.strip() and msg.get("tool_calls"):
+                continue
+            if role == "tool" and idx in covered_tool_indices:
+                continue
+
+            if role == "assistant" and msg_ai_steps:
+                tail_offset: int = 2 if self._inline_status_widget is not None else 1
+                insert_idx: int = max(0, self.transcript_layout.count() - tail_offset)
+                steps_card: AIStepsCard = AIStepsCard(
+                    steps=msg_ai_steps,
+                    working=False,
+                    initially_expanded=False,
+                )
+                self.transcript_layout.insertWidget(insert_idx, steps_card)
+
+            if role in ("user", "assistant", "system", "tool"):
+                self._add_message_bubble(
+                    role,
+                    content,
+                    tool_name=tool_name,
+                    model_name=msg_model,
+                    image_paths=msg_image_paths,
+                    pdf_paths=msg_pdf_paths,
+                    msg_index=idx,
+                )
+
+            if role == "user" and "active_tools" in msg:
+                saved_tools: List[str] = [str(t) for t in (msg.get("active_tools") or [])]
+                self._insert_active_tools_bar(saved_tools)
+
+        self._scroll_transcript_to_bottom()
+
+    def _scroll_transcript_to_bottom(self) -> None:
+        # Smooth auto-scroll to the bottom of the transcript
+        QTimer.singleShot(
+            50,
+            lambda: self.transcript_scroll.verticalScrollBar().setValue(
+                self.transcript_scroll.verticalScrollBar().maximum()
+            ),
+        )
+
+    def _insert_active_tools_bar(self, tool_names: List[str]) -> ActiveToolsBar:
+        # Inserts a default-collapsed horizontal ActiveToolsBar right below the user message
+        tail_offset: int = 2 if self._inline_status_widget is not None else 1
+        insert_idx: int = max(0, self.transcript_layout.count() - tail_offset)
+        bar: ActiveToolsBar = ActiveToolsBar(tool_names)
+        self.transcript_layout.insertWidget(insert_idx, bar)
+        self._scroll_transcript_to_bottom()
+        return bar
+
+    def _ensure_active_ai_steps_card(self, title: str = "", detail: str = "") -> AIStepsCard:
+        # Creates or appends to the live auto-expanded AIStepsCard for the current AI turn
+        if self._active_ai_steps_card is None:
+            tail_offset: int = 2 if self._inline_status_widget is not None else 1
+            insert_idx: int = max(0, self.transcript_layout.count() - tail_offset)
+            card: AIStepsCard = AIStepsCard(steps=[], working=True, initially_expanded=True)
+            self.transcript_layout.insertWidget(insert_idx, card)
+            self._active_ai_steps_card = card
+        if title:
+            self._active_ai_steps_card.add_step(title, detail)
+        self._scroll_transcript_to_bottom()
+        return self._active_ai_steps_card
+
+    def _finalize_active_ai_steps(self, auto_collapse: bool = True) -> List[Dict[str, str]]:
+        # Collapses the live AI Steps card when the assistant generates its reply and returns saved steps
+        if self._active_ai_steps_card is None:
+            return []
+        steps_snapshot: List[Dict[str, str]] = self._active_ai_steps_card.get_steps()
+        self._active_ai_steps_card.mark_finished(auto_collapse=auto_collapse)
+        self._active_ai_steps_card = None
+        return steps_snapshot
+
+    def _on_llm_thinking_extracted(self, thinking_text: str) -> None:
+        clean_think: str = str(thinking_text or "").strip()
+        if clean_think:
+            self._ensure_active_ai_steps_card("🧠 Model Reasoning", clean_think)
+
+    def _on_llm_memory_injected(self, count: int, preview: str) -> None:
+        if count > 0:
+            noun: str = "memory" if count == 1 else "memories"
+            self._ensure_active_ai_steps_card(
+                f"🧩 Long-Term Memory ({count} {noun} recalled)",
+                preview,
+            )
+
+    def _open_image_preview(self, path_str: str) -> None:
+        # Opens the single-click dark lightbox modal for any attached, web, or Deep Research image
+        resolved: Path = resolve_ethorax_path(path_str)
+        dlg: ImagePreviewDialog = ImagePreviewDialog(resolved, parent=self)
+        dlg.exec()
+
+    def _on_branch_from_message(self, msg_index: int) -> None:
+        # Creates a new conversation branched up through the selected assistant reply
+        if self._is_processing or self._is_remote_mode():
+            return
+        source_id: Optional[str] = chat_session_manager.active_session_id
+        if not source_id:
+            return
+        branched: Optional[Dict[str, Any]] = chat_session_manager.branch_session(source_id, msg_index)
+        if branched is None:
+            notification_manager.notify(
+                title="Branch Failed",
+                message="Could not branch from that message.",
+                level="warning",
+                duration_ms=5000,
+            )
+            return
+
+        self._render_transcript(branched)
+        self._refresh_session_list()
+        self.input_field.setFocus()
+        notification_manager.notify(
+            title="Conversation Branched",
+            message=f"Switched to '{branched.get('title', 'Branch')}'.",
+            level="info",
+            duration_ms=5000,
+        )
+
+    def _set_inline_processing_status(self, status_text: str) -> None:
+        # Renders or updates the inline processing status banner inside the chat stream
+        if not status_text.strip():
+            if self._inline_status_widget is not None:
+                self._inline_status_widget.setParent(None)
+                self._inline_status_widget.deleteLater()
+                self._inline_status_widget = None
+            return
+
+        model_label: str = self._resolve_active_display_model()
+
+        if self._inline_status_widget is None:
+            status_card: QFrame = QFrame()
+            status_card.setObjectName("inlineStatusCard")
+            status_card.setStyleSheet(
+                """
+                QFrame#inlineStatusCard {
+                    background-color: rgba(14, 165, 233, 0.10);
+                    border: 1px solid rgba(56, 189, 248, 0.30);
+                    border-radius: 10px;
+                }
+                """
+            )
+            card_layout: QHBoxLayout = QHBoxLayout(status_card)
+            card_layout.setContentsMargins(12, 8, 12, 8)
+            card_layout.setSpacing(8)
+
+            pulse_dot: QLabel = QLabel("✦")
+            pulse_dot.setStyleSheet("color: #38bdf8; font-size: 13px; font-weight: bold;")
+            card_layout.addWidget(pulse_dot)
+
+            tag_lbl: QLabel = QLabel(model_label)
+            tag_lbl.setObjectName("inlineStatusModelTag")
+            tag_lbl.setStyleSheet(
+                "background-color: rgba(56, 189, 248, 0.18); color: #38bdf8; "
+                "border-radius: 4px; padding: 1px 6px; font-size: 10px; font-weight: 700; font-family: monospace;"
+            )
+            card_layout.addWidget(tag_lbl)
+
+            text_lbl: QLabel = QLabel(status_text)
+            text_lbl.setObjectName("inlineStatusText")
+            text_lbl.setStyleSheet("color: #e2e8f0; font-size: 12px; font-style: italic;")
+            card_layout.addWidget(text_lbl, 1)
+
+            self._inline_status_widget = status_card
+            insert_idx: int = max(0, self.transcript_layout.count() - 1)
+            self.transcript_layout.insertWidget(insert_idx, self._inline_status_widget)
+        else:
+            tag_lbl_existing = self._inline_status_widget.findChild(QLabel, "inlineStatusModelTag")
+            if tag_lbl_existing is not None:
+                tag_lbl_existing.setText(model_label)
+            lbl = self._inline_status_widget.findChild(QLabel, "inlineStatusText")
+            if lbl is not None:
+                lbl.setText(status_text)
+
+        self._scroll_transcript_to_bottom()
+
+    def _add_message_bubble(
+        self,
+        role: str,
+        content: str,
+        tool_name: str = "",
+        model_name: str = "",
+        image_paths: Optional[List[str]] = None,
+        pdf_paths: Optional[List[str]] = None,
+        msg_index: Optional[int] = None,
+    ) -> None:
+        # Creates a styled message card with sender tags, clickable images, PDF badges, Markdown, and Branch action
+        settings: Dict[str, Any] = load_settings()
+        username: str = str(settings.get("username", "")).strip() or get_os_username()
+        main_model: str = model_name.strip() or self._resolve_active_display_model()
+
+        tail_offset: int = 2 if self._inline_status_widget is not None else 1
+        insert_idx: int = max(0, self.transcript_layout.count() - tail_offset)
+
+        if role == "system":
+            card = CollapsibleMessageCard(
+                role_tag="system",
+                summary_title="System Prompt & Injected Context",
+                full_content=content,
+                accent_color="#94a3b8",
+            )
+            self.transcript_layout.insertWidget(insert_idx, card)
+            self._scroll_transcript_to_bottom()
+            return
+
+        if role == "tool":
+            summary_label: str = f"Tool Output ({tool_name})" if tool_name else "Tool Execution Output"
+            card = CollapsibleMessageCard(
+                role_tag="tool",
+                summary_title=summary_label,
+                full_content=content,
+                accent_color="#38bdf8",
+            )
+            self.transcript_layout.insertWidget(insert_idx, card)
+            self._scroll_transcript_to_bottom()
+            return
+
+        row_layout: QHBoxLayout = QHBoxLayout()
+        msg_wrapper: QWidget = QWidget()
+        msg_wrapper.setStyleSheet("background: transparent;")
+        msg_vbox: QVBoxLayout = QVBoxLayout(msg_wrapper)
+        msg_vbox.setContentsMargins(0, 0, 0, 0)
+        msg_vbox.setSpacing(4)
+
+        sender_lbl: QLabel = QLabel()
+        if role == "user":
+            sender_lbl.setText(username)
+            sender_lbl.setAlignment(Qt.AlignmentFlag.AlignRight)
+            sender_lbl.setStyleSheet(
+                "color: #38bdf8; font-size: 10px; font-weight: 700; font-family: monospace; padding-right: 4px; background: transparent;"
+            )
+        else:
+            sender_lbl.setText(main_model)
+            sender_lbl.setAlignment(Qt.AlignmentFlag.AlignLeft)
+            sender_lbl.setStyleSheet(
+                "color: #a855f7; font-size: 10px; font-weight: 700; font-family: monospace; padding-left: 4px; background: transparent;"
+            )
+        msg_vbox.addWidget(sender_lbl)
+
+        if role == "user":
+            if image_paths:
+                img_row: QHBoxLayout = QHBoxLayout()
+                img_row.setContentsMargins(0, 0, 0, 0)
+                img_row.setSpacing(6)
+                img_row.addStretch()
+                for img_p in image_paths:
+                    resolved_img: Path = resolve_ethorax_path(str(img_p))
+                    thumb_lbl: ClickableImageLabel = ClickableImageLabel(
+                        resolved_path=resolved_img,
+                        display_label=str(img_p),
+                        max_w=140,
+                        max_h=140,
+                    )
+                    if not thumb_lbl.pixmap().isNull():
+                        thumb_lbl.clicked.connect(self._open_image_preview)
+                        img_row.addWidget(thumb_lbl)
+                msg_vbox.addLayout(img_row)
+
+            if pdf_paths:
+                pdf_row: QHBoxLayout = QHBoxLayout()
+                pdf_row.setContentsMargins(0, 0, 0, 0)
+                pdf_row.setSpacing(6)
+                pdf_row.addStretch()
+                for pdf_p in pdf_paths:
+                    pdf_name: str = Path(str(pdf_p)).name
+                    pdf_badge: QLabel = QLabel(f"📄 {pdf_name}")
+                    pdf_badge.setToolTip(str(pdf_p))
+                    pdf_badge.setStyleSheet(
+                        "background-color: rgba(244, 63, 94, 0.16); color: #fda4af; "
+                        "border: 1px solid rgba(244, 63, 94, 0.42); border-radius: 7px; "
+                        "padding: 4px 9px; font-size: 11px; font-weight: 600; font-family: monospace;"
+                    )
+                    pdf_row.addWidget(pdf_badge)
+                msg_vbox.addLayout(pdf_row)
+
+            bubble: QLabel = QLabel(content)
+            bubble.setWordWrap(True)
+            bubble.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            bubble.setStyleSheet(
+                "background-color: #0284c7; color: #ffffff; border: none; "
+                "border-radius: 12px; padding: 10px 14px; font-size: 13px; max-width: 520px;"
+            )
+            msg_vbox.addWidget(bubble)
+            row_layout.addStretch()
+            row_layout.addWidget(msg_wrapper)
+        else:
+            md_bubble: MarkdownBubbleView = MarkdownBubbleView(
+                content,
+                max_width=self._compute_assistant_bubble_max_width(),
+            )
+            msg_vbox.addWidget(md_bubble)
+
+            # Render Deep Research, search_web_images, or Markdown-fetched images as clickable thumbnails
+            if image_paths:
+                res_img_row: QHBoxLayout = QHBoxLayout()
+                res_img_row.setContentsMargins(2, 4, 2, 2)
+                res_img_row.setSpacing(8)
+                added_res_imgs: int = 0
+                for img_p in image_paths:
+                    resolved_img = resolve_ethorax_path(str(img_p))
+                    if not resolved_img.is_file():
+                        continue
+                    r_thumb: ClickableImageLabel = ClickableImageLabel(
+                        resolved_path=resolved_img,
+                        display_label=str(img_p),
+                        max_w=175,
+                        max_h=130,
+                    )
+                    if not r_thumb.pixmap().isNull():
+                        r_thumb.clicked.connect(self._open_image_preview)
+                        res_img_row.addWidget(r_thumb)
+                        added_res_imgs += 1
+                if added_res_imgs > 0:
+                    res_img_row.addStretch()
+                    msg_vbox.addLayout(res_img_row)
+
+            if msg_index is not None and not self._is_remote_mode():
+                action_row: QHBoxLayout = QHBoxLayout()
+                action_row.setContentsMargins(2, 2, 0, 0)
+                action_row.setSpacing(6)
+
+                btn_branch: QPushButton = QPushButton("⑂ Branch")
+                btn_branch.setCursor(Qt.CursorShape.PointingHandCursor)
+                btn_branch.setToolTip("Fork a new chat session up to this response")
+                btn_branch.setStyleSheet(
+                    """
+                    QPushButton {
+                        background-color: rgba(255, 255, 255, 0.05);
+                        color: #94a3b8;
+                        border: 1px solid rgba(255, 255, 255, 0.10);
+                        border-radius: 6px;
+                        padding: 2px 9px;
+                        font-size: 10px;
+                        font-weight: 600;
+                    }
+                    QPushButton:hover {
+                        background-color: rgba(56, 189, 248, 0.18);
+                        border-color: rgba(56, 189, 248, 0.50);
+                        color: #38bdf8;
+                    }
+                    """
+                )
+                target_idx: int = int(msg_index)
+                btn_branch.clicked.connect(
+                    lambda checked=False, b_idx=target_idx: self._on_branch_from_message(b_idx)
+                )
+                action_row.addWidget(btn_branch)
+                action_row.addStretch()
+                msg_vbox.addLayout(action_row)
+
+            row_layout.addWidget(msg_wrapper)
+            row_layout.addStretch()
+
+        self.transcript_layout.insertLayout(insert_idx, row_layout)
+        self._scroll_transcript_to_bottom()
+
+    def _apply_plus_button_style(self) -> None:
+        # Styles the '+' button using a geometrically centered vector QIcon so it never shifts vertically
+        if self._deep_research_mode:
+            self.btn_plus_menu.setIcon(build_centered_plus_icon("#38bdf8", size=18))
+            self.btn_plus_menu.setStyleSheet(
+                """
+                QPushButton {
+                    background-color: rgba(14, 165, 233, 0.28);
+                    border: 1.5px solid #38bdf8;
+                    border-radius: 10px;
+                    padding: 0px;
+                }
+                QPushButton:hover {
+                    background-color: rgba(14, 165, 233, 0.42);
+                }
+                """
+            )
+        else:
+            self.btn_plus_menu.setIcon(build_centered_plus_icon("#cbd5e1", size=18))
+            self.btn_plus_menu.setStyleSheet(
+                """
+                QPushButton {
+                    background-color: #161b29;
+                    border: 1px solid rgba(255, 255, 255, 0.16);
+                    border-radius: 10px;
+                    padding: 0px;
+                }
+                QPushButton:hover {
+                    background-color: rgba(56, 189, 248, 0.18);
+                    border: 1px solid #38bdf8;
+                }
+                """
+            )
+
+    def _open_plus_menu(self) -> None:
+        # Opens the unified '+' popup menu for Image Attach, PDF Attach, and Deep Research toggle
+        menu: QMenu = QMenu(self)
+        menu.setStyleSheet(
+            """
+            QMenu {
+                background-color: #0f131d;
+                color: #f1f5f9;
+                border: 1px solid rgba(56, 189, 248, 0.40);
+                border-radius: 9px;
+                padding: 5px;
+                font-size: 12px;
+            }
+            QMenu::item {
+                padding: 7px 14px;
+                border-radius: 6px;
+            }
+            QMenu::item:selected {
+                background-color: rgba(14, 165, 233, 0.28);
+                color: #ffffff;
+            }
+            QMenu::item:disabled {
+                color: #64748b;
+            }
+            QMenu::separator {
+                height: 1px;
+                background: rgba(255, 255, 255, 0.10);
+                margin: 4px 8px;
+            }
+            """
+        )
+
+        act_img: QAction = menu.addAction("🖼  Attach Image...")
+        act_img.setEnabled(not self._is_remote_mode())
+        act_img.triggered.connect(self._open_image_file_dialog)
+
+        act_pdf: QAction = menu.addAction("📄  Attach PDF...")
+        act_pdf.setEnabled(not self._is_remote_mode())
+        act_pdf.triggered.connect(self._open_pdf_file_dialog)
+
+        menu.addSeparator()
+
+        can_research: bool = searxng_manager.is_available() and not self._is_remote_mode()
+        dr_label: str = (
+            "🔬  Deep Research Mode"
+            if can_research
+            else "🔬  Deep Research Mode (SearXNG Unavailable)"
+        )
+        act_research: QAction = menu.addAction(dr_label)
+        act_research.setCheckable(True)
+        act_research.setChecked(self._deep_research_mode and can_research)
+        act_research.setEnabled(can_research)
+        act_research.toggled.connect(self._set_deep_research_mode)
+
+        menu.adjustSize()
+        menu_h: int = menu.sizeHint().height()
+        anchor: QPoint = self.btn_plus_menu.mapToGlobal(QPoint(0, -menu_h - 6))
+        menu.exec(anchor)
+
+    def on_searxng_status_changed(self, available: bool, active_url: str = "") -> None:
+        # Syncs Deep Research availability when SearXNG connects/disconnects or switching Remote mode
+        can_research: bool = bool(available) and not self._is_remote_mode()
+        if not can_research and self._deep_research_mode:
+            self._set_deep_research_mode(False)
+        if can_research and active_url:
+            self.btn_plus_menu.setToolTip(
+                f"Attach image, attach PDF, or toggle Deep Research (SearXNG: {active_url})"
+            )
+        else:
+            self.btn_plus_menu.setToolTip("Attach image, attach PDF, or toggle Deep Research mode")
+        self._update_tool_pills(self._candidate_tool_names)
+
+    def _set_deep_research_mode(self, enabled: bool) -> None:
+        # Updates Deep Research mode state, input prompt hint, and pending chip bar
+        can_enable: bool = bool(enabled) and searxng_manager.is_available() and not self._is_remote_mode()
+        self._deep_research_mode = can_enable
+        self._apply_plus_button_style()
+        if can_enable:
+            self.input_field.setPlaceholderText("Deep Research topic (SearXNG multi-step planner & web synthesis)...")
+            self.btn_send.setText("Research")
+        else:
+            if self._is_remote_mode():
+                self.input_field.setPlaceholderText(f"Remote command for {self._target_machine_name}...")
+            else:
+                self.input_field.setPlaceholderText("Ask AI, paste/drop an image or PDF, or type a command...")
+            self.btn_send.setText("Run")
+        self._refresh_pending_attachments_bar()
+
+    def _ensure_vlm_configured(self) -> Optional[str]:
+        # Enforces that a VLM (e.g. moondream:latest) is configured in Settings before using image chat
+        vlm_model: str = get_configured_vlm_model()
+        if not vlm_model:
+            logger.warning("Blocked image chat attempt because no VLM model is configured in settings.")
+            notification_manager.notify(
+                title="Vision Model (VLM) Required",
+                message=(
+                    "Please configure a Vision Language Model (e.g. moondream:latest) "
+                    "in Settings -> AI & Ollama before sending images."
+                ),
+                level="warning",
+                callback=lambda: self._open_settings_dialog("models"),
+            )
+            return None
+        return vlm_model
+
+    def _open_image_file_dialog(self) -> None:
+        if self._ensure_vlm_configured() is None:
+            return
+        files, _ = QFileDialog.getOpenFileNames(
+            self,
+            "Select Image(s) for Vision Chat",
+            "",
+            "Images (*.png *.jpg *.jpeg *.webp *.bmp *.gif)",
+        )
+        if files:
+            self._add_image_files(files)
+
+    def _open_pdf_file_dialog(self) -> None:
+        files, _ = QFileDialog.getOpenFileNames(
+            self,
+            "Select PDF Document(s) for Chat",
+            "",
+            "PDF Documents (*.pdf)",
+        )
+        if files:
+            self._add_pdf_files(files)
+
+    def _on_clipboard_image_pasted(self, raw_bytes: bytes, ext: str) -> None:
+        if self._ensure_vlm_configured() is None:
+            return
+        if not raw_bytes:
+            return
+        self._pending_images.append({
+            "bytes": raw_bytes,
+            "ext": ext or "png",
+            "label": f"Clipboard.{ext or 'png'}",
+        })
+        self._refresh_pending_attachments_bar()
+
+    def _add_image_files(self, file_paths: List[str]) -> None:
+        if self._ensure_vlm_configured() is None:
+            return
+        added: int = 0
+        for raw_path in file_paths:
+            p: Path = Path(str(raw_path))
+            if not p.is_file() or p.suffix.lower() not in SUPPORTED_IMAGE_SUFFIXES:
+                continue
+            try:
+                raw_bytes: bytes = p.read_bytes()
+                if not raw_bytes:
+                    continue
+                self._pending_images.append({
+                    "bytes": raw_bytes,
+                    "ext": p.suffix.lstrip(".").lower() or "png",
+                    "label": p.name,
+                })
+                added += 1
+            except Exception as exc:
+                logger.error(f"Failed to read attached image '{p}': {exc}")
+        if added > 0:
+            self._refresh_pending_attachments_bar()
+
+    def _add_pdf_files(self, file_paths: List[str]) -> None:
+        # Queues attached or dropped PDF documents for Main LLM reading via PyMuPDF4LLM
+        added: int = 0
+        for raw_path in file_paths:
+            p: Path = Path(str(raw_path))
+            if not p.is_file() or p.suffix.lower() not in SUPPORTED_PDF_SUFFIXES:
+                continue
+            try:
+                raw_bytes: bytes = p.read_bytes()
+                if not raw_bytes:
+                    continue
+                self._pending_pdfs.append({
+                    "bytes": raw_bytes,
+                    "label": p.name,
+                })
+                added += 1
+            except Exception as exc:
+                logger.error(f"Failed to read attached PDF '{p}': {exc}")
+        if added > 0:
+            self._refresh_pending_attachments_bar()
+
+    def _remove_pending_image(self, index: int) -> None:
+        if 0 <= index < len(self._pending_images):
+            self._pending_images.pop(index)
+            self._refresh_pending_attachments_bar()
+
+    def _remove_pending_pdf(self, index: int) -> None:
+        if 0 <= index < len(self._pending_pdfs):
+            self._pending_pdfs.pop(index)
+            self._refresh_pending_attachments_bar()
+
+    def _clear_pending_attachments(self) -> None:
+        self._pending_images.clear()
+        self._pending_pdfs.clear()
+        self._refresh_pending_attachments_bar()
+
+    def _refresh_pending_attachments_bar(self) -> None:
+        # Renders active Deep Research chip, pending image thumbnails, and pending PDF badges
+        clear_layout(self.pending_attachments_layout)
+        has_anything: bool = bool(
+            self._deep_research_mode or self._pending_images or self._pending_pdfs
+        )
+        if not has_anything:
+            self.pending_attachments_bar.setVisible(False)
+            return
+
+        if self._deep_research_mode:
+            dr_chip: QFrame = QFrame()
+            dr_chip.setStyleSheet(
+                "QFrame { background-color: rgba(14, 165, 233, 0.22); "
+                "border: 1px solid #38bdf8; border-radius: 6px; }"
+            )
+            dr_row: QHBoxLayout = QHBoxLayout(dr_chip)
+            dr_row.setContentsMargins(7, 3, 5, 3)
+            dr_row.setSpacing(6)
+
+            dr_lbl: QLabel = QLabel("🔬 Deep Research ON")
+            dr_lbl.setStyleSheet(
+                "color: #38bdf8; font-size: 10px; font-weight: 700; font-family: monospace; border: none;"
+            )
+            dr_row.addWidget(dr_lbl)
+
+            btn_dr_off: QPushButton = QPushButton("✕")
+            btn_dr_off.setFixedSize(16, 16)
+            btn_dr_off.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn_dr_off.setStyleSheet(
+                "QPushButton { background: transparent; color: #7dd3fc; border: none; font-size: 10px; font-weight: 700; }"
+                "QPushButton:hover { color: #ffffff; }"
+            )
+            btn_dr_off.clicked.connect(lambda: self._set_deep_research_mode(False))
+            dr_row.addWidget(btn_dr_off)
+            self.pending_attachments_layout.addWidget(dr_chip)
+
+        if self._pending_images:
+            vlm_name: str = get_configured_vlm_model() or "VLM unset"
+            vlm_tag: QLabel = QLabel(f"VLM: {vlm_name}")
+            vlm_tag.setStyleSheet(
+                "background-color: rgba(56, 189, 248, 0.18); color: #38bdf8; "
+                "border-radius: 5px; padding: 3px 7px; font-size: 10px; font-weight: 700; font-family: monospace;"
+            )
+            self.pending_attachments_layout.addWidget(vlm_tag)
+
+            for idx, item in enumerate(self._pending_images):
+                chip: QFrame = QFrame()
+                chip.setStyleSheet(
+                    "QFrame { background-color: rgba(30, 41, 59, 0.85); border: 1px solid rgba(255,255,255,0.14); border-radius: 6px; }"
+                )
+                chip_row: QHBoxLayout = QHBoxLayout(chip)
+                chip_row.setContentsMargins(4, 3, 4, 3)
+                chip_row.setSpacing(5)
+
+                thumb: QLabel = QLabel()
+                pix: QPixmap = QPixmap()
+                pix.loadFromData(item["bytes"])
+                if not pix.isNull():
+                    thumb.setPixmap(
+                        pix.scaled(
+                            32,
+                            32,
+                            Qt.AspectRatioMode.KeepAspectRatio,
+                            Qt.TransformationMode.SmoothTransformation,
+                        )
+                    )
+                chip_row.addWidget(thumb)
+
+                lbl_name: QLabel = QLabel(str(item.get("label", "image"))[:16])
+                lbl_name.setStyleSheet("color: #e2e8f0; font-size: 11px; border: none;")
+                chip_row.addWidget(lbl_name)
+
+                btn_x: QPushButton = QPushButton("✕")
+                btn_x.setFixedSize(18, 18)
+                btn_x.setCursor(Qt.CursorShape.PointingHandCursor)
+                btn_x.setStyleSheet(
+                    "QPushButton { background: transparent; color: #94a3b8; border: none; font-size: 11px; font-weight: 700; }"
+                    "QPushButton:hover { color: #ef4444; }"
+                )
+                btn_x.clicked.connect(lambda checked=False, i=idx: self._remove_pending_image(i))
+                chip_row.addWidget(btn_x)
+                self.pending_attachments_layout.addWidget(chip)
+
+        if self._pending_pdfs:
+            for idx, item in enumerate(self._pending_pdfs):
+                p_chip: QFrame = QFrame()
+                p_chip.setStyleSheet(
+                    "QFrame { background-color: rgba(244, 63, 94, 0.16); "
+                    "border: 1px solid rgba(244, 63, 94, 0.40); border-radius: 6px; }"
+                )
+                p_row: QHBoxLayout = QHBoxLayout(p_chip)
+                p_row.setContentsMargins(6, 3, 4, 3)
+                p_row.setSpacing(5)
+
+                p_lbl: QLabel = QLabel(f"📄 {str(item.get('label', 'document.pdf'))[:20]}")
+                p_lbl.setStyleSheet("color: #fda4af; font-size: 11px; font-weight: 600; border: none;")
+                p_row.addWidget(p_lbl)
+
+                btn_px: QPushButton = QPushButton("✕")
+                btn_px.setFixedSize(18, 18)
+                btn_px.setCursor(Qt.CursorShape.PointingHandCursor)
+                btn_px.setStyleSheet(
+                    "QPushButton { background: transparent; color: #fda4af; border: none; font-size: 11px; font-weight: 700; }"
+                    "QPushButton:hover { color: #ef4444; }"
+                )
+                btn_px.clicked.connect(lambda checked=False, i=idx: self._remove_pending_pdf(i))
+                p_row.addWidget(btn_px)
+                self.pending_attachments_layout.addWidget(p_chip)
+
+        self.pending_attachments_layout.addStretch()
+        self.pending_attachments_bar.setVisible(True)
+
+    def dragEnterEvent(self, event: QDragEnterEvent) -> None:
+        # Accepts dragged image or PDF files dropped anywhere on the Chat UI window
+        mime = event.mimeData()
+        if mime is not None and mime.hasUrls():
+            for url in mime.urls():
+                if url.isLocalFile():
+                    suffix: str = Path(url.toLocalFile()).suffix.lower()
+                    if suffix in SUPPORTED_IMAGE_SUFFIXES or suffix in SUPPORTED_PDF_SUFFIXES:
+                        event.acceptProposedAction()
+                        return
+        event.ignore()
+
+    def dragLeaveEvent(self, event: QDragLeaveEvent) -> None:
+        event.accept()
+
+    def dropEvent(self, event: QDropEvent) -> None:
+        mime = event.mimeData()
+        if mime is None or not mime.hasUrls():
+            return
+        dropped_images: List[str] = []
+        dropped_pdfs: List[str] = []
+        for url in mime.urls():
+            if url.isLocalFile():
+                fpath: str = url.toLocalFile()
+                suffix: str = Path(fpath).suffix.lower()
+                if suffix in SUPPORTED_IMAGE_SUFFIXES:
+                    dropped_images.append(fpath)
+                elif suffix in SUPPORTED_PDF_SUFFIXES:
+                    dropped_pdfs.append(fpath)
+        if dropped_images or dropped_pdfs:
+            event.acceptProposedAction()
+            if dropped_images:
+                self._add_image_files(dropped_images)
+            if dropped_pdfs:
+                self._add_pdf_files(dropped_pdfs)
+
+    def _on_input_text_changed(self, text: str) -> None:
+        # Resets the Tool Filtering speculative debounce timer whenever user types
+        settings: Dict[str, Any] = load_settings()
+        debounce_ms: int = int(settings.get("slm_debounce_ms", 500))
+
+        self.slm_debounce_timer.stop()
+        if text.strip():
+            self.lbl_slm_status.setText("Tool Filtering: Debouncing...")
+            self.slm_debounce_timer.start(debounce_ms)
+        else:
+            self._candidate_tool_names = []
+            self._update_tool_pills([])
+
+    def _trigger_slm_filter(self) -> None:
+        # Initiates background speculative tool filtering on Local OR Remote machine
+        prompt_text: str = self.input_field.text().strip()
+        if not prompt_text:
+            self._update_tool_pills([])
+            return
+
+        if self._is_remote_mode():
+            self.lbl_slm_status.setText(f"Tool Filtering ({self._target_machine_name}): Filtering...")
+            self.slm_status_dot.setStyleSheet("color: #38bdf8; font-size: 10px;")
+            r_worker = MeshRpcWorker(
+                mesh_manager,
+                self._target_machine_id,
+                "slm_filter",
+                {"prompt": prompt_text},
+                timeout=12.0,
+                parent=None,
+            )
+            self._register_worker(r_worker)
+            self._current_remote_slm_worker = r_worker
+
+            def _on_remote_slm(ok: bool, resp: Dict[str, Any], _err: str) -> None:
+                if not self._is_remote_mode():
+                    return
+                matched: List[str] = list(resp.get("matched_tools", [])) if ok else []
+                self._candidate_tool_names = matched
+                self.lbl_slm_status.setText("Tool Filtering: Ready (Remote)")
+                self.slm_status_dot.setStyleSheet("color: #38bdf8; font-size: 10px;")
+                self._update_tool_pills(matched)
+
+            r_worker.rpc_completed.connect(_on_remote_slm)
+            r_worker.start()
+            return
+
+        summaries: List[Dict[str, str]] = tool_extractor.get_tool_summaries()
+        settings: Dict[str, Any] = load_settings()
+
+        if self._current_slm_worker is not None and self._is_worker_running(self._current_slm_worker):
+            try:
+                self._current_slm_worker.abort()
+                self._current_slm_worker.filter_completed.disconnect(self._on_slm_filter_completed)
+                self._current_slm_worker.filter_failed.disconnect(self._on_slm_filter_failed)
+            except (RuntimeError, TypeError) as exc:
+                logger.debug(f"Tool filter signal already disconnected: {exc}")
+        self._current_slm_worker = None
+
+        self.lbl_slm_status.setText("Tool Filtering: Filtering...")
+        self.slm_status_dot.setStyleSheet("color: #f59e0b; font-size: 10px;")
+
+        worker: SLMFilterWorker = SLMFilterWorker(
+            prompt=prompt_text,
+            tool_summaries=summaries,
+            host=str(settings.get("ollama_host", "127.0.0.1")),
+            port=int(settings.get("ollama_port", 11434)),
+            model_name=get_configured_tool_filter_model(settings),
+            parent=None,
+        )
+        self._register_worker(worker)
+        self._current_slm_worker = worker
+        worker.filter_completed.connect(self._on_slm_filter_completed)
+        worker.filter_failed.connect(self._on_slm_filter_failed)
+        worker.start()
+
+    def _on_slm_filter_completed(self, prompt_snapshot: str, tool_names: List[str]) -> None:
+        # Handles (prompt_snapshot, selected_tool_names) from the speculative Tool Filtering worker
+        self.lbl_slm_status.setText("Tool Filtering: Ready")
+        self.slm_status_dot.setStyleSheet("color: #10b981; font-size: 10px;")
+
+        clean_tools: List[str] = (
+            [str(t).strip() for t in tool_names if str(t).strip()]
+            if isinstance(tool_names, (list, tuple, set))
+            else []
+        )
+        current_input: str = self.input_field.text().strip()
+        if current_input:
+            if not prompt_snapshot.strip() or prompt_snapshot.strip() == current_input:
+                self._candidate_tool_names = list(clean_tools)
+                self._update_tool_pills(clean_tools)
+        else:
+            self._candidate_tool_names = []
+            self._update_tool_pills([])
+
+        if self._pending_user_prompt is not None:
+            prompt: str = self._pending_user_prompt
+            self._pending_user_prompt = None
+            self._execute_main_llm_with_filtered_tools(prompt, clean_tools)
+
+    def _on_slm_filter_failed(self, error_msg: str) -> None:
+        # Recovers cleanly when speculative Tool Filtering fails or times out
+        logger.warning(f"SLM tool filtering failed: {error_msg}")
+        self.lbl_slm_status.setText("Tool Filtering: Ready")
+        self.slm_status_dot.setStyleSheet("color: #f59e0b; font-size: 10px;")
+
+        if self._pending_user_prompt is not None:
+            prompt: str = self._pending_user_prompt
+            self._pending_user_prompt = None
+            self._execute_main_llm_with_filtered_tools(prompt, [])
+
+    def _update_tool_pills(self, active_tool_names: List[str]) -> None:
+        # Renders compact tool items for Local OR Remote machine in the Right Pane
+        clear_layout(self.tools_layout)
+
+        if self._is_remote_mode() and self._remote_state is not None:
+            all_summaries: List[Dict[str, str]] = list(self._remote_state.get("tools", []))
+        else:
+            all_summaries = tool_extractor.get_tool_summaries()
+
+        is_querying: bool = bool(self.input_field.text().strip())
+        active_set: Set[str] = set(active_tool_names) if is_querying else set()
+
+        self.lbl_tools_count.setText(f"{len(active_set)}/{len(all_summaries)} active")
+
+        if not all_summaries:
+            no_lbl: QLabel = QLabel("No extensions or tools currently enabled.")
+            no_lbl.setWordWrap(True)
+            no_lbl.setStyleSheet("color: #64748b; font-size: 11px; font-style: italic; padding: 6px;")
+            self.tools_layout.addWidget(no_lbl)
+            self.tools_layout.addStretch()
+            return
+
+        sorted_tools = sorted(
+            all_summaries,
+            key=lambda t: (0 if t["name"] in active_set else 1, t["name"]),
+        )
+
+        for tool_info in sorted_tools:
+            name: str = tool_info["name"]
+            desc_text: str = tool_info["description"]
+            is_active: bool = name in active_set
+
+            pill_card: QFrame = QFrame()
+            pill_card.setObjectName("toolPillCard")
+            pill_card.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+            pill_card.setToolTip(f"{name}: {desc_text}")
+
+            if is_active:
+                pill_card.setStyleSheet(
+                    "QFrame#toolPillCard { background-color: rgba(56, 189, 248, 0.16); "
+                    "border: 1px solid #38bdf8; border-radius: 6px; }"
+                )
+            else:
+                pill_card.setStyleSheet(
+                    "QFrame#toolPillCard { background-color: rgba(30, 41, 59, 0.45); "
+                    "border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 6px; }"
+                )
+
+            p_layout: QVBoxLayout = QVBoxLayout(pill_card)
+            p_layout.setContentsMargins(7, 4, 7, 4)
+            p_layout.setSpacing(2)
+
+            title_row: QHBoxLayout = QHBoxLayout()
+            title_row.setContentsMargins(0, 0, 0, 0)
+            title_row.setSpacing(4)
+
+            name_lbl: QLabel = QLabel(name)
+            name_lbl.setMinimumWidth(0)
+            name_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+            if is_active:
+                name_lbl.setStyleSheet(
+                    "color: #38bdf8; font-weight: 700; font-size: 11px; background: transparent; border: none;"
+                )
+            else:
+                name_lbl.setStyleSheet(
+                    "color: #cbd5e1; font-weight: 600; font-size: 11px; background: transparent; border: none;"
+                )
+            title_row.addWidget(name_lbl, 1)
+
+            badge_lbl: QLabel = QLabel("ACTIVE" if is_active else ("PASSIVE" if not is_querying else "IDLE"))
+            badge_lbl.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+            if is_active:
+                badge_lbl.setStyleSheet(
+                    "background-color: #0284c7; color: #ffffff; border-radius: 3px; "
+                    "padding: 1px 4px; font-size: 8px; font-weight: 700; border: none;"
+                )
+            else:
+                badge_lbl.setStyleSheet(
+                    "background-color: rgba(255, 255, 255, 0.06); color: #64748b; border-radius: 3px; "
+                    "padding: 1px 4px; font-size: 8px; border: none;"
+                )
+            title_row.addWidget(badge_lbl)
+            p_layout.addLayout(title_row)
+
+            if desc_text:
+                compact_desc: str = desc_text if len(desc_text) <= 44 else desc_text[:41] + "..."
+                desc_lbl: QLabel = QLabel(compact_desc)
+                desc_lbl.setWordWrap(True)
+                desc_lbl.setMinimumWidth(0)
+                desc_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+                desc_lbl.setStyleSheet("color: #64748b; font-size: 9px; background: transparent; border: none;")
+                p_layout.addWidget(desc_lbl)
+
+            self.tools_layout.addWidget(pill_card)
+
+        self.tools_layout.addStretch()
+
+    def _on_user_submit(self) -> None:
+        # Handles user command submission: always passes user prompts to Main LLM first (VLM/PDF act as LLM tools)
+        if self._is_processing:
+            return
+
+        user_text: str = self.input_field.text().strip()
+        has_images: bool = len(self._pending_images) > 0
+        has_pdfs: bool = len(self._pending_pdfs) > 0
+        if not user_text and not has_images and not has_pdfs:
+            return
+
+        if not has_images and not has_pdfs and user_text.lower() in ("exit", "quit", ":q", "exit app"):
+            logger.info(f"User requested exit via prompt: '{user_text}'")
+            self.app_exit_requested.emit()
+            return
+
+        if has_images:
+            checked_vlm: Optional[str] = self._ensure_vlm_configured()
+            if checked_vlm is None:
+                return
+            if not user_text:
+                user_text = "Describe and analyze this image."
+        elif has_pdfs and not user_text:
+            user_text = "Summarize and analyze this PDF document."
+
+        saved_image_paths: List[str] = []
+        if has_images:
+            for item in self._pending_images:
+                saved_path: str = save_chat_image_bytes(
+                    item["bytes"],
+                    ext=str(item.get("ext", "png")),
+                )
+                saved_image_paths.append(saved_path)
+
+        saved_pdf_paths: List[str] = []
+        if has_pdfs:
+            for item in self._pending_pdfs:
+                saved_pdf: str = save_chat_pdf_bytes(
+                    item["bytes"],
+                    original_name=str(item.get("label", "document.pdf")),
+                )
+                saved_pdf_paths.append(saved_pdf)
+
+        if has_images or has_pdfs:
+            self._clear_pending_attachments()
+
+        was_debouncing: bool = self.slm_debounce_timer.isActive()
+        cached_candidates: List[str] = list(self._candidate_tool_names)
+        self.slm_debounce_timer.stop()
+
+        self.input_field.blockSignals(True)
+        self.input_field.clear()
+        self.input_field.blockSignals(False)
+
+        self._candidate_tool_names = []
+        self._turn_collected_image_paths = []
+        self._update_tool_pills([])
+        self._active_ai_steps_card = None
+        self._active_tools_bar = None
+        self._pending_user_msg_index = None
+
+        self._add_message_bubble(
+            "user",
+            user_text,
+            image_paths=saved_image_paths,
+            pdf_paths=saved_pdf_paths,
+        )
+
+        if self._is_remote_mode():
+            self._is_processing = True
+            self.btn_send.setEnabled(False)
+            self._set_inline_processing_status(f"Running command on {self._target_machine_name} (encrypted RPC)...")
+            remote_sess_id: str = ""
+            if self._remote_state is not None:
+                remote_sess_id = str(self._remote_state.get("active_session", {}).get("id", ""))
+            r_worker = MeshRpcWorker(
+                mesh_manager,
+                self._target_machine_id,
+                "remote_chat",
+                {"prompt": user_text, "session_id": remote_sess_id},
+                timeout=100.0,
+                parent=None,
+            )
+            self._register_worker(r_worker)
+            r_worker.rpc_completed.connect(self._on_remote_chat_completed)
+            r_worker.start()
+            return
+
+        active_session = chat_session_manager.get_or_create_active_session()
+        if len(active_session.get("messages", [])) <= 1:
+            active_session["title"] = user_text[:28] + ("..." if len(user_text) > 28 else "")
+            self.lbl_session_title.setText(active_session["title"])
+            self._refresh_session_list()
+        user_msg_record: Dict[str, Any] = {"role": "user", "content": user_text}
+        if saved_image_paths:
+            user_msg_record["image_paths"] = saved_image_paths
+        if saved_pdf_paths:
+            user_msg_record["pdf_paths"] = saved_pdf_paths
+        active_session["messages"].append(user_msg_record)
+        self._pending_user_msg_index = len(active_session["messages"]) - 1
+        chat_session_manager.save_session(active_session)
+
+        if not has_images and not has_pdfs and self._deep_research_mode:
+            if not searxng_manager.is_available():
+                self._set_deep_research_mode(False)
+                notification_manager.notify(
+                    title="SearXNG Unavailable",
+                    message="Enable and approve a SearXNG instance to use Deep Research.",
+                    level="warning",
+                )
+            else:
+                self._execute_deep_research(user_text)
+                return
+
+        if self._is_worker_running(self._current_slm_worker):
+            self._is_processing = True
+            self.btn_send.setEnabled(False)
+            self._set_inline_processing_status("Filtering candidate tools...")
+            self._pending_user_prompt = user_text
+            return
+
+        if was_debouncing or not cached_candidates:
+            summaries: List[Dict[str, str]] = tool_extractor.get_tool_summaries()
+            settings: Dict[str, Any] = load_settings()
+            self._is_processing = True
+            self.btn_send.setEnabled(False)
+            self._set_inline_processing_status("Filtering candidate tools...")
+            self._pending_user_prompt = user_text
+
+            worker = SLMFilterWorker(
+                prompt=user_text,
+                tool_summaries=summaries,
+                host=str(settings.get("ollama_host", "127.0.0.1")),
+                port=int(settings.get("ollama_port", 11434)),
+                model_name=get_configured_tool_filter_model(settings),
+                parent=None,
+            )
+            self._register_worker(worker)
+            self._current_slm_worker = worker
+            worker.filter_completed.connect(self._on_slm_filter_completed)
+            worker.filter_failed.connect(self._on_slm_filter_failed)
+            worker.start()
+            return
+
+        self._execute_main_llm_with_filtered_tools(user_text, cached_candidates)
+
+    def _on_deep_research_progress(self, status_msg: str) -> None:
+        self._set_inline_processing_status(status_msg)
+        if status_msg.strip():
+            self._ensure_active_ai_steps_card("🔬 Deep Research", status_msg.strip())
+
+    def _execute_deep_research(self, topic: str) -> None:
+        self._is_processing = True
+        self.btn_send.setEnabled(False)
+        main_model: str = get_configured_main_model()
+        self._active_request_model = f"{main_model or 'SLM'} · Deep Research"
+        init_status: str = "Deep Research: Planning initial search queries..."
+        self._set_inline_processing_status(init_status)
+        self._ensure_active_ai_steps_card("🔬 Deep Research Started", init_status)
+
+        r_worker: DeepResearchWorker = DeepResearchWorker(topic=topic, max_iterations=None, parent=None)
+        self._register_worker(r_worker)
+        self._current_research_worker = r_worker
+        r_worker.progress_updated.connect(self._on_deep_research_progress)
+        r_worker.research_completed.connect(self._on_deep_research_finished)
+        r_worker.research_failed.connect(self._on_deep_research_failed)
+        r_worker.start()
+
+    def _on_deep_research_failed(self, err_msg: str) -> None:
+        self._is_processing = False
+        self.btn_send.setEnabled(True)
+        self._set_inline_processing_status("")
+        self._finalize_active_ai_steps(auto_collapse=True)
+        self._on_chat_failed(err_msg or "Deep Research failed.")
+
+    def _on_deep_research_finished(self, result: Dict[str, Any]) -> None:
+        self._is_processing = False
+        self.btn_send.setEnabled(True)
+        self._set_inline_processing_status("")
+
+        if str(result.get("status", "")).lower() != "success":
+            self._finalize_active_ai_steps(auto_collapse=True)
+            err_msg: str = str(result.get("message", "Deep Research failed."))
+            self._on_chat_failed(err_msg)
+            return
+
+        steps_snapshot: List[Dict[str, str]] = self._finalize_active_ai_steps(auto_collapse=True)
+
+        report_md: str = str(
+            result.get("report_markdown") or result.get("report", "")
+        ).strip() or "No findings produced."
+        res_image_paths: List[str] = [
+            str(p) for p in (result.get("image_paths", []) or []) if str(p).strip()
+        ]
+        used_model: str = self._active_request_model or get_configured_main_model()
+
+        active_session = chat_session_manager.get_or_create_active_session()
+        assistant_record: Dict[str, Any] = {
+            "role": "assistant",
+            "model": used_model,
+            "content": report_md,
+        }
+        if res_image_paths:
+            assistant_record["image_paths"] = res_image_paths
+        if steps_snapshot:
+            assistant_record["ai_steps"] = steps_snapshot
+        active_session["messages"].append(assistant_record)
+        saved_idx: int = len(active_session["messages"]) - 1
+        chat_session_manager.save_session(active_session)
+
+        self._add_message_bubble(
+            "assistant",
+            report_md,
+            model_name=used_model,
+            image_paths=res_image_paths,
+            msg_index=saved_idx,
+        )
+        self._maybe_auto_rename_session_after_first_reply(active_session)
+
+        if not self.isVisible() or not self.isActiveWindow():
+            notification_manager.notify(
+                title="Deep Research Completed",
+                message=f"Finished report ({len(result.get('sources', []))} sources analyzed).",
+                level="notify",
+                callback=self.bring_to_front,
+            )
+
+    def _execute_main_llm_with_filtered_tools(self, prompt: str, tool_names: List[str]) -> None:
+        self._is_processing = True
+        self.btn_send.setEnabled(False)
+        self._tool_call_depth = 0
+        self._executed_tools_in_turn = set()
+
+        active_session = chat_session_manager.get_or_create_active_session()
+        history_messages: List[Dict[str, Any]] = active_session.get("messages", [])
+        session_has_images: bool = any(bool(m.get("image_paths")) for m in history_messages)
+        session_has_pdfs: bool = any(bool(m.get("pdf_paths")) for m in history_messages)
+
+        effective_tools: List[str] = list(tool_names)
+        if session_has_images and "analyze_image" not in effective_tools:
+            effective_tools.append("analyze_image")
+        if session_has_pdfs and "read_pdf" not in effective_tools:
+            effective_tools.append("read_pdf")
+
+        self._turn_tool_names = list(effective_tools)
+        self._active_tools_bar = self._insert_active_tools_bar(effective_tools)
+        if (
+            self._pending_user_msg_index is not None
+            and 0 <= self._pending_user_msg_index < len(history_messages)
+            and history_messages[self._pending_user_msg_index].get("role") == "user"
+        ):
+            history_messages[self._pending_user_msg_index]["active_tools"] = list(effective_tools)
+            chat_session_manager.save_session(active_session)
+
+        settings: Dict[str, Any] = load_settings()
+        selected_model: str = get_configured_main_model(settings)
+        self._active_request_model = selected_model
+        self._set_inline_processing_status(
+            f"Generating response ({len(effective_tools)} filtered tools injected)..."
+        )
+        filtered_schemas: List[Dict[str, Any]] = tool_extractor.filter_schemas_by_names(effective_tools)
+
+        active_session["model"] = selected_model
+
+        worker = OllamaChatWorker(
+            messages=history_messages,
+            tools=filtered_schemas,
+            host=str(settings.get("ollama_host", "127.0.0.1")),
+            port=int(settings.get("ollama_port", 11434)),
+            model_name=selected_model,
+            parent=None,
+        )
+        self._register_worker(worker)
+        self._current_chat_worker = worker
+        worker.thinking_extracted.connect(self._on_llm_thinking_extracted)
+        worker.memory_injected.connect(self._on_llm_memory_injected)
+        worker.response_ready.connect(self._on_llm_response)
+        worker.tool_call_requested.connect(self._on_tool_call_requested)
+        worker.request_failed.connect(self._on_chat_failed)
+        worker.start()
+
+    def _collect_response_images(self, response_text: str) -> List[str]:
+        # Merges tool-downloaded web images and any Markdown image links into Ethorax-relative attachment paths
+        merged: List[str] = []
+        seen: Set[str] = set()
+
+        for rel_path in self._turn_collected_image_paths:
+            clean_p: str = str(rel_path or "").strip()
+            if clean_p and clean_p not in seen:
+                seen.add(clean_p)
+                merged.append(clean_p)
+
+        for target in extract_markdown_image_urls(response_text):
+            if len(merged) >= 6:
+                break
+            if target.lower().startswith(("http://", "https://")):
+                downloaded_rel: Optional[str] = download_remote_image_to_attachments(target, timeout=10.0)
+                if downloaded_rel and downloaded_rel not in seen:
+                    seen.add(downloaded_rel)
+                    merged.append(downloaded_rel)
+            else:
+                resolved_local: Path = resolve_ethorax_path(target)
+                if resolved_local.is_file() and target not in seen:
+                    seen.add(target)
+                    merged.append(target)
+
+        return merged
+
+    def _on_llm_response(self, text: str) -> None:
+        # Receives conversational reply, attaches web images, collapses AI Steps, and triggers SLM auto-rename
+        self._is_processing = False
+        self.btn_send.setEnabled(True)
+        self._set_inline_processing_status("")
+
+        steps_snapshot: List[Dict[str, str]] = self._finalize_active_ai_steps(auto_collapse=True)
+        assistant_image_paths: List[str] = self._collect_response_images(text)
+        self._turn_collected_image_paths = []
+
+        settings: Dict[str, Any] = load_settings()
+        used_model: str = self._active_request_model or get_configured_main_model(settings)
+
+        active_session = chat_session_manager.get_or_create_active_session()
+        active_session["model"] = used_model
+        assistant_record: Dict[str, Any] = {
+            "role": "assistant",
+            "model": used_model,
+            "content": text,
+        }
+        if assistant_image_paths:
+            assistant_record["image_paths"] = assistant_image_paths
+        if steps_snapshot:
+            assistant_record["ai_steps"] = steps_snapshot
+        active_session["messages"].append(assistant_record)
+        saved_idx: int = len(active_session["messages"]) - 1
+        chat_session_manager.save_session(active_session)
+
+        self._add_message_bubble(
+            "assistant",
+            text,
+            model_name=used_model,
+            image_paths=assistant_image_paths,
+            msg_index=saved_idx,
+        )
+        self._maybe_auto_rename_session_after_first_reply(active_session)
+
+        if not self.isVisible() or not self.isActiveWindow():
+            preview: str = text.strip()
+            if len(preview) > 120:
+                preview = preview[:117] + "..."
+            notification_manager.notify(
+                title=f"{used_model} finished generating",
+                message=preview,
+                level="notify",
+                callback=self.bring_to_front,
+            )
+
+    def _on_tool_call_requested(self, tool_name: str, arguments: Dict[str, Any]) -> None:
+        # Handles single or chained multi-step tool calls emitted by main LLM
+        logger.info(f"LLM tool call requested: {tool_name} with arguments {arguments}")
+
+        extra_calls: List[Dict[str, Any]] = []
+        if self._current_chat_worker is not None and getattr(self._current_chat_worker, "extra_tool_calls", None):
+            extra_calls = list(self._current_chat_worker.extra_tool_calls)
+            self._current_chat_worker.extra_tool_calls = []
+
+        calls_to_run: List[Tuple[str, Dict[str, Any]]] = [(tool_name, arguments)]
+        for extra in extra_calls:
+            fn_obj: Dict[str, Any] = extra.get("function", {})
+            e_name: str = str(fn_obj.get("name", ""))
+            e_args: Dict[str, Any] = _normalize_tool_arguments(
+                fn_obj.get("arguments", fn_obj.get("parameters", {}))
+            )
+            if e_name:
+                calls_to_run.append((e_name, e_args))
+
+        settings: Dict[str, Any] = load_settings()
+        selected_model: str = self._active_request_model or get_configured_main_model(settings)
+        active_session = chat_session_manager.get_or_create_active_session()
+        should_keep_overlay: bool = True
+
+        for current_tool_name, current_args in calls_to_run:
+            self._set_inline_processing_status(f"Executing tool '{current_tool_name}'...")
+            args_preview: str = json.dumps(current_args, ensure_ascii=False)
+            self._ensure_active_ai_steps_card(
+                f"⚙ Tool Call: {current_tool_name}",
+                f"Arguments: {args_preview}",
+            )
+
+            result_data, persist_chat = tool_extractor.execute_tool(current_tool_name, current_args)
+            self._executed_tools_in_turn.add(current_tool_name)
+            self._tool_call_depth += 1
+
+            # Capture any downloaded web image paths returned by search_web_images or extension tools
+            if isinstance(result_data, dict):
+                tool_imgs = result_data.get("image_paths", [])
+                if isinstance(tool_imgs, list):
+                    for img_rel in tool_imgs:
+                        clean_rel: str = str(img_rel or "").strip()
+                        if clean_rel and clean_rel not in self._turn_collected_image_paths:
+                            self._turn_collected_image_paths.append(clean_rel)
+
+            if current_tool_name == "exit_app" or result_data.get("action") == "exit_app":
+                self._is_processing = False
+                self.btn_send.setEnabled(True)
+                self._set_inline_processing_status("")
+                self._finalize_active_ai_steps(auto_collapse=True)
+                self.app_exit_requested.emit()
+                return
+
+            if current_tool_name == "restart_app" or result_data.get("action") == "restart_app":
+                self._is_processing = False
+                self.btn_send.setEnabled(True)
+                self._set_inline_processing_status("")
+                self._finalize_active_ai_steps(auto_collapse=True)
+                self.app_restart_requested.emit()
+                return
+
+            action: str = str(result_data.get("action", ""))
+            if action == "open_settings":
+                focus_tab: str = str(result_data.get("focus_tab", "general"))
+                QTimer.singleShot(100, lambda tab=focus_tab: self._open_settings_dialog(tab))
+            elif action == "open_create_extension_wizard":
+                QTimer.singleShot(100, self._open_create_extension_wizard)
+            elif action == "reload_extensions":
+                self.reload_extensions_requested.emit()
+            elif action == "clear_chat_history":
+                self._create_new_session()
+                active_session = chat_session_manager.get_or_create_active_session()
+
+            formatted_result: str = json.dumps(result_data, indent=4, ensure_ascii=False)
+            self._ensure_active_ai_steps_card(
+                f"✓ Tool Output: {current_tool_name}",
+                formatted_result,
+            )
+
+            active_session["messages"].append({
+                "role": "assistant",
+                "model": selected_model,
+                "content": "",
+                "tool_calls": [
+                    {
+                        "function": {
+                            "name": current_tool_name,
+                            "arguments": current_args,
+                        }
+                    }
+                ],
+            })
+            active_session["messages"].append({
+                "role": "tool",
+                "name": current_tool_name,
+                "content": formatted_result,
+            })
+
+            if not persist_chat:
+                should_keep_overlay = False
+
+        chat_session_manager.save_session(active_session)
+        self._update_tool_pills(self._candidate_tool_names)
+
+        if not should_keep_overlay:
+            logger.info(f"Tool '{tool_name}' has persist_chat=False. Hiding chat window.")
+            self._is_processing = False
+            self.btn_send.setEnabled(True)
+            self._set_inline_processing_status("")
+            self._finalize_active_ai_steps(auto_collapse=True)
+            self.hide()
+            return
+
+        remaining_tool_names: List[str] = []
+        if self._tool_call_depth < 4:
+            remaining_tool_names = [
+                t_name
+                for t_name in self._turn_tool_names
+                if t_name not in self._executed_tools_in_turn or t_name in ("change_setting", "manage_extension")
+            ]
+        remaining_schemas: List[Dict[str, Any]] = tool_extractor.filter_schemas_by_names(remaining_tool_names)
+
+        selected_model = get_configured_main_model(settings)
+        self._active_request_model = selected_model
+        self._set_inline_processing_status(f"Synthesizing '{tool_name}' output with Main LLM...")
+
+        worker = OllamaChatWorker(
+            messages=active_session["messages"],
+            tools=remaining_schemas,
+            host=str(settings.get("ollama_host", "127.0.0.1")),
+            port=int(settings.get("ollama_port", 11434)),
+            model_name=selected_model,
+            parent=None,
+        )
+        self._register_worker(worker)
+        self._current_chat_worker = worker
+        worker.thinking_extracted.connect(self._on_llm_thinking_extracted)
+        worker.memory_injected.connect(self._on_llm_memory_injected)
+        worker.response_ready.connect(self._on_llm_response)
+        worker.tool_call_requested.connect(self._on_tool_call_requested)
+        worker.request_failed.connect(self._on_chat_failed)
+        worker.start()
+
+    def _on_remote_chat_completed(self, ok: bool, resp: Dict[str, Any], error: str) -> None:
+        self._is_processing = False
+        self.btn_send.setEnabled(True)
+        self._set_inline_processing_status("")
+
+        if not ok or resp.get("status") != "success":
+            err_msg: str = error or str(resp.get("message", "Remote chat execution failed."))
+            self._add_message_bubble(
+                "assistant",
+                f"Remote Error ({self._target_machine_name}): {err_msg}",
+                model_name=self._target_machine_name,
+            )
+            notification_manager.notify(
+                title=f"Remote Command Failed ({self._target_machine_name})",
+                message=err_msg,
+                level="error",
+                callback=self.bring_to_front,
+            )
+            return
+
+        if self._remote_state is None:
+            self._remote_state = {}
+        if resp.get("session"):
+            self._remote_state["active_session"] = resp["session"]
+        if resp.get("sessions"):
+            self._remote_state["sessions"] = resp["sessions"]
+
+        self._candidate_tool_names = []
+        self._update_tool_pills([])
+        if self._remote_state.get("active_session"):
+            self._render_transcript(self._remote_state["active_session"])
+        self._refresh_session_list()
+
+        if not self.isVisible() or not self.isActiveWindow():
+            reply_preview: str = str(resp.get("reply", "")).strip()[:120]
+            notification_manager.notify(
+                title=f"{self._target_machine_name} finished",
+                message=reply_preview or "Remote command completed.",
+                level="notify",
+                callback=self.bring_to_front,
+            )
+
+    def _on_chat_failed(self, error_msg: str) -> None:
+        self._is_processing = False
+        self.btn_send.setEnabled(True)
+        self._set_inline_processing_status("")
+        self._finalize_active_ai_steps(auto_collapse=True)
+        self._turn_collected_image_paths = []
+
+        used_model: str = self._active_request_model or get_configured_main_model()
+        self._add_message_bubble("assistant", f"Error: {error_msg}", model_name=used_model)
+        notification_manager.notify(
+            title="LLM Request Failed",
+            message=error_msg,
+            level="error",
+            callback=self.bring_to_front,
+        )
+
+    def _open_settings_dialog(self, focus_tab: str = "general") -> None:
+        dlg: SettingsDialog = SettingsDialog(self, initial_tab=focus_tab)
+        dlg.settings_saved.connect(self._on_settings_saved)
+        dlg.exec()
+
+    def _open_create_extension_wizard(self) -> None:
+        dlg: CreateExtensionDialog = CreateExtensionDialog(self)
+        dlg.extension_created.connect(lambda _: self._update_tool_pills(self._candidate_tool_names))
+        dlg.exec()
+
+    def _on_settings_saved(self) -> None:
+        settings: Dict[str, Any] = load_settings()
+        if not self._is_remote_mode():
+            self._sync_main_model_combo(get_configured_main_model(settings))
+            self.lbl_slm_model_info.setText(f"Tool Filter: {get_configured_tool_filter_model(settings)}")
+        self._apply_theme_styles()
+        self.on_searxng_status_changed(searxng_manager.is_available(), searxng_manager.get_active_url())
+        self._refresh_machine_dropdown()
+        self._refresh_pending_attachments_bar()
+
+    def _matches_configured_shortcut(self, event: QKeyEvent, shortcut_text: str) -> bool:
+        clean_sc: str = str(shortcut_text or "").strip()
+        if not clean_sc:
+            return False
+        target_seq: QKeySequence = QKeySequence(clean_sc)
+        if target_seq.isEmpty():
+            return False
+
+        key_val: int = int(event.key())
+        if key_val == int(Qt.Key.Key_Backtab):
+            key_val = int(Qt.Key.Key_Tab)
+
+        mods = event.modifiers() & (
+            Qt.KeyboardModifier.ControlModifier
+            | Qt.KeyboardModifier.ShiftModifier
+            | Qt.KeyboardModifier.AltModifier
+            | Qt.KeyboardModifier.MetaModifier
+        )
+        try:
+            event_seq: QKeySequence = QKeySequence(int(mods.value) | key_val)
+        except Exception:
+            event_seq = QKeySequence(int(mods) | key_val)
+        return event_seq.matches(target_seq) == QKeySequence.SequenceMatch.ExactMatch
+
+    def _cycle_session(self, direction: int) -> None:
+        if self._is_processing:
+            return
+        if self._is_remote_mode() and self._remote_state is not None:
+            sessions: List[Dict[str, Any]] = list(self._remote_state.get("sessions", []))
+            active_id: str = str(self._remote_state.get("active_session", {}).get("id", ""))
+        else:
+            sessions = chat_session_manager.list_sessions()
+            active_id = str(chat_session_manager.active_session_id or "")
+
+        if len(sessions) <= 1:
+            return
+
+        session_ids: List[str] = [str(s.get("id", "")) for s in sessions if s.get("id")]
+        if not session_ids:
+            return
+
+        try:
+            cur_idx: int = session_ids.index(active_id)
+        except ValueError:
+            cur_idx = 0
+
+        next_idx: int = (cur_idx + direction) % len(session_ids)
+        target_id: str = session_ids[next_idx]
+        if target_id != active_id:
+            logger.debug(f"Shortcut cycling session ({direction:+d}): '{active_id}' -> '{target_id}'")
+            self._switch_session(target_id)
+
+    def _handle_configurable_shortcuts(self, event: QKeyEvent) -> bool:
+        settings: Dict[str, Any] = load_settings()
+        sc_new: str = str(settings.get("shortcut_new_session", "Ctrl+N")).strip() or "Ctrl+N"
+        sc_next: str = str(settings.get("shortcut_next_session", "Ctrl+Tab")).strip() or "Ctrl+Tab"
+        sc_prev: str = str(settings.get("shortcut_prev_session", "Ctrl+Shift+Tab")).strip() or "Ctrl+Shift+Tab"
+
+        if self._matches_configured_shortcut(event, sc_prev):
+            self._cycle_session(-1)
+            event.accept()
+            return True
+        if self._matches_configured_shortcut(event, sc_next):
+            self._cycle_session(1)
+            event.accept()
+            return True
+        if self._matches_configured_shortcut(event, sc_new):
+            if not self._is_processing:
+                self._create_new_session()
+            event.accept()
+            return True
+        return False
+
+    def _hide_overlay_on_escape(self) -> None:
+        # Hides the Chat UI on Escape unless a temporary popup widget is currently active
+        if QApplication.activePopupWidget() is not None:
+            return
+        if self.isVisible():
+            self._persist_window_geometry()
+            self.hide()
+            self.overlay_closed.emit()
+
+    def eventFilter(self, watched: Any, event: Any) -> bool:
+        if event is not None and event.type() == QEvent.Type.KeyPress:
+            if isinstance(event, QKeyEvent):
+                if event.key() == Qt.Key.Key_Escape:
+                    self._hide_overlay_on_escape()
+                    event.accept()
+                    return True
+                if self._handle_configurable_shortcuts(event):
+                    return True
+        return super().eventFilter(watched, event)
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        if self._handle_configurable_shortcuts(event):
+            return
+        if event.key() == Qt.Key.Key_Escape:
+            self._hide_overlay_on_escape()
+            event.accept()
+        else:
+            super().keyPressEvent(event)
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        super().mousePressEvent(event)
+
+    def moveEvent(self, event: QMoveEvent) -> None:
+        super().moveEvent(event)
+        if not self._is_restoring_geometry and self.isVisible():
+            self._geom_save_timer.start()
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        if not self._is_restoring_geometry and self.isVisible():
+            self._geom_save_timer.start()
+
+    def hideEvent(self, event: Any) -> None:
+        self._persist_window_geometry()
+        super().hideEvent(event)
+
+    def closeEvent(self, event: QCloseEvent) -> None:
+        # Clicking the OS titlebar close button hides Ethorax to tray and remembers window geometry
+        self._persist_window_geometry()
+        event.ignore()
+        self.hide()
+        self.overlay_closed.emit()
+
+    def showEvent(self, event: Any) -> None:
+        super().showEvent(event)
+        self.input_field.setFocus()
+        warm_up_both_models("10m")

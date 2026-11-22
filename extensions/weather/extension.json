@@ -1,23 +1,37 @@
 {
     "id": "weather",
     "name": "Weather Forecast",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "author": "Zigatronz",
     "type": "utility",
-    "description": "Live current weather, hourly/daily forecasts, rain & storm tracking, air quality & haze, and historical weather via Open-Meteo.",
+    "description": "Live current weather, hourly/daily forecasts, rain & storm tracking, air quality & haze, and historical weather via Open-Meteo with geopy Nominatim geocoding and coordinate memory.",
     "persist_chat": true,
     "tools": [
         {
             "type": "function",
+            "ui_bound": false,
+            "keywords": [
+                "weather",
+                "temperature",
+                "temp",
+                "hot",
+                "cold",
+                "humid",
+                "humidity",
+                "wind",
+                "outside",
+                "sunny",
+                "cloudy"
+            ],
             "function": {
                 "name": "get_current_weather",
-                "description": "Gets live current weather conditions including temperature, feels-like temp, humidity, wind speed/direction/gusts, pressure, and condition for a city or coordinates.",
+                "description": "Gets live current weather conditions including temperature, feels-like temp, humidity, wind speed/direction/gusts, pressure, and condition. For the user's own/local weather, OMIT the location parameter completely.",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "location": {
                             "type": "string",
-                            "description": "City or place name (e.g., 'Kuala Lumpur', 'Tokyo', 'London')."
+                            "description": "ONLY pass an explicit real city, address, or place name requested by the user (e.g., 'Kuala Lumpur', 'Tokyo'). If the user asks about local weather ('here', 'my location', 'outside', or no city named), OMIT this field completely; NEVER pass placeholder phrases like 'your location', 'my location', 'current location', or 'here'."
                         },
                         "latitude": {
                             "type": "number",
@@ -36,23 +50,30 @@
                             ]
                         }
                     },
-                    "required": [
-                        "location"
-                    ]
+                    "required": []
                 }
             }
         },
         {
             "type": "function",
+            "ui_bound": false,
+            "keywords": [
+                "hourly",
+                "next few hours",
+                "tonight",
+                "this afternoon",
+                "this evening",
+                "forecast"
+            ],
             "function": {
                 "name": "get_hourly_forecast",
-                "description": "Gets the hourly weather forecast including temperature, feels-like temperature, cloud cover percentage, wind speed, and rain probability.",
+                "description": "Gets the hourly weather forecast including temperature, feels-like temperature, cloud cover percentage, wind speed, and rain probability. For the user's own/local weather, OMIT the location parameter completely.",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "location": {
                             "type": "string",
-                            "description": "City or place name."
+                            "description": "ONLY pass an explicit real city or address requested by the user. OMIT completely for local/current weather; NEVER pass 'your location', 'my location', 'current location', or 'here'."
                         },
                         "hours": {
                             "type": "integer",
@@ -74,23 +95,32 @@
                             ]
                         }
                     },
-                    "required": [
-                        "location"
-                    ]
+                    "required": []
                 }
             }
         },
         {
             "type": "function",
+            "ui_bound": false,
+            "keywords": [
+                "forecast",
+                "tomorrow",
+                "this week",
+                "weekend",
+                "sunrise",
+                "sunset",
+                "uv",
+                "daily weather"
+            ],
             "function": {
                 "name": "get_daily_forecast",
-                "description": "Gets the multi-day daily weather forecast including daily min/max temperatures, sunrise/sunset times, UV index max, and precipitation totals.",
+                "description": "Gets the multi-day daily weather forecast including daily min/max temperatures, sunrise/sunset times, UV index max, and precipitation totals. For the user's own/local weather, OMIT the location parameter completely.",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "location": {
                             "type": "string",
-                            "description": "City or place name."
+                            "description": "ONLY pass an explicit real city or address requested by the user. OMIT completely for local/current weather; NEVER pass 'your location', 'my location', 'current location', or 'here'."
                         },
                         "days": {
                             "type": "integer",
@@ -112,23 +142,32 @@
                             ]
                         }
                     },
-                    "required": [
-                        "location"
-                    ]
+                    "required": []
                 }
             }
         },
         {
             "type": "function",
+            "ui_bound": false,
+            "keywords": [
+                "rain",
+                "raining",
+                "storm",
+                "thunderstorm",
+                "umbrella",
+                "shower",
+                "snow",
+                "precipitation"
+            ],
             "function": {
                 "name": "get_rain_storm_tracking",
-                "description": "Tracks live and upcoming rain, showers, snowfall, precipitation probability, wind gusts, CAPE storm energy, and thunderstorm risk alerts.",
+                "description": "Tracks live and upcoming rain, showers, snowfall, precipitation probability, wind gusts, CAPE storm energy, and thunderstorm risk alerts. For the user's own/local weather, OMIT the location parameter completely.",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "location": {
                             "type": "string",
-                            "description": "City or place name."
+                            "description": "ONLY pass an explicit real city or address requested by the user. OMIT completely for local/current weather; NEVER pass 'your location', 'my location', 'current location', or 'here'."
                         },
                         "hours": {
                             "type": "integer",
@@ -150,23 +189,32 @@
                             ]
                         }
                     },
-                    "required": [
-                        "location"
-                    ]
+                    "required": []
                 }
             }
         },
         {
             "type": "function",
+            "ui_bound": false,
+            "keywords": [
+                "air quality",
+                "aqi",
+                "haze",
+                "pm2.5",
+                "pm10",
+                "smog",
+                "pollution",
+                "dust"
+            ],
             "function": {
                 "name": "get_air_quality",
-                "description": "Gets live Air Quality Index (US AQI & European AQI), PM2.5, PM10, dust, haze, ozone, nitrogen dioxide, carbon monoxide, and sulphur dioxide readings.",
+                "description": "Gets live Air Quality Index (US AQI & European AQI), PM2.5, PM10, dust, haze, ozone, nitrogen dioxide, carbon monoxide, and sulphur dioxide readings. For the user's own/local area, OMIT the location parameter completely.",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "location": {
                             "type": "string",
-                            "description": "City or place name."
+                            "description": "ONLY pass an explicit real city or address requested by the user. OMIT completely for local/current air quality; NEVER pass 'your location', 'my location', 'current location', or 'here'."
                         },
                         "hours": {
                             "type": "integer",
@@ -181,23 +229,29 @@
                             "description": "Optional longitude."
                         }
                     },
-                    "required": [
-                        "location"
-                    ]
+                    "required": []
                 }
             }
         },
         {
             "type": "function",
+            "ui_bound": false,
+            "keywords": [
+                "historical weather",
+                "past weather",
+                "weather last",
+                "weather archive",
+                "yesterday weather"
+            ],
             "function": {
                 "name": "get_historical_weather",
-                "description": "Gets historical weather archive data (daily min/max/mean temperatures, precipitation, rain, wind max, sunrise/sunset) for a date range.",
+                "description": "Gets historical weather archive data (daily min/max/mean temperatures, precipitation, rain, wind max, sunrise/sunset) for a date range. For the user's own/local area, OMIT the location parameter completely.",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "location": {
                             "type": "string",
-                            "description": "City or place name."
+                            "description": "ONLY pass an explicit real city or address requested by the user. OMIT completely for local weather; NEVER pass 'your location', 'my location', 'current location', or 'here'."
                         },
                         "start_date": {
                             "type": "string",
@@ -224,7 +278,6 @@
                         }
                     },
                     "required": [
-                        "location",
                         "start_date",
                         "end_date"
                     ]

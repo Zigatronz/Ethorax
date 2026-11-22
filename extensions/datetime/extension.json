@@ -9,6 +9,17 @@
     "tools": [
         {
             "type": "function",
+            "ui_bound": false,
+            "keywords": [
+                "time",
+                "date",
+                "today",
+                "clock",
+                "timezone",
+                "day of week",
+                "what day",
+                "what time"
+            ],
             "function": {
                 "name": "get_current_datetime",
                 "description": "Returns current date, local time, timezone, and day of week.",

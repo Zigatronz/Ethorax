@@ -9,6 +9,13 @@
     "tools": [
         {
             "type": "function",
+            "ui_bound": true,
+            "keywords": [
+                "cookie",
+                "fortune",
+                "fortune cookie",
+                "lucky"
+            ],
             "function": {
                 "name": "open_cookie_jar",
                 "description": "Opens the interactive Fortune Cookie Jar overlay to crack a fortune cookie.",
