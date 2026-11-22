@@ -13,21 +13,44 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from core.notification import MODERN_SCROLLBAR_QSS
 from core.ui.widgets import ModernToggleSwitch
 
 
 def build_models_tab(dlg: Any) -> QWidget:
-    # Builds AI & Ollama, SearXNG, and Deep Research tuning tab with clear scrollbar gap
+    # Builds AI & Ollama settings tab with ID-scoped transparency so all inputs and double spinboxes render cleanly
     scroll: QScrollArea = QScrollArea()
+    scroll.setObjectName("modelsTabScroll")
     scroll.setWidgetResizable(True)
     scroll.setFrameShape(QFrame.Shape.NoFrame)
-    scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
-    scroll.viewport().setStyleSheet("background: transparent; border: none;")
+    scroll.setStyleSheet(
+        f"QScrollArea#modelsTabScroll {{ background: transparent; border: none; }}\n{MODERN_SCROLLBAR_QSS}"
+    )
+    scroll.viewport().setObjectName("modelsTabViewport")
+    scroll.viewport().setStyleSheet("QWidget#modelsTabViewport { background: transparent; border: none; }")
 
     widget: QWidget = QWidget()
-    widget.setStyleSheet("background: transparent;")
+    widget.setObjectName("modelsTabBody")
+    widget.setStyleSheet(
+        """
+        QWidget#modelsTabBody {
+            background: transparent;
+        }
+        QWidget#modelsTabBody QDoubleSpinBox {
+            background-color: #0b0d13;
+            border: 1px solid rgba(255, 255, 255, 0.14);
+            border-radius: 6px;
+            color: #f8fafc;
+            padding: 6px 10px;
+            font-size: 13px;
+        }
+        QWidget#modelsTabBody QDoubleSpinBox:focus {
+            border: 1px solid #38bdf8;
+        }
+        """
+    )
     layout: QVBoxLayout = QVBoxLayout(widget)
-    layout.setContentsMargins(10, 8, 24, 12)
+    layout.setContentsMargins(10, 8, 20, 12)
     layout.setSpacing(10)
 
     host_layout: QHBoxLayout = QHBoxLayout()
@@ -60,7 +83,7 @@ def build_models_tab(dlg: Any) -> QWidget:
     dlg.combo_main_model.setEditable(True)
     layout.addWidget(dlg.combo_main_model)
 
-    layout.addWidget(QLabel("SLM Model (Fast Lightweight Tasks & Auto-Rename — Default: phi4-mini:latest):"))
+    layout.addWidget(QLabel("SLM Model (Fast Lightweight Tasks — Default: phi4-mini:latest):"))
     dlg.combo_slm_model = QComboBox()
     dlg.combo_slm_model.setEditable(True)
     layout.addWidget(dlg.combo_slm_model)
@@ -102,8 +125,9 @@ def build_models_tab(dlg: Any) -> QWidget:
 
     # SearXNG Online Search & Deep Research Section
     searx_frame: QFrame = QFrame()
+    searx_frame.setObjectName("searxSettingsCard")
     searx_frame.setStyleSheet(
-        "QFrame { background-color: rgba(255, 255, 255, 0.03); "
+        "QFrame#searxSettingsCard { background-color: rgba(255, 255, 255, 0.03); "
         "border: 1px solid rgba(56, 189, 248, 0.22); border-radius: 8px; padding: 8px; }"
     )
     sx_layout: QVBoxLayout = QVBoxLayout(searx_frame)
@@ -121,7 +145,7 @@ def build_models_tab(dlg: Any) -> QWidget:
     sx_layout.addLayout(sx_hdr)
 
     dlg.toggle_searxng_enabled = ModernToggleSwitch(
-        "Enable SearXNG web search, image search, webpage reader, and Deep Research tools"
+        "Enable SearXNG web search, webpage reader, and Deep Research tools"
     )
     sx_layout.addWidget(dlg.toggle_searxng_enabled)
 
@@ -143,12 +167,14 @@ def build_models_tab(dlg: Any) -> QWidget:
     sx_note.setWordWrap(True)
     sx_note.setStyleSheet("color: #94a3b8; font-size: 11px; border: none;")
     sx_layout.addWidget(sx_note)
+
     layout.addWidget(searx_frame)
 
     # Deep Research Behavior & Tuning Parameters Section
     dr_frame: QFrame = QFrame()
+    dr_frame.setObjectName("deepResearchSettingsCard")
     dr_frame.setStyleSheet(
-        "QFrame { background-color: rgba(255, 255, 255, 0.03); "
+        "QFrame#deepResearchSettingsCard { background-color: rgba(255, 255, 255, 0.03); "
         "border: 1px solid rgba(56, 189, 248, 0.22); border-radius: 8px; padding: 8px; }"
     )
     dr_layout: QVBoxLayout = QVBoxLayout(dr_frame)

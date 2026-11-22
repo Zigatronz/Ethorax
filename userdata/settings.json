@@ -22,13 +22,12 @@
     "notification_style": "ethorax",
     "notification_sound_enabled": true,
     "chat_win_width": 1176,
-    "chat_win_height": 834,
-    "chat_win_offset_x": 624,
-    "chat_win_offset_y": 119,
+    "chat_win_height": 836,
+    "chat_win_offset_x": 246,
+    "chat_win_offset_y": 49,
     "enabled_extensions": [
         "datetime",
         "discord_bot",
-        "mediaforge_studio",
         "weather",
         "whatsapp_assist"
     ],

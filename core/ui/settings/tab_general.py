@@ -29,17 +29,22 @@ from core.ui.widgets import ModernToggleSwitch
 
 
 def build_general_tab(dlg: Any) -> QWidget:
-    # Builds General & Theme settings tab with comfortable right padding away from vertical scrollbar
+    # Builds General & Theme settings tab with ID-scoped transparency so child inputs keep their styles
     scroll: QScrollArea = QScrollArea()
+    scroll.setObjectName("generalTabScroll")
     scroll.setWidgetResizable(True)
     scroll.setFrameShape(QFrame.Shape.NoFrame)
-    scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
-    scroll.viewport().setStyleSheet("background: transparent; border: none;")
+    scroll.setStyleSheet(
+        f"QScrollArea#generalTabScroll {{ background: transparent; border: none; }}\n{MODERN_SCROLLBAR_QSS}"
+    )
+    scroll.viewport().setObjectName("generalTabViewport")
+    scroll.viewport().setStyleSheet("QWidget#generalTabViewport { background: transparent; border: none; }")
 
     widget: QWidget = QWidget()
-    widget.setStyleSheet("background: transparent;")
+    widget.setObjectName("generalTabBody")
+    widget.setStyleSheet("QWidget#generalTabBody { background: transparent; }")
     layout: QVBoxLayout = QVBoxLayout(widget)
-    layout.setContentsMargins(10, 8, 24, 12)
+    layout.setContentsMargins(10, 8, 20, 12)
     layout.setSpacing(12)
 
     # Row 1: Username & Global Hotkey

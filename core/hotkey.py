@@ -1,6 +1,7 @@
 from __future__ import annotations
 import sys
 import threading
+import time
 from typing import Optional, Dict
 from PySide6.QtCore import QObject, Signal
 from core.logger import logger
@@ -15,6 +16,9 @@ class GlobalHotkeyEngine(QObject):
         self.hotkey_str: str = hotkey_str
         self._is_running: bool = False
         self._worker_thread: Optional[threading.Thread] = None
+        self._win_thread_id: Optional[int] = None
+        self._x11_wake_target: Optional[tuple[int, int]] = None
+        self._stop_lock: threading.Lock = threading.Lock()
 
     def start(self) -> None:
         # Launches the background native event listener
@@ -29,9 +33,62 @@ class GlobalHotkeyEngine(QObject):
         self._worker_thread.start()
         logger.info(f"Global hotkey engine started for '{self.hotkey_str}'")
 
-    def stop(self) -> None:
-        # Halts the background hotkey listener
-        self._is_running = False
+    def stop(self, join_timeout: float = 1.5) -> None:
+        # Wakes the blocking OS event loop and waits for hotkey unregistration to complete
+        with self._stop_lock:
+            self._is_running = False
+            if sys.platform == "win32":
+                self._wake_windows_thread()
+            else:
+                self._wake_linux_thread()
+
+            worker: Optional[threading.Thread] = self._worker_thread
+            if worker is not None and worker.is_alive() and threading.current_thread() is not worker:
+                worker.join(timeout=join_timeout)
+            self._worker_thread = None
+
+    def _wake_windows_thread(self) -> None:
+        # Posts WM_QUIT to the Win32 hotkey thread so GetMessageW unblocks immediately
+        tid: Optional[int] = self._win_thread_id
+        if not tid:
+            return
+        try:
+            import ctypes
+            wm_quit: int = 0x0012
+            ctypes.windll.user32.PostThreadMessageW(int(tid), wm_quit, 0, 0)
+        except Exception as exc:
+            logger.debug(f"Win32 hotkey thread wake warning: {exc}")
+
+    def _wake_linux_thread(self) -> None:
+        # Sends a dummy ClientMessage to the X11 root window so disp.next_event() unblocks immediately
+        target: Optional[tuple[int, int]] = self._x11_wake_target
+        if target is None:
+            return
+        display_name, root_id = target
+        wake_disp = None
+        try:
+            import Xlib.display
+            import Xlib.X
+            import Xlib.protocol.event
+
+            wake_disp = Xlib.display.Display(display_name if display_name else None)
+            win = wake_disp.create_resource_object("window", root_id)
+            atom = wake_disp.intern_atom("ETHORAX_HOTKEY_STOP")
+            ev = Xlib.protocol.event.ClientMessage(
+                window=win,
+                client_type=atom,
+                data=(32, [0, 0, 0, 0, 0]),
+            )
+            win.send_event(ev, event_mask=Xlib.X.NoEventMask)
+            wake_disp.flush()
+        except Exception as exc:
+            logger.debug(f"Linux X11 hotkey thread wake warning: {exc}")
+        finally:
+            if wake_disp is not None:
+                try:
+                    wake_disp.close()
+                except Exception:
+                    pass
 
     def _run_listener(self) -> None:
         # Chooses the platform-specific zero-CPU hotkey mechanism
@@ -82,11 +139,24 @@ class GlobalHotkeyEngine(QObject):
         from ctypes import wintypes
 
         user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
         hotkey_id: int = 101
         modifiers, vk_code = self._parse_hotkey_windows()
+        self._win_thread_id = int(kernel32.GetCurrentThreadId())
 
-        success: int = user32.RegisterHotKey(None, hotkey_id, modifiers, vk_code)
+        # Retry briefly in case a restarting Ethorax instance is finishing UnregisterHotKey
+        success: int = 0
+        for _attempt in range(10):
+            if not self._is_running:
+                self._win_thread_id = None
+                return
+            success = user32.RegisterHotKey(None, hotkey_id, modifiers, vk_code)
+            if success:
+                break
+            time.sleep(0.1)
+
         if not success:
+            self._win_thread_id = None
             logger.error(f"Failed to register Windows global hotkey '{self.hotkey_str}'")
             return
 
@@ -94,17 +164,18 @@ class GlobalHotkeyEngine(QObject):
         wm_hotkey: int = 0x0312
 
         try:
-            # GetMessage blocks until an OS event arrives, consuming 0% CPU
+            # GetMessage blocks until an OS event or WM_QUIT arrives, consuming 0% CPU
             while self._is_running:
                 result: int = user32.GetMessageW(ctypes.byref(msg), None, 0, 0)
                 if result == 0 or result == -1:
                     break
-                if msg.message == wm_hotkey and msg.wParam == hotkey_id:
+                if msg.message == wm_hotkey and msg.wParam == hotkey_id and self._is_running:
                     self.hotkey_triggered.emit()
                 user32.TranslateMessage(ctypes.byref(msg))
                 user32.DispatchMessageW(ctypes.byref(msg))
         finally:
             user32.UnregisterHotKey(None, hotkey_id)
+            self._win_thread_id = None
             logger.info("Windows global hotkey unregistered")
 
     def _run_linux_hotkey(self) -> None:
@@ -123,6 +194,7 @@ class GlobalHotkeyEngine(QObject):
 
             disp = Xlib.display.Display()
             root = disp.screen().root
+            self._x11_wake_target = (disp.get_display_name(), int(root.id))
 
             # Parse modifier tokens and target key token from hotkey string
             parts: list[str] = [p.strip().lower() for p in self.hotkey_str.split("+") if p.strip()]
@@ -199,6 +271,8 @@ class GlobalHotkeyEngine(QObject):
             while self._is_running:
                 # Blocks on XNextEvent for 0% idle CPU utilization
                 event = disp.next_event()
+                if not self._is_running:
+                    break
                 if event.type == Xlib.X.KeyPress and event.detail == keycode:
                     self.hotkey_triggered.emit()
 
@@ -206,12 +280,12 @@ class GlobalHotkeyEngine(QObject):
             from core.dependencies import notify_missing_dependency
             notify_missing_dependency("python-xlib", feature_name="Linux X11 global hotkey listener")
             logger.warning("python-xlib not installed on Linux. Falling back to background simulated listener.")
-            import time
             while self._is_running:
-                time.sleep(1.0)
+                time.sleep(0.25)
         except Exception as exc:
             logger.error(f"Linux hotkey engine encountered error: {exc}", exc_info=True)
         finally:
+            self._x11_wake_target = None
             if disp is not None and root is not None and keycode != 0:
                 for lock_mask in lock_permutations:
                     try:

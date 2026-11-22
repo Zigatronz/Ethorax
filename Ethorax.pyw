@@ -656,13 +656,13 @@ class EthoraxApplication:
         return self.app.exec()
 
     def _spawn_restarted_instance(self) -> None:
-        # Spawns a fresh detached Ethorax app.pyw process after the single-instance lock is released
+        # Spawns a fresh detached Ethorax app.pyw process after hotkey and single-instance lock are released
         entry_script: Path = BASE_DIR / "app.pyw"
         cmd: List[str] = [sys.executable, str(entry_script)]
         try:
             if sys.platform == "win32":
-                # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
-                creation_flags: int = 0x00000008 | 0x00000200
+                # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB
+                creation_flags: int = 0x00000008 | 0x00000200 | 0x01000000
                 subprocess.Popen(
                     cmd,
                     cwd=str(BASE_DIR),
@@ -679,7 +679,6 @@ class EthoraxApplication:
             logger.info(f"Spawned replacement Ethorax process: {cmd}")
         except Exception as e:
             logger.error(f"Failed to respawn Ethorax during restart: {e}")
-
     def restart_app(self) -> None:
         # Cleanly shuts down all services and launches a fresh instance of app.pyw
         self.quit_app(restart=True)

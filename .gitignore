@@ -1,7 +1,8 @@
 /userdata/extensions
 *__pycache__*
-*.log
-/userdata/history
 /extensions/mediaforge-studio
+/userdata/history
 /userdata/memory
 /userdata/mesh
+/userdata/logs
+/userdata/tasks
