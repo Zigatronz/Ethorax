@@ -47,7 +47,8 @@ class SLMFilterWorker(QThread):
         host: str,
         port: int,
         model_name: str,
-        keep_alive: str = "10m",
+        keep_alive: str = "2m",
+        recent_context: str = "",
         parent: Optional[QObject] = None,
     ) -> None:
         super().__init__(parent)
@@ -57,46 +58,62 @@ class SLMFilterWorker(QThread):
         self.port: int = port
         self.model_name: str = model_name
         self.keep_alive: str = keep_alive
+        self.recent_context: str = str(recent_context or "").strip()
         self._is_aborted: bool = False
 
     def abort(self) -> None:
-        # Marks worker as cancelled when user keeps typing
         self._is_aborted = True
 
     def run(self) -> None:
-        # Combines manifest-driven keyword matching with fast local SLM tool filtering
+        # Tier-1 on-submit SLM group classifier: routes ambiguous prompts using compact Group IDs
         if not self.prompt.strip() or not self.tool_summaries:
             self.filter_completed.emit(self.prompt, [])
             return
 
-        keyword_matches: List[str] = tool_registry.match_keyword_tools(
+        tier0: Dict[str, Any] = tool_registry.evaluate_tier0_routing(
             prompt=self.prompt,
             tool_summaries=self.tool_summaries,
         )
+        keyword_expanded: List[str] = list(tier0.get("expanded_tools", []))
 
-        # If no dedicated Tool Filter model is configured, rely cleanly on metadata keyword matches
         if not str(self.model_name or "").strip():
-            self.filter_completed.emit(self.prompt, tool_registry.expand_tool_groups(keyword_matches))
+            self.filter_completed.emit(self.prompt, keyword_expanded)
             return
 
-        endpoint: str = f"http://{self.host}:{self.port}/api/generate"
-        tools_list_str: str = "\n".join(
-            f"- {t['name']}: {t['description']}" for t in self.tool_summaries
-        )
+        grouped_all: List[Dict[str, Any]] = tool_registry.get_all_grouped_summaries()
+        if not grouped_all:
+            self.filter_completed.emit(self.prompt, keyword_expanded)
+            return
 
+        group_lines: List[str] = []
+        valid_groups: set[str] = set()
+        valid_tools: set[str] = set()
+        for g_entry in grouped_all:
+            gid: str = str(g_entry["group"])
+            valid_groups.add(gid)
+            members: List[str] = []
+            for t in g_entry["tools"]:
+                t_name: str = str(t["name"])
+                valid_tools.add(t_name)
+                members.append(f"{t_name}: {t['description'][:70]}")
+            group_lines.append(f"- {gid} -> [{'; '.join(members)}]")
+
+        context_block: str = ""
+        if self.recent_context:
+            context_block = f"Previous Assistant Turn (for pronoun/follow-up context):\n{self.recent_context[:450]}\n\n"
+
+        endpoint: str = f"http://{self.host}:{self.port}/api/generate"
         slm_prompt: str = (
-            "You are a fast tool selector for a desktop AI assistant.\n"
-            "Given the user's current input, return ONLY a JSON array of tool names that might be useful.\n"
+            "You are a fast tool-group router for a desktop AI assistant.\n"
+            "Given the user's prompt, select ONLY the tool group IDs needed to fulfill it.\n"
             "Rules:\n"
-            "1. For personal or self-referential user questions (e.g. 'what is my name?', 'where do I live?', 'what do I like?', 'remember...'), "
-            "select 'search_memory' (or 'save_memory'/'update_memory') and do NOT select 'web_search'.\n"
-            "2. For requests asking to pull, find, show, or fetch images/photos/wallpapers from the web, select 'search_web_images'.\n"
-            "3. For attached images or PDFs, select 'analyze_image' or 'read_pdf'.\n"
-            "4. If no tools are needed, return [].\n"
-            "5. Respond strictly with a JSON list of strings and nothing else.\n\n"
-            f"Available Tools:\n{tools_list_str}\n\n"
-            f"User Input: \"{self.prompt}\"\n\n"
-            "Selected Tools JSON:"
+            "1. For personal questions about the user ('my name', 'where I live', 'remember...'), select 'memory' and NOT 'web'.\n"
+            "2. If the prompt is pure conversation, coding, math, or general knowledge needing no desktop tools, return [].\n"
+            "3. Respond strictly with a JSON array of group IDs (e.g. [\"ext:discord_bot\"]) and nothing else.\n\n"
+            f"Available Tool Groups:\n{chr(10).join(group_lines)}\n\n"
+            f"{context_block}"
+            f"User Prompt: \"{self.prompt}\"\n\n"
+            "Selected Group IDs JSON:"
         )
 
         payload: Dict[str, Any] = {
@@ -106,12 +123,15 @@ class SLMFilterWorker(QThread):
             "keep_alive": self.keep_alive,
             "options": {
                 "temperature": 0.0,
-                "num_predict": 128,
+                "num_predict": 96,
             },
         }
 
         start_time: float = time.time()
-        logger.debug(f"Running speculative SLM tool filter ({self.model_name}) for prompt: '{self.prompt[:60]}'")
+        logger.info(
+            f"[Tier-1 SLM Router] Classifying ambiguous prompt via '{self.model_name}' "
+            f"(tier0_score={tier0.get('top_score')}, prompt='{self.prompt[:70]}')"
+        )
 
         try:
             raw_data: bytes = json.dumps(payload).encode("utf-8")
@@ -121,41 +141,44 @@ class SLMFilterWorker(QThread):
                 headers={"Content-Type": "application/json"},
                 method="POST",
             )
-            with urllib.request.urlopen(req, timeout=12.0) as response:
+            with urllib.request.urlopen(req, timeout=15.0) as response:
                 if self._is_aborted:
-                    logger.debug("SLM filter request aborted after HTTP response")
+                    logger.debug("[Tier-1 SLM Router] Request aborted after HTTP response")
                     return
                 resp_json: Dict[str, Any] = json.loads(response.read().decode("utf-8"))
                 raw_text: str = str(resp_json.get("response", "")).strip()
 
-            valid_names: set[str] = {t["name"] for t in self.tool_summaries}
-            selected: List[str] = self._parse_tool_list(raw_text, valid_names)
+            selected_tokens: List[str] = self._parse_tool_list(raw_text, valid_groups | valid_tools)
+            tool_to_group, group_to_tools = tool_registry.get_tool_group_mappings()
 
-            # Merge deterministic metadata keyword matches with SLM picks, then expand by tool group
-            merged_raw: List[str] = list(selected)
-            for kw_tool in keyword_matches:
-                if kw_tool in valid_names and kw_tool not in merged_raw:
-                    merged_raw.append(kw_tool)
-            merged: List[str] = tool_registry.expand_tool_groups(merged_raw)
+            resolved_raw: List[str] = []
+            for token in selected_tokens:
+                if token in group_to_tools:
+                    resolved_raw.extend(group_to_tools[token])
+                elif token in tool_to_group:
+                    resolved_raw.append(token)
 
+            merged: List[str] = tool_registry.expand_tool_groups(resolved_raw)
             elapsed_ms: float = (time.time() - start_time) * 1000.0
-            logger.debug(
-                f"SLM Filter completed in {elapsed_ms:.1f}ms -> SLM={selected} | Keyword={keyword_matches} | GroupExpanded={merged}"
+            logger.info(
+                f"[Tier-1 SLM Router] Completed in {elapsed_ms:.0f}ms -> raw={raw_text!r} | "
+                f"selected={selected_tokens} | expanded_tools={merged}"
             )
             if not self._is_aborted:
                 self.filter_completed.emit(self.prompt, merged)
 
         except Exception as exc:
             if not self._is_aborted:
-                logger.warning(f"SLM filter error ({self.model_name}): {exc}; falling back to keyword matches.")
-                if keyword_matches:
-                    self.filter_completed.emit(self.prompt, tool_registry.expand_tool_groups(keyword_matches))
+                logger.warning(
+                    f"[Tier-1 SLM Router] Error ({self.model_name}): {exc}; falling back to Tier-0={keyword_expanded}"
+                )
+                if keyword_expanded:
+                    self.filter_completed.emit(self.prompt, keyword_expanded)
                 else:
                     self.filter_failed.emit(str(exc))
 
     def _parse_tool_list(self, raw_text: str, valid_names: set[str]) -> List[str]:
-        # Extracts JSON list of valid tool names from potentially markdown-wrapped SLM output
-        cleaned: str = re.sub(r"<think>.*?</think>", "", raw_text, flags=re.DOTALL).strip()
+        cleaned: str = re.sub(r"<think>.*?</think>", "", raw_text, flags=re.DOTALL | re.IGNORECASE).strip()
         match = re.search(r"\[[\s\S]*?\]", cleaned)
         candidate: str = match.group(0) if match else cleaned
         try:
@@ -163,8 +186,12 @@ class SLMFilterWorker(QThread):
             if isinstance(parsed, list):
                 return [str(x).strip() for x in parsed if str(x).strip() in valid_names]
         except Exception as exc:
-            logger.debug(f"SLM tool JSON parse fallback triggered: {exc}")
-        return [name for name in valid_names if re.search(rf"\b{re.escape(name)}\b", cleaned)]
+            logger.debug(f"[Tier-1 SLM Router] JSON parse fallback triggered: {exc}")
+        return [
+            name
+            for name in sorted(valid_names)
+            if re.search(rf"(?<![A-Za-z0-9_:-]){re.escape(name)}(?![A-Za-z0-9_:-])", cleaned)
+        ]
 
 
 class ToolPruneWorker(QThread):
@@ -180,7 +207,7 @@ class ToolPruneWorker(QThread):
         host: str,
         port: int,
         model_name: str,
-        keep_alive: str = "10m",
+        keep_alive: str = "2m",
         parent: Optional[QObject] = None,
     ) -> None:
         super().__init__(parent)
@@ -392,6 +419,13 @@ class ToolExtractor:
 
     def get_tool_group_mappings(self) -> Tuple[Dict[str, str], Dict[str, List[str]]]:
         return tool_registry.get_tool_group_mappings()
+
+    def evaluate_tier0_routing(
+        self,
+        prompt: str,
+        tool_summaries: Optional[List[Dict[str, str]]] = None,
+    ) -> Dict[str, Any]:
+        return tool_registry.evaluate_tier0_routing(prompt=prompt, tool_summaries=tool_summaries)
 
     def execute_tool(
         self,

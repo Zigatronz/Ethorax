@@ -88,7 +88,7 @@ def build_models_tab(dlg: Any) -> QWidget:
     dlg.combo_slm_model.setEditable(True)
     layout.addWidget(dlg.combo_slm_model)
 
-    layout.addWidget(QLabel("Tool Filtering Model (Kept Alive 10m in VRAM):"))
+    layout.addWidget(QLabel("Tier-1 Ambiguity Tool Router Model (Optional — blank uses SLM Model on ambiguous submits):"))
     dlg.combo_tool_filter_model = QComboBox()
     dlg.combo_tool_filter_model.setEditable(True)
     layout.addWidget(dlg.combo_tool_filter_model)
@@ -111,16 +111,16 @@ def build_models_tab(dlg: Any) -> QWidget:
 
     layout.addWidget(QLabel("Tool Filtering Debounce Interval (milliseconds):"))
     dlg.spin_debounce = QSpinBox()
-    dlg.spin_debounce.setRange(100, 3000)
-    dlg.spin_debounce.setSingleStep(50)
-    dlg.spin_debounce.setValue(500)
+    dlg.spin_debounce.setRange(50, 3000)
+    dlg.spin_debounce.setSingleStep(25)
+    dlg.spin_debounce.setValue(150)
     layout.addWidget(dlg.spin_debounce)
 
     layout.addWidget(QLabel("Active Tool Pruning Interval (user messages per SLM review chunk):"))
     dlg.spin_tool_prune_interval = QSpinBox()
     dlg.spin_tool_prune_interval.setRange(1, 50)
     dlg.spin_tool_prune_interval.setSingleStep(1)
-    dlg.spin_tool_prune_interval.setValue(5)
+    dlg.spin_tool_prune_interval.setValue(3)
     dlg.spin_tool_prune_interval.setToolTip(
         "Every N user messages (2N total messages), the SLM reviews the conversation chunk and deactivates irrelevant tool groups."
     )

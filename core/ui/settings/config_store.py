@@ -73,10 +73,10 @@ def get_default_settings() -> Dict[str, Any]:
         "ollama_port": 11434,
         "main_model": "qwen3:8b",
         "slm_model": "phi4-mini:latest",
-        "tool_filter_model": "allenporter/xlam:1b",
+        "tool_filter_model": "",
         "vlm_model": "moondream:latest",
-        "slm_debounce_ms": 500,
-        "tool_prune_interval": 5,
+        "slm_debounce_ms": 150,
+        "tool_prune_interval": 3,
         "global_hotkey": "Alt+Space",
         "shortcut_new_session": "Ctrl+N",
         "shortcut_next_session": "Ctrl+Tab",
@@ -173,7 +173,7 @@ def get_configured_tool_filter_model(settings: Optional[Dict[str, Any]] = None) 
     active_settings: Dict[str, Any] = settings if settings is not None else load_settings()
     if "tool_filter_model" in active_settings:
         return str(active_settings.get("tool_filter_model", "")).strip()
-    return str(get_default_settings().get("tool_filter_model", "allenporter/xlam:1b")).strip()
+    return str(get_default_settings().get("tool_filter_model", "")).strip()
 
 
 def get_configured_vlm_model(settings: Optional[Dict[str, Any]] = None) -> str:

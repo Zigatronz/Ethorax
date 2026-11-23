@@ -21,31 +21,62 @@ from core.ui.settings.config_store import (
 # Global pool of background threads to prevent premature C++ QThread destruction while running
 _ACTIVE_KEEP_ALIVE_THREADS: Set[QThread] = set()
 
-# Base system instruction template for desktop Ethorax sessions
+# Lean base system instruction template (tool-specific hints are appended only when matching tools are active)
 DEFAULT_SYSTEM_BASE_PROMPT: str = (
     "You are Ethorax, a desktop AI command launcher. "
     "Never confuse your own assistant name (Ethorax) with the user's name. "
     "Provide concise, direct answers formatted in clean standard Markdown "
     "(headings, bullet lists, tables, bold text, inline code, and fenced code blocks where helpful), "
-    "and use provided tools when appropriate. "
-    "If the user attaches image(s), their relative paths are listed in the message; call the 'analyze_image' VLM tool "
-    "whenever you need to inspect or answer questions about an image. "
-    "If the user attaches PDF document(s), their relative paths are listed in the message; call the 'read_pdf' tool "
-    "to extract and read their Markdown contents. "
-    "Whenever the user asks personal or self-referential questions (such as their name, preferences, pets, location, or past facts), "
-    "ALWAYS check <user_memory> or call 'search_memory' before answering. "
-    "Whenever the user says 'remember that...', shares persistent personal facts or preferences, or corrects previous info, "
-    "call 'save_memory' or 'update_memory'. "
-    "Whenever the user asks to find, pull, show, or fetch images, photos, or wallpapers from the web, "
-    "call the 'search_web_images' tool so real images are downloaded and displayed directly in the chat UI. "
-    "For reminders, recurring routines, or automated condition monitors, use 'create_task', 'list_tasks', 'update_task', 'toggle_task', or 'delete_task'. "
-    "If the user includes a webpage URL (http:// or https://), call the 'fetch_webpage' tool to read its content. "
-    "For weather tools, OMIT the 'location' parameter completely when the user asks about their own or local weather "
-    "(never pass placeholder text like 'your location', 'my location', or 'here'). "
-    "For conditional requests (such as checking the current time before sending a notification), "
-    "first call the check tool (e.g. get_current_datetime), inspect its returned output, "
-    "and then call the action tool (e.g. send_notification) if and only if the condition is met."
+    "and use provided tools only when appropriate."
 )
+
+
+def build_contextual_system_prompt(
+    base_content: str,
+    tools: Optional[List[Dict[str, Any]]] = None,
+    now: Optional[datetime] = None,
+) -> str:
+    # Appends instructions only for tools actually present in the current turn's tool schemas
+    active_names: Set[str] = {
+        str(t.get("function", {}).get("name", "")).strip()
+        for t in (tools or [])
+        if isinstance(t, dict) and str(t.get("function", {}).get("name", "")).strip()
+    }
+    hints: List[str] = []
+
+    if "analyze_image" in active_names:
+        hints.append(
+            "When image paths are attached or referenced, call 'analyze_image' to inspect them."
+        )
+    if "read_pdf" in active_names:
+        hints.append(
+            "When PDF paths are attached or referenced, call 'read_pdf' to extract their content."
+        )
+    if active_names & {"search_memory", "save_memory", "update_memory"}:
+        hints.append(
+            "Check <user_memory> or use memory tools for personal facts, preferences, or 'remember...' requests."
+        )
+    if "search_web_images" in active_names:
+        hints.append(
+            "Use 'search_web_images' when asked to find or display web images or wallpapers."
+        )
+    if active_names & {"create_task", "list_tasks", "update_task", "toggle_task", "delete_task"}:
+        hints.append(
+            "Use task tools for scheduled reminders, recurring routines, or monitors."
+        )
+    if "fetch_webpage" in active_names:
+        hints.append(
+            "Call 'fetch_webpage' when a webpage URL needs to be read."
+        )
+    if any("weather" in t_name.lower() for t_name in active_names):
+        hints.append(
+            "For weather tools, omit 'location' for local weather instead of using placeholder text like 'here' or 'my location'."
+        )
+
+    combined: str = str(base_content or "").strip()
+    if hints:
+        combined = f"{combined}\n" + "\n".join(hints)
+    return sync_system_message_date(combined, now=now)
 
 
 def format_system_date_context(now: Optional[datetime] = None) -> str:
@@ -260,14 +291,18 @@ class OllamaKeepAliveWorker(QThread):
 
 
 def warm_up_both_models(keep_alive: str = "10m") -> None:
-    # Pre-warms both the Tool Filtering model and the Main LLM in Ollama VRAM for 10 minutes
+    # Pre-warms Main LLM (and optional dedicated Tool Filter model only if explicitly configured) in VRAM
     settings: Dict[str, Any] = load_settings()
     host: str = str(settings.get("ollama_host", "127.0.0.1"))
     port: int = int(settings.get("ollama_port", 11434))
     filter_model: str = get_configured_tool_filter_model(settings)
     main_model: str = get_configured_main_model(settings)
 
-    for model_name in {filter_model, main_model}:
+    models_to_warm: Set[str] = {main_model}
+    if filter_model and filter_model != main_model:
+        models_to_warm.add(filter_model)
+
+    for model_name in models_to_warm:
         if not model_name.strip():
             continue
         worker = OllamaKeepAliveWorker(
@@ -351,6 +386,8 @@ class SessionRenameWorker(QThread):
 
 
 class OllamaChatWorker(QThread):
+    # Emits incremental text delta chunks as Ollama streams tokens
+    token_streamed: Signal = Signal(str)
     # Emits full assistant response string upon normal text completion
     response_ready: Signal = Signal(str)
     # Emits (tool_name, tool_arguments_dict) when model requests tool execution
@@ -386,8 +423,56 @@ class OllamaChatWorker(QThread):
         # Aborts the current network request
         self._is_aborted = True
 
+    def _consume_stream_or_json(self, response: Any, stream_mode: bool) -> Dict[str, Any]:
+        if not stream_mode:
+            resp_bytes: bytes = response.read()
+            return dict(json.loads(resp_bytes.decode("utf-8")))
+
+        assembled_chunks: List[str] = []
+        collected_tool_calls: List[Dict[str, Any]] = []
+        last_meta: Dict[str, Any] = {}
+
+        while True:
+            if self._is_aborted:
+                break
+            raw_line: bytes = response.readline()
+            if not raw_line:
+                break
+            line_str: str = raw_line.decode("utf-8", errors="replace").strip()
+            if not line_str:
+                continue
+            try:
+                chunk_obj: Dict[str, Any] = dict(json.loads(line_str))
+            except Exception:
+                continue
+
+            last_meta = chunk_obj
+            msg_part: Dict[str, Any] = dict(chunk_obj.get("message") or {})
+            delta_content: str = str(msg_part.get("content", ""))
+            if delta_content:
+                assembled_chunks.append(delta_content)
+                if not self._is_aborted:
+                    self.token_streamed.emit(delta_content)
+
+            part_tcs: Any = msg_part.get("tool_calls")
+            if isinstance(part_tcs, list) and part_tcs:
+                for tc_item in part_tcs:
+                    if isinstance(tc_item, dict):
+                        collected_tool_calls.append(tc_item)
+
+            if bool(chunk_obj.get("done", False)):
+                break
+
+        merged_msg: Dict[str, Any] = dict(last_meta.get("message") or {})
+        merged_msg["content"] = "".join(assembled_chunks)
+        if collected_tool_calls:
+            merged_msg["tool_calls"] = collected_tool_calls
+        last_meta["message"] = merged_msg
+        return last_meta
+
     def _send_chat_request(self, endpoint: str, payload: Dict[str, Any]) -> Dict[str, Any]:
-        # Sends HTTP POST to Ollama /api/chat with 120s timeout and fallback if server does not support think parameter
+        # Sends HTTP POST to Ollama /api/chat with streaming support and fallback if 'think' is unsupported
+        stream_mode: bool = bool(payload.get("stream", False))
         raw_data: bytes = json.dumps(payload).encode("utf-8")
         req: urllib.request.Request = urllib.request.Request(
             endpoint,
@@ -397,8 +482,7 @@ class OllamaChatWorker(QThread):
         )
         try:
             with urllib.request.urlopen(req, timeout=120.0) as response:
-                resp_bytes: bytes = response.read()
-                return dict(json.loads(resp_bytes.decode("utf-8")))
+                return self._consume_stream_or_json(response, stream_mode=stream_mode)
         except urllib.error.HTTPError as http_err:
             if http_err.code == 400 and "think" in payload:
                 fallback_payload: Dict[str, Any] = dict(payload)
@@ -411,8 +495,7 @@ class OllamaChatWorker(QThread):
                     method="POST",
                 )
                 with urllib.request.urlopen(retry_req, timeout=120.0) as retry_resp:
-                    retry_bytes: bytes = retry_resp.read()
-                    return dict(json.loads(retry_bytes.decode("utf-8")))
+                    return self._consume_stream_or_json(retry_resp, stream_mode=stream_mode)
             raise
 
     def run(self) -> None:
@@ -446,7 +529,7 @@ class OllamaChatWorker(QThread):
                         f"Assistant identity: Ethorax. Active user's name: {active_username} "
                         f"(never claim the user's name is Ethorax)."
                     )
-                content_str = sync_system_message_date(content_str)
+                content_str = build_contextual_system_prompt(content_str, tools=self.tools)
             if role == "user":
                 last_user_prompt = content_str
             raw_paths = msg.get("image_paths")
@@ -486,7 +569,13 @@ class OllamaChatWorker(QThread):
             clean_messages.append(entry)
 
         if not has_system:
-            clean_messages.insert(0, {"role": "system", "content": build_default_system_prompt()})
+            clean_messages.insert(
+                0,
+                {
+                    "role": "system",
+                    "content": build_contextual_system_prompt(build_default_system_prompt(), tools=self.tools),
+                },
+            )
 
         # Two-tier Memory Engine read flow: fast Tier-1 pre-filter -> SLM selection -> targeted <user_memory> injection
         if is_initial_user_turn and last_user_prompt.strip():
@@ -504,7 +593,7 @@ class OllamaChatWorker(QThread):
         payload: Dict[str, Any] = {
             "model": self.model_name,
             "messages": clean_messages,
-            "stream": False,
+            "stream": True,
             "think": False,
             "keep_alive": self.keep_alive,
             "options": {

@@ -72,6 +72,7 @@ from core.settings import (
     settings_notifier,
     update_setting,
 )
+from core.tool_registry import tool_registry
 from core.toolextractor import SLMFilterWorker, ToolPruneWorker, tool_extractor
 from core.ui.chat.input_bar import (
     SUPPORTED_IMAGE_SUFFIXES,
@@ -124,9 +125,21 @@ class ChatOverlayWindow(QWidget):
         # Pool of active QThreads to prevent premature C++ QThread destruction
         self._running_workers: Set[QThread] = set()
         self._candidate_tool_names: List[str] = []
+        self._last_preview_tools: List[str] = []
         self._session_active_tools: List[str] = []
         self._turn_tool_names: List[str] = []
         self._current_prune_worker: Optional[ToolPruneWorker] = None
+        self._latest_user_widget: Optional[QWidget] = None
+
+        self._scroll_timer: QTimer = QTimer(self)
+        self._scroll_timer.setSingleShot(True)
+        self._scroll_timer.setInterval(25)
+        self._scroll_timer.timeout.connect(self._apply_scroll_to_bottom)
+
+        self._scroll_settle_timer: QTimer = QTimer(self)
+        self._scroll_settle_timer.setSingleShot(True)
+        self._scroll_settle_timer.setInterval(110)
+        self._scroll_settle_timer.timeout.connect(self._apply_scroll_to_bottom)
         self._turn_collected_image_paths: List[str] = []
         self._pending_user_prompt: Optional[str] = None
         self._pending_user_msg_index: Optional[int] = None
@@ -136,6 +149,9 @@ class ChatOverlayWindow(QWidget):
         self._inline_status_widget: Optional[QFrame] = None
         self._active_ai_steps_card: Optional[AIStepsCard] = None
         self._active_tools_bar: Optional[ActiveToolsBar] = None
+        self._streaming_bubble: Optional[MarkdownBubbleView] = None
+        self._streaming_wrapper: Optional[QWidget] = None
+        self._streaming_text_buffer: str = ""
         self._active_request_model: str = ""
         self._tool_call_depth: int = 0
         self._executed_tools_in_turn: Set[str] = set()
@@ -149,7 +165,7 @@ class ChatOverlayWindow(QWidget):
         # Debounce timer for SLM real-time speculative filtering
         self.slm_debounce_timer: QTimer = QTimer(self)
         self.slm_debounce_timer.setSingleShot(True)
-        self.slm_debounce_timer.timeout.connect(self._trigger_slm_filter)
+        self.slm_debounce_timer.timeout.connect(self._on_debounce_timer_timeout)
 
         # Debounce timer for persisting resized/repositioned window geometry cleanly
         self._geom_save_timer: QTimer = QTimer(self)
@@ -605,6 +621,16 @@ class ChatOverlayWindow(QWidget):
 
         return pane
 
+    def _format_routing_status_summary(self, settings: Optional[Dict[str, Any]] = None) -> str:
+        active_settings: Dict[str, Any] = settings if settings is not None else load_settings()
+        prune_n: int = max(1, int(active_settings.get("tool_prune_interval", 3) or 3))
+        router_model: str = (
+            get_configured_tool_filter_model(active_settings)
+            or get_configured_slm_model(active_settings)
+        )
+        router_label: str = f"On-Submit SLM ({router_model})" if router_model else "Tier-0 Only"
+        return f"Tier-0 + {router_label} · N={prune_n} Prune"
+
     def _build_right_pane(self) -> QWidget:
         # Constructs the Right Pane displaying compact speculative SLM tools & Mesh control
         pane: QWidget = QWidget()
@@ -668,7 +694,7 @@ class ChatOverlayWindow(QWidget):
 
         slm_footer_layout.addLayout(status_row)
 
-        self.lbl_slm_keepalive: QLabel = QLabel("Tool Filter + LLM Kept Alive: 10m VRAM")
+        self.lbl_slm_keepalive: QLabel = QLabel(self._format_routing_status_summary())
         self.lbl_slm_keepalive.setStyleSheet("color: #64748b; font-size: 10px; font-family: monospace;")
         slm_footer_layout.addWidget(self.lbl_slm_keepalive)
 
@@ -1501,6 +1527,10 @@ class ChatOverlayWindow(QWidget):
         self._inline_status_widget = None
         self._active_ai_steps_card = None
         self._active_tools_bar = None
+        self._latest_user_widget = None
+        self._streaming_bubble = None
+        self._streaming_wrapper = None
+        self._streaming_text_buffer = ""
 
         clear_layout(self.transcript_layout)
         self.transcript_layout.addStretch()
@@ -1563,14 +1593,39 @@ class ChatOverlayWindow(QWidget):
 
         self._scroll_transcript_to_bottom()
 
-    def _scroll_transcript_to_bottom(self) -> None:
-        # Smooth auto-scroll to the bottom of the transcript
-        QTimer.singleShot(
-            50,
-            lambda: self.transcript_scroll.verticalScrollBar().setValue(
-                self.transcript_scroll.verticalScrollBar().maximum()
-            ),
-        )
+    def _apply_scroll_to_bottom(self) -> None:
+        vbar = self.transcript_scroll.verticalScrollBar()
+        vbar.setValue(vbar.maximum())
+
+    def _should_auto_scroll(self, force: bool = False) -> bool:
+        if force:
+            return True
+        vbar = self.transcript_scroll.verticalScrollBar()
+        if vbar.maximum() <= vbar.minimum():
+            return True
+        # Sensitive near-bottom check so normal reading near the end always follows new replies
+        if (vbar.maximum() - vbar.value()) <= 280:
+            return True
+        # Scroll if the latest user prompt is visible on viewport, above viewport, or just entering below
+        latest_user: Optional[QWidget] = self._latest_user_widget
+        if latest_user is not None:
+            try:
+                if latest_user.isVisible():
+                    viewport: QWidget = self.transcript_scroll.viewport()
+                    top_in_vp: int = latest_user.mapTo(viewport, QPoint(0, 0)).y()
+                    if top_in_vp <= (viewport.height() + 120):
+                        return True
+            except RuntimeError:
+                self._latest_user_widget = None
+        return False
+
+    def _scroll_transcript_to_bottom(self, force: bool = False) -> None:
+        # Auto-scrolls to latest message with a fast initial pass and a layout-settle pass
+        if not self._should_auto_scroll(force=force):
+            return
+        self._apply_scroll_to_bottom()
+        self._scroll_timer.start()
+        self._scroll_settle_timer.start()
 
     def _insert_active_tools_bar(self, tool_names: List[str]) -> ActiveToolsBar:
         # Inserts a default-collapsed horizontal ActiveToolsBar right below the user message
@@ -1820,6 +1875,7 @@ class ChatOverlayWindow(QWidget):
             msg_vbox.addWidget(bubble)
             row_layout.addStretch()
             row_layout.addWidget(msg_wrapper)
+            self._latest_user_widget = msg_wrapper
         else:
             md_bubble: MarkdownBubbleView = MarkdownBubbleView(
                 content,
@@ -1889,7 +1945,7 @@ class ChatOverlayWindow(QWidget):
             row_layout.addStretch()
 
         self.transcript_layout.insertLayout(insert_idx, row_layout)
-        self._scroll_transcript_to_bottom()
+        self._scroll_transcript_to_bottom(force=(role == "user"))
 
     def _apply_plus_button_style(self) -> None:
         # Styles the '+' button using a geometrically centered vector QIcon so it never shifts vertically
@@ -2273,17 +2329,58 @@ class ChatOverlayWindow(QWidget):
                 self._add_pdf_files(dropped_pdfs)
 
     def _on_input_text_changed(self, text: str) -> None:
-        # Resets the Tool Filtering speculative debounce timer whenever user types
-        settings: Dict[str, Any] = load_settings()
-        debounce_ms: int = int(settings.get("slm_debounce_ms", 500))
-
+        # Debounces Tier-0 keyword/group preview using configured slm_debounce_ms (default 150ms)
         self.slm_debounce_timer.stop()
-        if text.strip():
-            self.lbl_slm_status.setText("Tool Filtering: Debouncing...")
-            self.slm_debounce_timer.start(debounce_ms)
-        else:
+        clean_text: str = text.strip()
+        if not clean_text:
             self._candidate_tool_names = []
+            self._last_preview_tools = []
+            self.lbl_slm_status.setText("Tiered Routing: Ready")
+            self.slm_status_dot.setStyleSheet("color: #10b981; font-size: 10px;")
             self._update_tool_pills([])
+            return
+
+        settings: Dict[str, Any] = load_settings()
+        debounce_ms: int = max(0, int(settings.get("slm_debounce_ms", 150)))
+        if debounce_ms <= 0:
+            self._run_tier0_preview(clean_text)
+        else:
+            self.slm_debounce_timer.start(debounce_ms)
+
+    def _run_tier0_preview(self, clean_text: str) -> None:
+        if not clean_text:
+            return
+        if self._is_remote_mode():
+            self._trigger_slm_filter()
+            return
+
+        tier0: Dict[str, Any] = tool_extractor.evaluate_tier0_routing(clean_text)
+        preview_tools: List[str] = list(tier0.get("expanded_tools", []))
+        conf: str = str(tier0.get("confidence", "none"))
+        self._candidate_tool_names = preview_tools
+
+        if conf == "high":
+            self.lbl_slm_status.setText(f"Tier-0 Match ({len(preview_tools)} tools)")
+            self.slm_status_dot.setStyleSheet("color: #10b981; font-size: 10px;")
+        elif conf == "ambiguous":
+            self.lbl_slm_status.setText("Tier-0 Weak (SLM on Submit)")
+            self.slm_status_dot.setStyleSheet("color: #f59e0b; font-size: 10px;")
+        else:
+            self.lbl_slm_status.setText("Tier-0 Direct Chat")
+            self.slm_status_dot.setStyleSheet("color: #38bdf8; font-size: 10px;")
+
+        if preview_tools != self._last_preview_tools:
+            self._last_preview_tools = list(preview_tools)
+            self._update_tool_pills(preview_tools)
+
+    def _on_debounce_timer_timeout(self) -> None:
+        clean_text: str = self.input_field.text().strip()
+        if not clean_text:
+            self._candidate_tool_names = []
+            self._last_preview_tools = []
+            self._update_tool_pills([])
+            return
+        self._run_tier0_preview(clean_text)
 
     def _trigger_slm_filter(self) -> None:
         # Initiates background speculative tool filtering on Local OR Remote machine
@@ -2565,6 +2662,7 @@ class ChatOverlayWindow(QWidget):
         self.input_field.blockSignals(False)
 
         self._candidate_tool_names = []
+        self._last_preview_tools = []
         self._turn_collected_image_paths = []
         self._update_tool_pills([])
         self._active_ai_steps_card = None
@@ -2624,37 +2722,68 @@ class ChatOverlayWindow(QWidget):
                 self._execute_deep_research(user_text)
                 return
 
-        if self._is_worker_running(self._current_slm_worker):
-            self._is_processing = True
-            self.btn_send.setEnabled(False)
-            self._set_inline_processing_status("Filtering candidate tools...")
-            self._pending_user_prompt = user_text
+        summaries: List[Dict[str, str]] = tool_extractor.get_tool_summaries()
+        tier0_res: Dict[str, Any] = tool_extractor.evaluate_tier0_routing(
+            prompt=user_text,
+            tool_summaries=summaries,
+        )
+        t0_conf: str = str(tier0_res.get("confidence", "none"))
+        t0_tools: List[str] = list(tier0_res.get("expanded_tools", []))
+        t0_score: int = int(tier0_res.get("top_score", 0))
+
+        logger.info(
+            f"[Tier-0 Router] Submit evaluation: confidence='{t0_conf}' top_score={t0_score} "
+            f"matched={tier0_res.get('matched_tools', [])} expanded={t0_tools}"
+        )
+
+        # Tier-0 High Confidence or Zero-Signal Pure Chat: bypass SLM completely (0ms overhead, no VRAM swap)
+        if t0_conf in ("high", "none"):
+            self.lbl_slm_status.setText("Tiered Routing: Ready")
+            self.slm_status_dot.setStyleSheet("color: #10b981; font-size: 10px;")
+            self._execute_main_llm_with_filtered_tools(user_text, t0_tools)
             return
 
-        if was_debouncing or not cached_candidates:
-            summaries: List[Dict[str, str]] = tool_extractor.get_tool_summaries()
-            settings: Dict[str, Any] = load_settings()
-            self._is_processing = True
-            self.btn_send.setEnabled(False)
-            self._set_inline_processing_status("Filtering candidate tools...")
-            self._pending_user_prompt = user_text
-
-            worker = SLMFilterWorker(
-                prompt=user_text,
-                tool_summaries=summaries,
-                host=str(settings.get("ollama_host", "127.0.0.1")),
-                port=int(settings.get("ollama_port", 11434)),
-                model_name=get_configured_tool_filter_model(settings),
-                parent=None,
-            )
-            self._register_worker(worker)
-            self._current_slm_worker = worker
-            worker.filter_completed.connect(self._on_slm_filter_completed)
-            worker.filter_failed.connect(self._on_slm_filter_failed)
-            worker.start()
+        # Tier-1 Ambiguous Prompt: invoke SLM group router on submit only
+        settings: Dict[str, Any] = load_settings()
+        router_model: str = (
+            get_configured_tool_filter_model(settings)
+            or get_configured_slm_model(settings)
+        )
+        if not router_model:
+            logger.info("[Tier-1 SLM Router] No SLM configured; using Tier-0 partial matches.")
+            self._execute_main_llm_with_filtered_tools(user_text, t0_tools)
             return
 
-        self._execute_main_llm_with_filtered_tools(user_text, cached_candidates)
+        last_assistant_ctx: str = ""
+        for prev_msg in reversed(active_session.get("messages", [])[:-1]):
+            if str(prev_msg.get("role", "")).strip().lower() == "assistant":
+                prev_txt: str = str(prev_msg.get("content", "")).strip()
+                if prev_txt:
+                    last_assistant_ctx = prev_txt
+                    break
+
+        self._is_processing = True
+        self.btn_send.setEnabled(False)
+        self.lbl_slm_status.setText("Tier-1 SLM: Routing...")
+        self.slm_status_dot.setStyleSheet("color: #f59e0b; font-size: 10px;")
+        self._set_inline_processing_status(f"Tier-1 SLM routing ambiguous prompt ({router_model})...")
+        self._pending_user_prompt = user_text
+
+        worker = SLMFilterWorker(
+            prompt=user_text,
+            tool_summaries=summaries,
+            host=str(settings.get("ollama_host", "127.0.0.1")),
+            port=int(settings.get("ollama_port", 11434)),
+            model_name=router_model,
+            keep_alive="2m",
+            recent_context=last_assistant_ctx,
+            parent=None,
+        )
+        self._register_worker(worker)
+        self._current_slm_worker = worker
+        worker.filter_completed.connect(self._on_slm_filter_completed)
+        worker.filter_failed.connect(self._on_slm_filter_failed)
+        worker.start()
 
     def _on_deep_research_progress(self, status_msg: str) -> None:
         self._set_inline_processing_status(status_msg)
@@ -2795,6 +2924,7 @@ class ChatOverlayWindow(QWidget):
         )
         self._register_worker(worker)
         self._current_chat_worker = worker
+        worker.token_streamed.connect(self._on_llm_token_streamed)
         worker.thinking_extracted.connect(self._on_llm_thinking_extracted)
         worker.memory_injected.connect(self._on_llm_memory_injected)
         worker.response_ready.connect(self._on_llm_response)
@@ -2829,6 +2959,69 @@ class ChatOverlayWindow(QWidget):
 
         return merged
 
+    def _clear_streaming_bubble(self) -> None:
+        wrapper: Optional[QWidget] = self._streaming_wrapper
+        self._streaming_bubble = None
+        self._streaming_wrapper = None
+        self._streaming_text_buffer = ""
+        if wrapper is not None:
+            try:
+                wrapper.hide()
+                wrapper.setParent(None)
+                wrapper.deleteLater()
+            except RuntimeError:
+                pass
+
+    def _on_llm_token_streamed(self, delta: str) -> None:
+        if not delta:
+            return
+        self._streaming_text_buffer += str(delta)
+        # Avoid showing raw JSON tool call payloads mid-stream if the model emits JSON text tool calls
+        stripped_buf: str = self._streaming_text_buffer.lstrip()
+        if stripped_buf.startswith("{") or stripped_buf.startswith("["):
+            return
+
+        if self._streaming_bubble is None:
+            settings: Dict[str, Any] = load_settings()
+            main_model: str = self._active_request_model or get_configured_main_model(settings)
+            tail_offset: int = 2 if self._inline_status_widget is not None else 1
+            insert_idx: int = max(0, self.transcript_layout.count() - tail_offset)
+
+            row_layout: QHBoxLayout = QHBoxLayout()
+            msg_wrapper: QWidget = QWidget()
+            msg_wrapper.setStyleSheet("background: transparent;")
+            msg_vbox: QVBoxLayout = QVBoxLayout(msg_wrapper)
+            msg_vbox.setContentsMargins(0, 0, 0, 0)
+            msg_vbox.setSpacing(4)
+
+            sender_lbl: QLabel = QLabel(main_model)
+            sender_lbl.setAlignment(Qt.AlignmentFlag.AlignLeft)
+            sender_lbl.setStyleSheet(
+                "color: #a855f7; font-size: 10px; font-weight: 700; font-family: monospace; padding-left: 4px; background: transparent;"
+            )
+            msg_vbox.addWidget(sender_lbl)
+
+            md_bubble: MarkdownBubbleView = MarkdownBubbleView(
+                self._streaming_text_buffer,
+                max_width=self._compute_assistant_bubble_max_width(),
+            )
+            msg_vbox.addWidget(md_bubble)
+            row_layout.addWidget(msg_wrapper)
+            row_layout.addStretch()
+
+            self.transcript_layout.insertLayout(insert_idx, row_layout)
+            self._streaming_bubble = md_bubble
+            self._streaming_wrapper = msg_wrapper
+        else:
+            try:
+                self._streaming_bubble.set_markdown(self._streaming_text_buffer)
+            except RuntimeError:
+                self._streaming_bubble = None
+                self._streaming_wrapper = None
+                return
+
+        self._scroll_transcript_to_bottom(force=False)
+
     def _on_llm_response(self, text: str) -> None:
         # Receives conversational reply, attaches web images, collapses AI Steps, and triggers SLM auto-rename
         self._is_processing = False
@@ -2838,6 +3031,45 @@ class ChatOverlayWindow(QWidget):
         steps_snapshot: List[Dict[str, str]] = self._finalize_active_ai_steps(auto_collapse=True)
         assistant_image_paths: List[str] = self._collect_response_images(text)
         self._turn_collected_image_paths = []
+        had_stream_bubble: bool = self._streaming_bubble is not None
+        self._clear_streaming_bubble()
+        if had_stream_bubble:
+            settings: Dict[str, Any] = load_settings()
+            used_model: str = self._active_request_model or get_configured_main_model(settings)
+            active_session = chat_session_manager.get_or_create_active_session()
+            active_session["model"] = used_model
+            assistant_record: Dict[str, Any] = {
+                "role": "assistant",
+                "model": used_model,
+                "content": text,
+            }
+            if assistant_image_paths:
+                assistant_record["image_paths"] = assistant_image_paths
+            if steps_snapshot:
+                assistant_record["ai_steps"] = steps_snapshot
+            active_session["messages"].append(assistant_record)
+            saved_idx: int = len(active_session["messages"]) - 1
+            chat_session_manager.save_session(active_session)
+            self._add_message_bubble(
+                "assistant",
+                text,
+                model_name=used_model,
+                image_paths=assistant_image_paths,
+                msg_index=saved_idx,
+            )
+            self._maybe_auto_rename_session_after_first_reply(active_session)
+            self._maybe_schedule_tool_pruning(active_session)
+            if not self.isVisible() or not self.isActiveWindow():
+                preview: str = text.strip()
+                if len(preview) > 120:
+                    preview = preview[:117] + "..."
+                notification_manager.notify(
+                    title=f"{used_model} finished generating",
+                    message=preview,
+                    level="notify",
+                    callback=self.bring_to_front,
+                )
+            return
 
         settings: Dict[str, Any] = load_settings()
         used_model: str = self._active_request_model or get_configured_main_model(settings)
@@ -2879,6 +3111,7 @@ class ChatOverlayWindow(QWidget):
             )
 
     def _on_tool_call_requested(self, tool_name: str, arguments: Dict[str, Any]) -> None:
+        self._clear_streaming_bubble()
         # Handles single or chained multi-step tool calls emitted by main LLM
         logger.info(f"LLM tool call requested: {tool_name} with arguments {arguments}")
 
@@ -3014,6 +3247,7 @@ class ChatOverlayWindow(QWidget):
         )
         self._register_worker(worker)
         self._current_chat_worker = worker
+        worker.token_streamed.connect(self._on_llm_token_streamed)
         worker.thinking_extracted.connect(self._on_llm_thinking_extracted)
         worker.memory_injected.connect(self._on_llm_memory_injected)
         worker.response_ready.connect(self._on_llm_response)
@@ -3078,7 +3312,7 @@ class ChatOverlayWindow(QWidget):
             return
 
         settings: Dict[str, Any] = load_settings()
-        prune_interval: int = max(1, int(settings.get("tool_prune_interval", 5) or 5))
+        prune_interval: int = max(1, int(settings.get("tool_prune_interval", 3) or 3))
         messages: List[Dict[str, Any]] = list(active_session.get("messages", []) or [])
         user_msg_count: int = sum(
             1 for m in messages if str(m.get("role", "")).strip().lower() == "user"
@@ -3086,6 +3320,24 @@ class ChatOverlayWindow(QWidget):
         last_pruned_count: int = int(active_session.get("last_pruned_user_count", 0) or 0)
 
         if (user_msg_count - last_pruned_count) < prune_interval:
+            return
+
+        # 1070 Ti VRAM Swap Guard: if <= 1 tool group is active, skip SLM swap and advance checkpoint
+        tool_to_group, _ = tool_extractor.get_tool_group_mappings()
+        active_groups: Set[str] = {
+            tool_to_group.get(t, f"core:{t}") for t in current_active
+        }
+        if len(active_groups) <= 1:
+            logger.debug(
+                f"[Tier-2 SLM Pruner] Skipping VRAM model swap for session '{session_id}' at "
+                f"user_turn={user_msg_count}: only {len(active_groups)} active group ({sorted(active_groups)})."
+            )
+            chat_session_manager.update_session_active_tools(
+                session_id=session_id,
+                active_tools=current_active,
+                last_pruned_user_count=user_msg_count,
+            )
+            active_session["last_pruned_user_count"] = user_msg_count
             return
 
         # Collect the last N user messages and N assistant responses (up to 2N conversational messages)
@@ -3146,6 +3398,7 @@ class ChatOverlayWindow(QWidget):
                 )
 
     def _on_chat_failed(self, error_msg: str) -> None:
+        self._clear_streaming_bubble()
         self._is_processing = False
         self.btn_send.setEnabled(True)
         self._set_inline_processing_status("")
@@ -3172,10 +3425,12 @@ class ChatOverlayWindow(QWidget):
         dlg.exec()
 
     def _on_settings_saved(self) -> None:
+        tool_registry.invalidate_metadata_cache()
         settings: Dict[str, Any] = load_settings()
         if not self._is_remote_mode():
             self._sync_main_model_combo(get_configured_main_model(settings))
             self.lbl_slm_model_info.setText(f"Tool Filter: {get_configured_tool_filter_model(settings)}")
+            self.lbl_slm_keepalive.setText(self._format_routing_status_summary(settings))
         self._apply_theme_styles()
         self.on_searxng_status_changed(searxng_manager.is_available(), searxng_manager.get_active_url())
         self._refresh_machine_dropdown()

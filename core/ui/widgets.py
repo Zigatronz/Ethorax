@@ -396,6 +396,11 @@ class MarkdownBubbleView(QFrame):
         self._max_bubble_width = max(260, int(max_width))
         self._sync_height()
 
+    def set_markdown(self, md_text: str) -> None:
+        # Updates rendered Markdown content incrementally (used during live token streaming)
+        self._browser.setHtml(render_markdown_to_html(md_text))
+        self._sync_height()
+
     def _sync_height(self) -> None:
         # Computes exact full wrapped document height so no text is ever clipped or internally scrolled
         inner_max: int = max(200, self._max_bubble_width - (self._pad_x * 2))

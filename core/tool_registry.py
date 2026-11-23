@@ -58,6 +58,10 @@ class ToolRegistry:
     def __init__(self) -> None:
         self._core_handlers: Dict[str, ToolHandler] = {}
         self._core_ui_bound_overrides: Dict[str, bool] = {}
+        self._cached_metadata: Optional[List[Dict[str, Any]]] = None
+
+    def invalidate_metadata_cache(self) -> None:
+        self._cached_metadata = None
 
     def register_core_tool(
         self,
@@ -130,8 +134,11 @@ class ToolRegistry:
             results.append(dict(raw_tool) if include_metadata else self._strip_to_ollama_schema(raw_tool))
         return results
 
-    def get_all_tool_metadata(self) -> List[Dict[str, Any]]:
+    def get_all_tool_metadata(self, force_refresh: bool = False) -> List[Dict[str, Any]]:
         # Aggregates core tool definitions and enabled extension tool definitions with group metadata intact
+        if not force_refresh and self._cached_metadata is not None:
+            return [dict(item) for item in self._cached_metadata]
+
         combined: List[Dict[str, Any]] = []
         for raw_core in self.get_core_tool_schemas(include_metadata=True):
             item: Dict[str, Any] = dict(raw_core)
@@ -153,6 +160,8 @@ class ToolRegistry:
                     if not str(ext_item.get("group", "")).strip():
                         ext_item["group"] = ext_group
                     combined.append(ext_item)
+
+        self._cached_metadata = [dict(item) for item in combined]
         return combined
 
     def get_all_tool_schemas(self) -> List[Dict[str, Any]]:
@@ -180,23 +189,38 @@ class ToolRegistry:
         ]
 
     def get_tool_group_mappings(self) -> Tuple[Dict[str, str], Dict[str, List[str]]]:
-        # Builds (tool_to_group, group_to_tools) mappings for all currently available core & extension tools
+        # Builds (tool_to_group, group_to_tools) mappings across declared core tools and available tools
         tool_to_group: Dict[str, str] = {}
         group_to_tools: Dict[str, List[str]] = {}
+        available_names: Set[str] = set()
+
         for raw_tool in self.get_all_tool_metadata():
             func_obj: Dict[str, Any] = dict(raw_tool.get("function", {}) or {})
             name: str = str(func_obj.get("name", "")).strip()
             if not name:
                 continue
+            available_names.add(name)
             group_id: str = str(raw_tool.get("group", "")).strip() or f"core:{name}"
             tool_to_group[name] = group_id
             members: List[str] = group_to_tools.setdefault(group_id, [])
             if name not in members:
                 members.append(name)
+
+        for raw_core in self._load_raw_core_tools():
+            func_obj = dict(raw_core.get("function", {}) or {})
+            name = str(func_obj.get("name", "")).strip()
+            if not name:
+                continue
+            group_id = str(raw_core.get("group", "")).strip() or f"core:{name}"
+            tool_to_group.setdefault(name, group_id)
+            members = group_to_tools.setdefault(group_id, [])
+            if name not in members:
+                members.append(name)
+
         return tool_to_group, group_to_tools
 
     def expand_tool_groups(self, tool_names: List[str]) -> List[str]:
-        # Expands selected tool names so activating any member activates its entire sibling group
+        # Expands selected tool names to all sibling group members mapped in get_tool_group_mappings
         if not tool_names:
             return []
         tool_to_group, group_to_tools = self.get_tool_group_mappings()
@@ -208,7 +232,7 @@ class ToolRegistry:
                 continue
             group_id: str = tool_to_group[clean]
             for member in group_to_tools.get(group_id, [clean]):
-                if member not in seen:
+                if member and member not in seen:
                     seen.add(member)
                     expanded.append(member)
         return expanded
@@ -350,6 +374,114 @@ class ToolRegistry:
         scored.sort(key=lambda item: (-item[0], item[1]))
         selected: List[str] = [name for _score, name in scored[:max_tools]]
         return selected
+
+    def evaluate_tier0_routing(
+        self,
+        prompt: str,
+        tool_summaries: Optional[List[Dict[str, str]]] = None,
+        high_confidence_threshold: int = 8,
+    ) -> Dict[str, Any]:
+        # Tier-0 zero-VRAM deterministic router returning confidence classification ('high', 'ambiguous', or 'none')
+        clean_prompt: str = str(prompt or "").strip().lower()
+        if not clean_prompt:
+            return {"confidence": "none", "top_score": 0, "matched_tools": [], "expanded_tools": []}
+
+        raw_tokens: List[str] = re.findall(r"[a-z0-9_]+", clean_prompt)
+        all_tokens: Set[str] = set(raw_tokens)
+        meaningful_tokens: Set[str] = {t for t in raw_tokens if t not in _STOPWORDS and len(t) >= 2}
+        has_url: bool = bool(_URL_PATTERN.search(clean_prompt))
+        has_image_attachment: bool = (
+            "[attached image" in clean_prompt or "userdata/history/attachments/img_" in clean_prompt
+        )
+        has_pdf_attachment: bool = (
+            "[attached pdf" in clean_prompt or "userdata/history/attachments/pdf_" in clean_prompt
+        )
+
+        allowed_names: Optional[Set[str]] = None
+        if tool_summaries is not None:
+            allowed_names = {
+                str(item.get("name", "")).strip()
+                for item in tool_summaries
+                if isinstance(item, dict) and str(item.get("name", "")).strip()
+            }
+
+        scored: List[Tuple[int, str]] = []
+        for raw_tool in self.get_all_tool_metadata():
+            func_obj: Dict[str, Any] = dict(raw_tool.get("function", {}) or {})
+            name: str = str(func_obj.get("name", "")).strip()
+            if not name or (allowed_names is not None and name not in allowed_names):
+                continue
+
+            score: int = 0
+            name_lower: str = name.lower()
+            if name_lower in clean_prompt:
+                score += 12
+            if has_url and name == "fetch_webpage":
+                score += 12
+            if has_image_attachment and name == "analyze_image":
+                score += 14
+            if has_pdf_attachment and name == "read_pdf":
+                score += 14
+
+            manifest_keywords: List[str] = [
+                str(k).strip().lower()
+                for k in list(raw_tool.get("keywords", []) or [])
+                if str(k).strip()
+            ]
+            for kw in manifest_keywords:
+                if " " in kw:
+                    if kw in clean_prompt:
+                        score += 6
+                elif kw in all_tokens:
+                    score += 4
+
+            name_parts: Set[str] = {p for p in name_lower.split("_") if p not in _STOPWORDS and len(p) >= 3}
+            for part in name_parts:
+                if part in meaningful_tokens:
+                    score += 3
+
+            desc_lower: str = str(func_obj.get("description", "")).lower()
+            desc_tokens: Set[str] = {
+                t for t in re.findall(r"[a-z0-9_]+", desc_lower) if t not in _STOPWORDS and len(t) >= 4
+            }
+            overlap: int = len(meaningful_tokens & desc_tokens)
+            if overlap >= 2:
+                score += min(4, overlap)
+
+            if score >= 3:
+                scored.append((score, name))
+
+        scored.sort(key=lambda item: (-item[0], item[1]))
+        top_score: int = scored[0][0] if scored else 0
+        strong_tools: List[str] = [name for s, name in scored if s >= 4][:8]
+        weak_tools: List[str] = [name for s, name in scored if s >= 3][:6]
+
+        if top_score >= high_confidence_threshold and strong_tools:
+            confidence: str = "high"
+            chosen: List[str] = strong_tools
+        elif scored:
+            confidence = "ambiguous"
+            chosen = weak_tools
+        else:
+            confidence = "none"
+            chosen = []
+
+        expanded: List[str] = self.expand_tool_groups(chosen)
+        return {
+            "confidence": confidence,
+            "top_score": top_score,
+            "matched_tools": chosen,
+            "expanded_tools": expanded,
+        }
+
+    def get_all_grouped_summaries(self) -> List[Dict[str, Any]]:
+        # Returns compact summaries for ALL available tool groups (used by Tier-1 SLM group classifier)
+        all_names: List[str] = [
+            str(t.get("function", {}).get("name", "")).strip()
+            for t in self.get_all_tool_metadata()
+            if str(t.get("function", {}).get("name", "")).strip()
+        ]
+        return self.get_grouped_tool_summaries(all_names)
 
     def execute(
         self,
