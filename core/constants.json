@@ -22,6 +22,7 @@
         "tool_filter_model": "allenporter/xlam:1b",
         "vlm_model": "moondream:latest",
         "slm_debounce_ms": 500,
+        "tool_prune_interval": 5,
         "global_hotkey": "Alt+Space",
         "shortcut_new_session": "Ctrl+N",
         "shortcut_next_session": "Ctrl+Tab",
@@ -82,6 +83,7 @@
                 "host",
                 "port"
             ],
+            "group": "settings",
             "function": {
                 "name": "get_setting",
                 "description": "Reads a specific configuration setting or all current settings in Ethorax.",
@@ -102,6 +104,7 @@
                                 "tool_filter_model",
                                 "vlm_model",
                                 "slm_debounce_ms",
+                                "tool_prune_interval",
                                 "global_hotkey",
                                 "shortcut_new_session",
                                 "shortcut_next_session",
@@ -160,6 +163,7 @@
                 "notification",
                 "debounce"
             ],
+            "group": "settings",
             "function": {
                 "name": "change_setting",
                 "description": "Modifies a system or application configuration setting in Ethorax.",
@@ -179,6 +183,7 @@
                                 "tool_filter_model",
                                 "vlm_model",
                                 "slm_debounce_ms",
+                                "tool_prune_interval",
                                 "global_hotkey",
                                 "shortcut_new_session",
                                 "shortcut_next_session",
@@ -235,6 +240,7 @@
                 "dialog",
                 "window"
             ],
+            "group": "settings",
             "function": {
                 "name": "open_settings",
                 "description": "Opens the native Ethorax settings dialog window for configuration.",
@@ -274,6 +280,7 @@
                 "addon",
                 "wizard"
             ],
+            "group": "extensions",
             "function": {
                 "name": "create_extension",
                 "description": "Launches the Ethorax Extension Creation Wizard or scaffolds a new extension from a template.",
@@ -326,6 +333,7 @@
                 "deactivate",
                 "manage"
             ],
+            "group": "extensions",
             "function": {
                 "name": "manage_extension",
                 "description": "Enables or disables a single installed Ethorax extension, or bulk-enables / bulk-disables ALL installed extensions in one call.",
@@ -366,6 +374,7 @@
                 "popup",
                 "message"
             ],
+            "group": "notifications",
             "function": {
                 "name": "send_notification",
                 "description": "Dispatches a desktop notification using the configured Ethorax KDE Neon or OS style.",
@@ -411,6 +420,7 @@
                 "conversation",
                 "fresh"
             ],
+            "group": "chat_control",
             "function": {
                 "name": "clear_chat_history",
                 "description": "Clears the active chat session context and starts a fresh conversation.",
@@ -439,6 +449,7 @@
                 "plugin",
                 "plugins"
             ],
+            "group": "extensions",
             "function": {
                 "name": "reload_extensions",
                 "description": "Reloads all installed Ethorax extensions in-place without restarting the application.",
@@ -461,6 +472,7 @@
                 "app",
                 "application"
             ],
+            "group": "restart_app",
             "function": {
                 "name": "restart_app",
                 "description": "Cleanly restarts the Ethorax desktop application.",
@@ -490,6 +502,7 @@
                 "tailscale",
                 "online"
             ],
+            "group": "mesh",
             "function": {
                 "name": "list_mesh_peers",
                 "description": "Lists all paired Peer-to-Peer Mesh Ethorax machines and their live online or offline status.",
@@ -515,6 +528,7 @@
                 "alert",
                 "send"
             ],
+            "group": "mesh",
             "function": {
                 "name": "send_remote_notification",
                 "description": "Sends an encrypted desktop toast notification to a paired remote Ethorax machine on the LAN or Tailscale mesh.",
@@ -569,6 +583,7 @@
                 "laptop",
                 "desktop"
             ],
+            "group": "mesh",
             "function": {
                 "name": "run_remote_tool",
                 "description": "Executes an allowed tool on a paired remote Ethorax machine over AES-128-GCM encrypted RPC and returns its result.",
@@ -621,6 +636,7 @@
                 "headlines",
                 "searxng"
             ],
+            "group": "web",
             "function": {
                 "name": "web_search",
                 "description": "Searches the web online via the connected SearXNG instance and returns ranked results with titles, URLs, and snippets.",
@@ -672,6 +688,7 @@
                 "meme",
                 "memes"
             ],
+            "group": "web",
             "function": {
                 "name": "search_web_images",
                 "description": "Searches the web for actual images via SearXNG, downloads verified images into Ethorax chat attachments, and displays them directly inside the chat UI.",
@@ -712,6 +729,7 @@
                 "article",
                 "summarize"
             ],
+            "group": "web",
             "function": {
                 "name": "fetch_webpage",
                 "description": "Fetches a webpage URL using curl_cffi and extracts clean readable Markdown using trafilatura.",
@@ -752,6 +770,7 @@
                 "comparison",
                 "survey"
             ],
+            "group": "web",
             "function": {
                 "name": "deep_research",
                 "description": "Runs iterative multi-step Deep Research using SearXNG, curl_cffi webpage retrieval, trafilatura Markdown extraction, and LLM synthesis to produce a cited Markdown report.",
@@ -794,6 +813,7 @@
                 "visual",
                 "inspect"
             ],
+            "group": "vision",
             "function": {
                 "name": "analyze_image",
                 "description": "Inspects an attached or local image using the configured Vision Language Model (VLM) tool and returns a detailed visual analysis answering the requested question.",
@@ -831,6 +851,7 @@
                 "previous",
                 "past"
             ],
+            "group": "sessions",
             "function": {
                 "name": "list_chat_sessions",
                 "description": "Lists saved Ethorax chat sessions with their IDs, titles, models, timestamps, and message counts.",
@@ -860,6 +881,7 @@
                 "stats",
                 "conversation"
             ],
+            "group": "sessions",
             "function": {
                 "name": "get_session_info",
                 "description": "Returns detailed metadata and summary info for a specific chat session (or the currently active session if session_id is omitted).",
@@ -893,6 +915,7 @@
                 "extract",
                 "read"
             ],
+            "group": "documents",
             "function": {
                 "name": "read_pdf",
                 "description": "Reads an attached or local PDF document and converts its content to clean Markdown using PyMuPDF4LLM.",
@@ -935,6 +958,7 @@
                 "explore",
                 "subfolders"
             ],
+            "group": "filesystem_io",
             "function": {
                 "name": "list_dir",
                 "description": "Lists files and subdirectories inside a local directory path (defaults to the Ethorax workspace root if path is omitted).",
@@ -975,6 +999,7 @@
                 "script",
                 "source"
             ],
+            "group": "filesystem_io",
             "function": {
                 "name": "read_file",
                 "description": "Reads the UTF-8 text content of a local file, with optional line range slicing and character limit.",
@@ -1020,6 +1045,7 @@
                 "text",
                 "json"
             ],
+            "group": "filesystem_io",
             "function": {
                 "name": "write_file",
                 "description": "Writes or appends UTF-8 text content to a local file on disk, creating parent directories if needed.",
@@ -1077,6 +1103,7 @@
                 "alert",
                 "every"
             ],
+            "group": "tasks",
             "function": {
                 "name": "create_task",
                 "description": "Creates a scheduled automated task, reminder, recurring calendar routine, or condition-guarded background monitor in Ethorax's Task Engine.",
@@ -1132,6 +1159,7 @@
                 "list",
                 "show"
             ],
+            "group": "tasks",
             "function": {
                 "name": "list_tasks",
                 "description": "Lists scheduled Ethorax automation tasks with their IDs, names, schedules, guard conditions, next_run timestamps, and enabled states.",
@@ -1161,6 +1189,7 @@
                 "change",
                 "reminder"
             ],
+            "group": "tasks",
             "function": {
                 "name": "update_task",
                 "description": "Updates an existing scheduled task by task_id (rename, change schedule, condition, fire_policy, process actions, or auto_disable_on_fire).",
@@ -1197,6 +1226,7 @@
                 "reminder",
                 "alarm"
             ],
+            "group": "tasks",
             "function": {
                 "name": "delete_task",
                 "description": "Deletes a scheduled task permanently from Ethorax's Task Engine.",
@@ -1229,6 +1259,7 @@
                 "turn",
                 "reminder"
             ],
+            "group": "tasks",
             "function": {
                 "name": "toggle_task",
                 "description": "Enables or disables a scheduled task by task_id and recalculates its next run time.",
@@ -1276,6 +1307,7 @@
                 "favorite",
                 "my"
             ],
+            "group": "memory",
             "function": {
                 "name": "save_memory",
                 "description": "Saves a persistent long-term user fact, preference, relationship, or context into Ethorax's Memory Engine (auto-merges if an identical topic already exists).",
@@ -1320,6 +1352,7 @@
                 "preference",
                 "remember"
             ],
+            "group": "memory",
             "function": {
                 "name": "update_memory",
                 "description": "Updates an existing long-term memory entry when facts, preferences, or details change.",
@@ -1365,6 +1398,7 @@
                 "erase",
                 "fact"
             ],
+            "group": "memory",
             "function": {
                 "name": "delete_memory",
                 "description": "Deletes a stored long-term memory entry permanently by memory_id.",
@@ -1417,6 +1451,7 @@
                 "facts",
                 "tell"
             ],
+            "group": "memory",
             "function": {
                 "name": "search_memory",
                 "description": "Searches Ethorax's long-term memory store across summaries, tags, and detailed contents using weighted multi-word ranking.",
@@ -1452,6 +1487,7 @@
                 "ethorax",
                 "app"
             ],
+            "group": "exit_app",
             "function": {
                 "name": "exit_app",
                 "description": "Gracefully terminates the Ethorax application and triggers extension deactivation.",

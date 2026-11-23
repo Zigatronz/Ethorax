@@ -131,17 +131,28 @@ class ToolRegistry:
         return results
 
     def get_all_tool_metadata(self) -> List[Dict[str, Any]]:
-        # Aggregates core tool definitions and enabled extension tool definitions with metadata intact
-        combined: List[Dict[str, Any]] = self.get_core_tool_schemas(include_metadata=True)
+        # Aggregates core tool definitions and enabled extension tool definitions with group metadata intact
+        combined: List[Dict[str, Any]] = []
+        for raw_core in self.get_core_tool_schemas(include_metadata=True):
+            item: Dict[str, Any] = dict(raw_core)
+            t_name: str = str(item.get("function", {}).get("name", "")).strip()
+            if not str(item.get("group", "")).strip() and t_name:
+                item["group"] = f"core:{t_name}"
+            combined.append(item)
+
         enabled_exts: Dict[str, Dict[str, Any]] = extension_manager.get_enabled_extensions()
-        for _ext_id, manifest in enabled_exts.items():
+        for ext_id, manifest in enabled_exts.items():
+            ext_group: str = f"ext:{ext_id}"
             for raw_tool in list(manifest.get("tools", []) or []):
                 if not isinstance(raw_tool, dict):
                     continue
                 if not self._requirements_satisfied(raw_tool):
                     continue
                 if "function" in raw_tool and "name" in raw_tool["function"]:
-                    combined.append(dict(raw_tool))
+                    ext_item: Dict[str, Any] = dict(raw_tool)
+                    if not str(ext_item.get("group", "")).strip():
+                        ext_item["group"] = ext_group
+                    combined.append(ext_item)
         return combined
 
     def get_all_tool_schemas(self) -> List[Dict[str, Any]]:
@@ -166,6 +177,69 @@ class ToolRegistry:
             schema
             for schema in self.get_all_tool_schemas()
             if schema.get("function", {}).get("name") in name_set
+        ]
+
+    def get_tool_group_mappings(self) -> Tuple[Dict[str, str], Dict[str, List[str]]]:
+        # Builds (tool_to_group, group_to_tools) mappings for all currently available core & extension tools
+        tool_to_group: Dict[str, str] = {}
+        group_to_tools: Dict[str, List[str]] = {}
+        for raw_tool in self.get_all_tool_metadata():
+            func_obj: Dict[str, Any] = dict(raw_tool.get("function", {}) or {})
+            name: str = str(func_obj.get("name", "")).strip()
+            if not name:
+                continue
+            group_id: str = str(raw_tool.get("group", "")).strip() or f"core:{name}"
+            tool_to_group[name] = group_id
+            members: List[str] = group_to_tools.setdefault(group_id, [])
+            if name not in members:
+                members.append(name)
+        return tool_to_group, group_to_tools
+
+    def expand_tool_groups(self, tool_names: List[str]) -> List[str]:
+        # Expands selected tool names so activating any member activates its entire sibling group
+        if not tool_names:
+            return []
+        tool_to_group, group_to_tools = self.get_tool_group_mappings()
+        expanded: List[str] = []
+        seen: Set[str] = set()
+        for raw_name in tool_names:
+            clean: str = str(raw_name or "").strip()
+            if not clean or clean not in tool_to_group:
+                continue
+            group_id: str = tool_to_group[clean]
+            for member in group_to_tools.get(group_id, [clean]):
+                if member not in seen:
+                    seen.add(member)
+                    expanded.append(member)
+        return expanded
+
+    def get_grouped_tool_summaries(self, tool_names: List[str]) -> List[Dict[str, Any]]:
+        # Returns structured group summaries for the given active tool names (used by SLM pruning)
+        expanded: List[str] = self.expand_tool_groups(tool_names)
+        if not expanded:
+            return []
+        expanded_set: Set[str] = set(expanded)
+        grouped: Dict[str, List[Dict[str, str]]] = {}
+        group_order: List[str] = []
+        for raw_tool in self.get_all_tool_metadata():
+            func_obj: Dict[str, Any] = dict(raw_tool.get("function", {}) or {})
+            name: str = str(func_obj.get("name", "")).strip()
+            if not name or name not in expanded_set:
+                continue
+            group_id: str = str(raw_tool.get("group", "")).strip() or f"core:{name}"
+            if group_id not in grouped:
+                grouped[group_id] = []
+                group_order.append(group_id)
+            grouped[group_id].append({
+                "name": name,
+                "description": str(func_obj.get("description", "")).strip(),
+            })
+        return [
+            {
+                "group": gid,
+                "tools": grouped[gid],
+            }
+            for gid in group_order
         ]
 
     def is_ui_bound_tool(self, tool_name: str) -> bool:

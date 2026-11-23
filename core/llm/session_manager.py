@@ -47,6 +47,8 @@ class ChatSessionManager:
             "model": current_model,
             "created_at": now_iso,
             "updated_at": now_iso,
+            "active_tools": [],
+            "last_pruned_user_count": 0,
             "messages": [
                 {
                     "role": "system",
@@ -76,6 +78,8 @@ class ChatSessionManager:
         try:
             with open(file_path, "r", encoding="utf-8") as file_handle:
                 data: Dict[str, Any] = json.load(file_handle)
+                data.setdefault("active_tools", [])
+                data.setdefault("last_pruned_user_count", 0)
                 self.active_session_id = clean_id
                 self.current_messages = data.get("messages", [])
                 logger.info(f"Loaded session '{clean_id}' ({len(self.current_messages)} messages)")
@@ -329,6 +333,8 @@ class ChatSessionManager:
             "created_at": now_iso,
             "updated_at": now_iso,
             "branched_from": clean_src,
+            "active_tools": list(src_data.get("active_tools", []) or []),
+            "last_pruned_user_count": int(src_data.get("last_pruned_user_count", 0) or 0),
             "messages": branched_messages,
         }
         self.active_session_id = new_id
@@ -338,6 +344,31 @@ class ChatSessionManager:
             f"Branched session '{clean_src}' at message index {clamped_end} -> new session '{new_id}'"
         )
         return branched_data
+
+    def update_session_active_tools(
+        self,
+        session_id: str,
+        active_tools: List[str],
+        last_pruned_user_count: Optional[int] = None,
+    ) -> bool:
+        # Atomically updates a session's persisted active_tools list on disk without changing active_session_id
+        clean_id: str = str(session_id or "").strip()
+        if not clean_id:
+            return False
+        file_path: Path = HISTORY_DIR / f"{clean_id}.json"
+        if not file_path.is_file():
+            return False
+        try:
+            with open(file_path, "r", encoding="utf-8") as fh:
+                data: Dict[str, Any] = json.load(fh)
+            data["active_tools"] = [str(t).strip() for t in (active_tools or []) if str(t).strip()]
+            if last_pruned_user_count is not None:
+                data["last_pruned_user_count"] = int(last_pruned_user_count)
+            self.save_session(data)
+            return True
+        except Exception as exc:
+            logger.error(f"Failed to update active_tools for session '{clean_id}': {exc}")
+            return False
 
     def delete_session(self, session_id: str) -> bool:
         # Removes a session file from disk, cleans up orphaned attachments, and switches active session if needed

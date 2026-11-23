@@ -2,11 +2,11 @@ from __future__ import annotations
 from pathlib import Path
 from typing import List, Optional, Set
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice, Qt, Signal
-from PySide6.QtGui import QImage, QKeyEvent, QKeySequence
+from PySide6.QtGui import QImage, QKeyEvent, QKeySequence, QResizeEvent
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
-    QGridLayout,
+    QHBoxLayout,
     QLabel,
     QLineEdit,
     QPushButton,
@@ -82,11 +82,12 @@ class ChatPromptInput(QLineEdit):
 
 
 class ActiveToolsBar(QFrame):
-    # Default-collapsed horizontal active tools bar rendered right after a submitted user prompt
+    # Default-collapsed responsive active tools bar rendered right after a submitted user prompt
     def __init__(self, tool_names: List[str], parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self._tool_names: List[str] = self._normalize_tool_names(tool_names)
         self._is_expanded: bool = False
+        self._last_layout_width: int = -1
 
         self.setObjectName("activeToolsBar")
         self.setStyleSheet(
@@ -128,10 +129,9 @@ class ActiveToolsBar(QFrame):
         self.chips_container: QWidget = QWidget()
         self.chips_container.setStyleSheet("background: transparent;")
         self.chips_container.setVisible(False)
-        self.chips_grid: QGridLayout = QGridLayout(self.chips_container)
-        self.chips_grid.setContentsMargins(0, 2, 0, 2)
-        self.chips_grid.setHorizontalSpacing(6)
-        self.chips_grid.setVerticalSpacing(5)
+        self.chips_layout: QVBoxLayout = QVBoxLayout(self.chips_container)
+        self.chips_layout.setContentsMargins(0, 2, 0, 2)
+        self.chips_layout.setSpacing(5)
         outer.addWidget(self.chips_container)
 
         self._rebuild_chips()
@@ -139,7 +139,6 @@ class ActiveToolsBar(QFrame):
 
     @staticmethod
     def _normalize_tool_names(tool_names: List[str]) -> List[str]:
-        # Ensures tool names are always a clean list of non-empty strings (never split character-by-character)
         if isinstance(tool_names, str):
             cleaned: str = tool_names.strip()
             return [cleaned] if cleaned else []
@@ -148,8 +147,8 @@ class ActiveToolsBar(QFrame):
         return []
 
     def set_tools(self, tool_names: List[str]) -> None:
-        # Updates active tool pills dynamically (e.g. when analyze_image or read_pdf is auto-attached)
         self._tool_names = self._normalize_tool_names(tool_names)
+        self._last_layout_width = -1
         self._rebuild_chips()
         self._sync_header()
 
@@ -161,29 +160,62 @@ class ActiveToolsBar(QFrame):
         else:
             self.btn_toggle.setText(f"{arrow} Active Tools ({count})")
 
+    def _build_chip_label(self, t_name: str, max_chip_w: int) -> QLabel:
+        chip: QLabel = QLabel(t_name, self.chips_container)
+        chip.setMaximumWidth(max(90, max_chip_w))
+        chip.setToolTip(t_name)
+        chip.setStyleSheet(
+            "background-color: rgba(14, 165, 233, 0.16); color: #7dd3fc; "
+            "border: 1px solid rgba(56, 189, 248, 0.35); border-radius: 5px; "
+            "padding: 2px 7px; font-size: 10px; font-weight: 600; font-family: monospace;"
+        )
+        return chip
+
     def _rebuild_chips(self) -> None:
-        clear_layout(self.chips_grid)
+        clear_layout(self.chips_layout)
         if not self._tool_names:
-            empty_lbl: QLabel = QLabel("No tools injected for this turn.")
+            empty_lbl: QLabel = QLabel("No tools injected for this turn.", self.chips_container)
             empty_lbl.setStyleSheet("color: #64748b; font-size: 10px; font-style: italic; background: transparent;")
-            self.chips_grid.addWidget(empty_lbl, 0, 0)
+            self.chips_layout.addWidget(empty_lbl)
             return
 
-        # Arrange tool chips horizontally across compact rows (4 per row)
-        cols_per_row: int = 4
-        for idx, t_name in enumerate(self._tool_names):
-            chip: QLabel = QLabel(t_name)
-            chip.setStyleSheet(
-                "background-color: rgba(14, 165, 233, 0.16); color: #7dd3fc; "
-                "border: 1px solid rgba(56, 189, 248, 0.35); border-radius: 5px; "
-                "padding: 2px 7px; font-size: 10px; font-weight: 600; font-family: monospace;"
-            )
-            row_i: int = idx // cols_per_row
-            col_i: int = idx % cols_per_row
-            self.chips_grid.addWidget(chip, row_i, col_i, Qt.AlignmentFlag.AlignLeft)
-        self.chips_grid.setColumnStretch(cols_per_row, 1)
+        avail_w: int = self.chips_container.width()
+        if avail_w <= 40:
+            avail_w = max(260, self.width() - 24)
+        avail_w = max(180, avail_w)
+
+        spacing_h: int = 6
+        current_row: Optional[QHBoxLayout] = None
+        current_row_w: int = 0
+
+        for t_name in self._tool_names:
+            chip: QLabel = self._build_chip_label(t_name, avail_w)
+            chip_w: int = max(48, chip.sizeHint().width())
+            if current_row is None or (current_row_w > 0 and current_row_w + spacing_h + chip_w > avail_w):
+                if current_row is not None:
+                    current_row.addStretch()
+                current_row = QHBoxLayout()
+                current_row.setContentsMargins(0, 0, 0, 0)
+                current_row.setSpacing(spacing_h)
+                self.chips_layout.addLayout(current_row)
+                current_row_w = 0
+            current_row.addWidget(chip)
+            current_row_w += (spacing_h if current_row_w > 0 else 0) + chip_w
+
+        if current_row is not None:
+            current_row.addStretch()
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        new_w: int = max(0, self.width() - 24)
+        if self._is_expanded and abs(new_w - self._last_layout_width) >= 12:
+            self._last_layout_width = new_w
+            self._rebuild_chips()
 
     def _toggle_expand(self) -> None:
         self._is_expanded = not self._is_expanded
         self.chips_container.setVisible(self._is_expanded)
+        if self._is_expanded:
+            self._last_layout_width = max(0, self.width() - 24)
+            self._rebuild_chips()
         self._sync_header()

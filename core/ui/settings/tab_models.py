@@ -116,6 +116,16 @@ def build_models_tab(dlg: Any) -> QWidget:
     dlg.spin_debounce.setValue(500)
     layout.addWidget(dlg.spin_debounce)
 
+    layout.addWidget(QLabel("Active Tool Pruning Interval (user messages per SLM review chunk):"))
+    dlg.spin_tool_prune_interval = QSpinBox()
+    dlg.spin_tool_prune_interval.setRange(1, 50)
+    dlg.spin_tool_prune_interval.setSingleStep(1)
+    dlg.spin_tool_prune_interval.setValue(5)
+    dlg.spin_tool_prune_interval.setToolTip(
+        "Every N user messages (2N total messages), the SLM reviews the conversation chunk and deactivates irrelevant tool groups."
+    )
+    layout.addWidget(dlg.spin_tool_prune_interval)
+
     # SearXNG Online Search & Deep Research Section
     searx_frame: QFrame = QFrame()
     searx_frame.setObjectName("searxSettingsCard")

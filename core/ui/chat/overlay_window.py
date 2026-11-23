@@ -63,6 +63,7 @@ from core.settings import (
     SettingsDialog,
     get_app_metadata,
     get_configured_main_model,
+    get_configured_slm_model,
     get_configured_tool_filter_model,
     get_configured_vlm_model,
     get_os_username,
@@ -71,7 +72,7 @@ from core.settings import (
     settings_notifier,
     update_setting,
 )
-from core.toolextractor import SLMFilterWorker, tool_extractor
+from core.toolextractor import SLMFilterWorker, ToolPruneWorker, tool_extractor
 from core.ui.chat.input_bar import (
     SUPPORTED_IMAGE_SUFFIXES,
     SUPPORTED_PDF_SUFFIXES,
@@ -123,7 +124,9 @@ class ChatOverlayWindow(QWidget):
         # Pool of active QThreads to prevent premature C++ QThread destruction
         self._running_workers: Set[QThread] = set()
         self._candidate_tool_names: List[str] = []
+        self._session_active_tools: List[str] = []
         self._turn_tool_names: List[str] = []
+        self._current_prune_worker: Optional[ToolPruneWorker] = None
         self._turn_collected_image_paths: List[str] = []
         self._pending_user_prompt: Optional[str] = None
         self._pending_user_msg_index: Optional[int] = None
@@ -196,6 +199,8 @@ class ChatOverlayWindow(QWidget):
                 self._current_chat_worker = None
             if self._current_research_worker is worker:
                 self._current_research_worker = None
+            if self._current_prune_worker is worker:
+                self._current_prune_worker = None
             self._running_workers.discard(worker)
             try:
                 worker.deleteLater()
@@ -850,10 +855,12 @@ class ChatOverlayWindow(QWidget):
 
         if settings.get("new_chat_on_open", False):
             session_data: Dict[str, Any] = chat_session_manager.get_or_create_fresh_empty_session()
-            self._render_transcript(session_data)
         else:
             session_data = chat_session_manager.get_or_create_active_session()
-            self._render_transcript(session_data)
+        self._session_active_tools = tool_extractor.expand_tool_groups(
+            list(session_data.get("active_tools", []) or [])
+        )
+        self._render_transcript(session_data)
 
         self._refresh_session_list()
 
@@ -884,9 +891,12 @@ class ChatOverlayWindow(QWidget):
         self._sync_main_model_combo(get_configured_main_model(settings))
         self.lbl_slm_model_info.setText(f"Tool Filter: {get_configured_tool_filter_model(settings)}")
         session_data: Dict[str, Any] = chat_session_manager.get_or_create_active_session()
+        self._session_active_tools = tool_extractor.expand_tool_groups(
+            list(session_data.get("active_tools", []) or [])
+        )
         logger.debug(
             f"Refreshed local Chat GUI view (session='{session_data.get('id', '')}', "
-            f"messages={len(session_data.get('messages', []))})"
+            f"messages={len(session_data.get('messages', []))}, active_tools={len(self._session_active_tools)})"
         )
         self._render_transcript(session_data)
         self._refresh_session_list()
@@ -910,9 +920,13 @@ class ChatOverlayWindow(QWidget):
             self._sync_main_model_combo(get_configured_main_model(settings))
             self.lbl_slm_model_info.setText(f"Tool Filter: {get_configured_tool_filter_model(settings)}")
             fresh_session: Dict[str, Any] = chat_session_manager.get_or_create_fresh_empty_session()
+            self._session_active_tools = tool_extractor.expand_tool_groups(
+                list(fresh_session.get("active_tools", []) or [])
+            )
             self._render_transcript(fresh_session)
             self._refresh_session_list()
             self.input_field.clear()
+            self._update_tool_pills([])
             self._refresh_machine_dropdown()
             created_fresh = True
 
@@ -1433,8 +1447,13 @@ class ChatOverlayWindow(QWidget):
         logger.debug(f"Switching active view to session '{session_id}'")
         session_data: Optional[Dict[str, Any]] = chat_session_manager.load_session(session_id)
         if session_data is not None:
+            self._session_active_tools = tool_extractor.expand_tool_groups(
+                list(session_data.get("active_tools", []) or [])
+            )
+            self._candidate_tool_names = []
             self._render_transcript(session_data)
             self._refresh_session_list()
+            self._update_tool_pills([])
 
     def _create_new_session(self) -> None:
         # Creates a new conversation on Local or Remote machine and renders it
@@ -1463,8 +1482,11 @@ class ChatOverlayWindow(QWidget):
             return
 
         new_data: Dict[str, Any] = chat_session_manager.create_new_session()
+        self._session_active_tools = []
+        self._candidate_tool_names = []
         self._render_transcript(new_data)
         self._refresh_session_list()
+        self._update_tool_pills([])
         self.input_field.clear()
         self.input_field.setFocus()
 
@@ -1617,8 +1639,13 @@ class ChatOverlayWindow(QWidget):
             )
             return
 
+        self._session_active_tools = tool_extractor.expand_tool_groups(
+            list(branched.get("active_tools", []) or [])
+        )
+        self._candidate_tool_names = []
         self._render_transcript(branched)
         self._refresh_session_list()
+        self._update_tool_pills([])
         self.input_field.setFocus()
         notification_manager.notify(
             title="Conversation Branched",
@@ -2374,7 +2401,17 @@ class ChatOverlayWindow(QWidget):
                 all_summaries = tool_extractor.get_tool_summaries()
 
             is_querying: bool = bool(self.input_field.text().strip())
-            active_set: Set[str] = set(active_tool_names) if is_querying else set()
+            persisted_set: Set[str] = (
+                set(tool_extractor.expand_tool_groups(self._session_active_tools))
+                if not self._is_remote_mode()
+                else set()
+            )
+            candidate_set: Set[str] = (
+                set(tool_extractor.expand_tool_groups(active_tool_names))
+                if (is_querying and not self._is_remote_mode())
+                else (set(active_tool_names) if is_querying else set())
+            )
+            active_set: Set[str] = persisted_set | candidate_set
 
             self.lbl_tools_count.setText(f"{len(active_set)}/{len(all_summaries)} active")
 
@@ -2433,8 +2470,14 @@ class ChatOverlayWindow(QWidget):
                     )
                 title_row.addWidget(name_lbl, 1)
 
+                if name in candidate_set:
+                    badge_text: str = "ACTIVE"
+                elif name in persisted_set:
+                    badge_text = "PERSISTED"
+                else:
+                    badge_text = "PASSIVE" if not is_querying else "IDLE"
                 badge_lbl: QLabel = QLabel(
-                    "ACTIVE" if is_active else ("PASSIVE" if not is_querying else "IDLE"),
+                    badge_text,
                     pill_card,
                 )
                 badge_lbl.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
@@ -2705,11 +2748,21 @@ class ChatOverlayWindow(QWidget):
         session_has_images: bool = any(bool(m.get("image_paths")) for m in history_messages)
         session_has_pdfs: bool = any(bool(m.get("pdf_paths")) for m in history_messages)
 
-        effective_tools: List[str] = list(tool_names)
-        if session_has_images and "analyze_image" not in effective_tools:
-            effective_tools.append("analyze_image")
-        if session_has_pdfs and "read_pdf" not in effective_tools:
-            effective_tools.append("read_pdf")
+        persisted_tools: List[str] = list(
+            self._session_active_tools or active_session.get("active_tools", []) or []
+        )
+        merged_raw_tools: List[str] = list(persisted_tools)
+        for t_name in tool_names:
+            if t_name not in merged_raw_tools:
+                merged_raw_tools.append(t_name)
+        if session_has_images and "analyze_image" not in merged_raw_tools:
+            merged_raw_tools.append("analyze_image")
+        if session_has_pdfs and "read_pdf" not in merged_raw_tools:
+            merged_raw_tools.append("read_pdf")
+
+        effective_tools: List[str] = tool_extractor.expand_tool_groups(merged_raw_tools)
+        self._session_active_tools = list(effective_tools)
+        active_session["active_tools"] = list(effective_tools)
 
         self._turn_tool_names = list(effective_tools)
         self._active_tools_bar = self._insert_active_tools_bar(effective_tools)
@@ -2719,7 +2772,8 @@ class ChatOverlayWindow(QWidget):
             and history_messages[self._pending_user_msg_index].get("role") == "user"
         ):
             history_messages[self._pending_user_msg_index]["active_tools"] = list(effective_tools)
-            chat_session_manager.save_session(active_session)
+        chat_session_manager.save_session(active_session)
+        self._update_tool_pills([])
 
         settings: Dict[str, Any] = load_settings()
         selected_model: str = get_configured_main_model(settings)
@@ -2811,6 +2865,7 @@ class ChatOverlayWindow(QWidget):
             msg_index=saved_idx,
         )
         self._maybe_auto_rename_session_after_first_reply(active_session)
+        self._maybe_schedule_tool_pruning(active_session)
 
         if not self.isVisible() or not self.isActiveWindow():
             preview: str = text.strip()
@@ -3007,6 +3062,88 @@ class ChatOverlayWindow(QWidget):
                 level="notify",
                 callback=self.bring_to_front,
             )
+
+    def _maybe_schedule_tool_pruning(self, active_session: Dict[str, Any]) -> None:
+        # Every N user messages (2N user+assistant messages), dispatches background SLM pruning of unreasonable tool groups
+        if self._is_remote_mode():
+            return
+        session_id: str = str(active_session.get("id", "")).strip()
+        if not session_id:
+            return
+
+        current_active: List[str] = tool_extractor.expand_tool_groups(
+            list(active_session.get("active_tools", self._session_active_tools) or [])
+        )
+        if not current_active:
+            return
+
+        settings: Dict[str, Any] = load_settings()
+        prune_interval: int = max(1, int(settings.get("tool_prune_interval", 5) or 5))
+        messages: List[Dict[str, Any]] = list(active_session.get("messages", []) or [])
+        user_msg_count: int = sum(
+            1 for m in messages if str(m.get("role", "")).strip().lower() == "user"
+        )
+        last_pruned_count: int = int(active_session.get("last_pruned_user_count", 0) or 0)
+
+        if (user_msg_count - last_pruned_count) < prune_interval:
+            return
+
+        # Collect the last N user messages and N assistant responses (up to 2N conversational messages)
+        convo_messages: List[Dict[str, Any]] = [
+            m
+            for m in messages
+            if str(m.get("role", "")).strip().lower() in ("user", "assistant")
+            and str(m.get("content", "")).strip()
+        ]
+        chunk_size: int = prune_interval * 2
+        message_chunk: List[Dict[str, Any]] = convo_messages[-chunk_size:]
+        if not message_chunk:
+            return
+
+        slm_model: str = get_configured_slm_model(settings) or get_configured_main_model(settings)
+        if not slm_model:
+            return
+
+        logger.debug(
+            f"Scheduling background SLM tool pruning for session '{session_id}' at user_msg_count={user_msg_count} "
+            f"(interval={prune_interval}, chunk_messages={len(message_chunk)}, active_tools={current_active})"
+        )
+        p_worker: ToolPruneWorker = ToolPruneWorker(
+            session_id=session_id,
+            message_chunk=message_chunk,
+            active_tools=current_active,
+            processed_user_count=user_msg_count,
+            host=str(settings.get("ollama_host", "127.0.0.1")),
+            port=int(settings.get("ollama_port", 11434)),
+            model_name=slm_model,
+            parent=None,
+        )
+        self._register_worker(p_worker)
+        self._current_prune_worker = p_worker
+        p_worker.prune_completed.connect(self._on_tool_prune_completed)
+        p_worker.start()
+
+    def _on_tool_prune_completed(
+        self,
+        session_id: str,
+        remaining_tools: List[str],
+        dropped_tools: List[str],
+        processed_user_count: int,
+    ) -> None:
+        # Persists pruned active_tools to disk and refreshes Right Pane pills if still on that session
+        clean_remaining: List[str] = tool_extractor.expand_tool_groups(list(remaining_tools or []))
+        chat_session_manager.update_session_active_tools(
+            session_id=session_id,
+            active_tools=clean_remaining,
+            last_pruned_user_count=processed_user_count,
+        )
+        if not self._is_remote_mode() and chat_session_manager.active_session_id == session_id:
+            self._session_active_tools = list(clean_remaining)
+            self._update_tool_pills(self._candidate_tool_names)
+            if dropped_tools:
+                logger.info(
+                    f"Session '{session_id}' pruned unreasonable tools: {dropped_tools} -> active: {clean_remaining}"
+                )
 
     def _on_chat_failed(self, error_msg: str) -> None:
         self._is_processing = False

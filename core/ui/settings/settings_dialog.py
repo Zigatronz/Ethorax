@@ -926,6 +926,7 @@ class SettingsDialog(QDialog):
         self.combo_vlm_model.setCurrentText(vlm_model)
 
         self.spin_debounce.setValue(int(settings.get("slm_debounce_ms", 500)))
+        self.spin_tool_prune_interval.setValue(int(settings.get("tool_prune_interval", 5)))
         self.spin_ql_max.setValue(int(settings.get("quick_launch_max_suggestions", 5)))
         self.spin_splash_duration.setValue(int(settings.get("startup_splash_duration_ms", 1000)))
 
@@ -994,6 +995,7 @@ class SettingsDialog(QDialog):
         current["tool_filter_model"] = self.combo_tool_filter_model.currentText().strip()
         current["vlm_model"] = self.combo_vlm_model.currentText().strip()
         current["slm_debounce_ms"] = self.spin_debounce.value()
+        current["tool_prune_interval"] = self.spin_tool_prune_interval.value()
         current["quick_launch_max_suggestions"] = self.spin_ql_max.value()
 
         searx_enabled: bool = self.toggle_searxng_enabled.isChecked()
