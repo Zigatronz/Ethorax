@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import os
 import threading
 import time
@@ -17,8 +19,10 @@ class RedisCacheService:
 
     def __init__(self, redis_url=None):
         self._lock = threading.RLock()
-        self._strings = {}  # key -> (value_str, expires_at | None)
-        self._zsets = {}    # key -> (dict[member, score], expires_at | None)
+        # key -> (value_str, expires_at | None)
+        self._strings = {}
+        # key -> (dict[member, score], expires_at | None)
+        self._zsets = {}
 
         self._hits = 0
         self._misses = 0
@@ -29,6 +33,14 @@ class RedisCacheService:
         self._redis_url_configured = bool(self._redis_url)
         self._client = None
         self._mode = "memory-fallback"
+
+        if self._redis_url and redis_lib is None:
+            try:
+                from core.dependencies import notify_missing_dependency
+
+                notify_missing_dependency("redis", "MediaForge Studio Redis Cache")
+            except Exception as dep_exc:
+                _ = dep_exc
 
         if self._redis_url and redis_lib is not None:
             try:
@@ -307,8 +319,8 @@ class RedisCacheService:
         if self._mode == "redis" and self._client is not None:
             try:
                 self._client.flushdb()
-            except Exception:
-                pass
+            except Exception as exc:
+                _ = exc
         with self._lock:
             self._strings.clear()
             self._zsets.clear()

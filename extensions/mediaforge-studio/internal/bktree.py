@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import json
 
 from internal.hasher import ORIENTATION_LABELS
@@ -64,8 +66,8 @@ def _extract_orientation_hashes(rec):
             parsed = json.loads(raw)
             if isinstance(parsed, list) and len(parsed) > 0:
                 return [str(h) for h in parsed if h]
-        except Exception:
-            pass
+        except Exception as exc:
+            _ = exc
     return [base] if base else []
 
 

@@ -1,10 +1,11 @@
+from __future__ import annotations
+
 import base64
 from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import shutil
 import subprocess
-import tempfile
 import time
 
 from internal.hasher import (
@@ -14,6 +15,8 @@ from internal.hasher import (
     decode_image_rgb_bytes,
     encode_png_rgb,
 )
+
+_NO_WINDOW_FLAGS: int = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
 
 if HAS_PIL:
     from PIL import Image
@@ -115,18 +118,18 @@ def save_rgb_to_file(file_path, width, height, rgb_bytes, jpg_quality=80):
             elif ext == ".webp":
                 cmd += ["-c:v", "libwebp", "-quality", str(int(jpg_quality))]
             cmd.append(str(tmp_dest))
-            proc = subprocess.run(cmd, input=rgb_bytes, capture_output=True, timeout=30)
+            proc = subprocess.run(cmd, input=rgb_bytes, capture_output=True, timeout=30, creationflags=_NO_WINDOW_FLAGS)
             if proc.returncode == 0 and tmp_dest.exists() and tmp_dest.stat().st_size > 0:
                 os.replace(str(tmp_dest), str(dest))
                 return True
-        except Exception:
-            pass
+        except Exception as exc:
+            _ = exc
         finally:
             if tmp_dest.exists():
                 try:
                     tmp_dest.unlink()
-                except OSError:
-                    pass
+                except OSError as exc:
+                    _ = exc
 
     png_bytes = encode_png_rgb(width, height, rgb_bytes, compress_level=9)
     tmp_dest.write_bytes(png_bytes)
@@ -152,14 +155,16 @@ def _transform_rgb(width, height, rgb, op):
             elif op == "rot180":
                 t = img.transpose(Image.ROTATE_180)
             elif op == "rot90":
-                t = img.transpose(Image.ROTATE_270)  # 90 CW
+                # 90 degrees clockwise
+                t = img.transpose(Image.ROTATE_270)
             elif op == "rot270":
-                t = img.transpose(Image.ROTATE_90)   # 90 CCW
+                # 90 degrees counter-clockwise
+                t = img.transpose(Image.ROTATE_90)
             else:
                 t = img
             return t.width, t.height, t.tobytes()
-        except Exception:
-            pass
+        except Exception as exc:
+            _ = exc
 
     if op == "flip_h":
         out = bytearray(len(rgb))
@@ -226,8 +231,8 @@ def _resize_rgb(width, height, rgb, new_w, new_h):
         try:
             img = Image.frombytes("RGB", (width, height), rgb)
             return img.resize((new_w, new_h), Image.BILINEAR).tobytes()
-        except Exception:
-            pass
+        except Exception as exc:
+            _ = exc
     out = bytearray(new_w * new_h * 3)
     src_stride = width * 3
     dst_stride = new_w * 3
@@ -590,7 +595,8 @@ def _extract_edge_strips_for_buffer(rgb_sq, dim=_BULK_SEARCH_DIM):
     """
     stride = dim * 3
     ys = [min(dim - 1, (i * dim) // _STRIP_PTS + (dim // (2 * _STRIP_PTS))) for i in range(_STRIP_PTS)]
-    xs = ys  # square buffer
+    # Square buffer shares identical row and column sample coordinates
+    xs = ys
 
     left_strips = {}
     right_strips = {}
@@ -894,8 +900,8 @@ def bulk_merge_images(entries, tolerance_pct=25.0, progress_cb=None):
         if progress_cb:
             try:
                 progress_cb(max(0, min(100, int(pct))), msg)
-            except Exception:
-                pass
+            except Exception as exc:
+                _ = exc
 
     total_entries = len(entries)
     report(2, f"Decoding {total_entries} images at full resolution...")

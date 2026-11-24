@@ -254,6 +254,12 @@ class ExtensionManager:
             save_settings(settings)
             logger.info(f"Extension '{ext_id}' enabled in settings.")
 
+        try:
+            from core.dependencies import check_and_notify_extension_dependencies
+            check_and_notify_extension_dependencies(ext_id=ext_id, only_enabled=True)
+        except Exception as dep_exc:
+            logger.debug(f"Extension dependency check skipped for '{ext_id}': {dep_exc}")
+
         self.activate_extension(ext_id)
         return True
 
@@ -308,6 +314,11 @@ class ExtensionManager:
             ):
                 sys.modules.pop(mod_key, None)
         self.scan_extensions()
+        try:
+            from core.dependencies import check_and_notify_extension_dependencies
+            check_and_notify_extension_dependencies(only_enabled=True)
+        except Exception as dep_exc:
+            logger.debug(f"Extension dependency check skipped during reload: {dep_exc}")
         self.activate_all_enabled_extensions()
         enabled_ids: List[str] = list(self.get_enabled_extensions().keys())
         logger.info(
@@ -426,7 +437,7 @@ class ExtensionWatcher(QObject):
                     continue
                 current_folders.add(entry.name)
                 desired_dirs.add(str(entry))
-                for fname in ("extension.json", "main.py", "gui.py"):
+                for fname in ("extension.json", "main.py", "gui.py", "requirements.txt"):
                     fpath: Path = entry / fname
                     if fpath.is_file():
                         desired_files.add(str(fpath))

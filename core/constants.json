@@ -1291,6 +1291,99 @@
         },
         {
             "type": "function",
+            "ui_bound": false,
+            "requires": [],
+            "keywords": [
+                "open",
+                "ethorax",
+                "folder",
+                "directory",
+                "root",
+                "workspace",
+                "explorer",
+                "files",
+                "show"
+            ],
+            "group": "workspace_folders",
+            "function": {
+                "name": "open_ethorax_folder",
+                "description": "Opens the Ethorax root application folder in the system file manager (Windows Explorer or Linux file manager).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {},
+                    "required": []
+                }
+            }
+        },
+        {
+            "type": "function",
+            "ui_bound": false,
+            "requires": [],
+            "keywords": [
+                "open",
+                "extension",
+                "extensions",
+                "plugin",
+                "plugins",
+                "folder",
+                "directory",
+                "explorer",
+                "show"
+            ],
+            "group": "workspace_folders",
+            "function": {
+                "name": "open_extension_folder",
+                "description": "Opens the Ethorax extensions directory (or a specific extension's folder if ext_id is provided) in the system file manager.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "ext_id": {
+                            "type": "string",
+                            "description": "Optional extension ID or folder name to open directly (omit to open the main extensions/ folder)."
+                        }
+                    },
+                    "required": []
+                }
+            }
+        },
+        {
+            "type": "function",
+            "ui_bound": false,
+            "requires": [],
+            "keywords": [
+                "open",
+                "userdata",
+                "user",
+                "data",
+                "folder",
+                "directory",
+                "profile",
+                "storage",
+                "explorer",
+                "show"
+            ],
+            "group": "workspace_folders",
+            "function": {
+                "name": "open_userdata_folder",
+                "description": "Opens the Ethorax userdata directory (or an isolated extension userdata folder / subfolder) in the system file manager.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "ext_id": {
+                            "type": "string",
+                            "description": "Optional extension ID to open its isolated userdata/extensions/<ext_id> folder."
+                        },
+                        "subfolder": {
+                            "type": "string",
+                            "description": "Optional relative subfolder inside userdata (e.g., 'history', 'extensions', 'logs')."
+                        }
+                    },
+                    "required": []
+                }
+            }
+        },
+        {
+            "type": "function",
             "ui_bound": true,
             "requires": [],
             "keywords": [

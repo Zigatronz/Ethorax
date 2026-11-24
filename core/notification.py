@@ -5,7 +5,7 @@ import sys
 import threading
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
-from PySide6.QtCore import Qt, QTimer, QPoint, QRect, QSize
+from PySide6.QtCore import QObject, Qt, QTimer, QPoint, QRect, QSize, Signal
 from PySide6.QtGui import QColor, QCursor, QIcon, QMouseEvent, QEnterEvent, QPainter, QPixmap, QScreen
 from PySide6.QtWidgets import (
     QWidget,
@@ -578,14 +578,48 @@ class KDENeonNotificationCard(QWidget):
         self.deleteLater()
 
 
+class _NotificationMainThreadDispatcher(QObject):
+    dispatch_requested: Signal = Signal(object)
+
+    def __init__(self, parent: Optional[QObject] = None) -> None:
+        super().__init__(parent)
+        self.dispatch_requested.connect(self._on_dispatch, Qt.ConnectionType.QueuedConnection)
+
+    def _on_dispatch(self, callback_fn: Any) -> None:
+        if callable(callback_fn):
+            try:
+                callback_fn()
+            except Exception as exc:
+                logger.error(f"Notification main-thread dispatch error: {exc}")
+
+
 class NotificationManager:
     def __init__(self) -> None:
         self._active_cards: List[KDENeonNotificationCard] = []
         self._tray_icon: Optional[QSystemTrayIcon] = None
+        self._dispatcher: Optional[_NotificationMainThreadDispatcher] = None
+
+    def _run_on_gui_thread(self, fn: Callable[[], None]) -> None:
+        # Ensures UI widgets and tray balloons are always created on the main Qt GUI thread
+        app = QApplication.instance()
+        if app is None:
+            fn()
+            return
+        if self._dispatcher is None:
+            self._dispatcher = _NotificationMainThreadDispatcher()
+        gui_thread = app.thread()
+        if self._dispatcher.thread() != gui_thread:
+            self._dispatcher.moveToThread(gui_thread)
+        self._dispatcher.dispatch_requested.emit(fn)
 
     def set_tray_icon(self, tray_icon: QSystemTrayIcon) -> None:
-        # Registers system tray icon for OS-native notification fallback
+        # Registers system tray icon for OS-native notification fallback and binds GUI-thread dispatcher
         self._tray_icon = tray_icon
+        app = QApplication.instance()
+        if app is not None and self._dispatcher is None:
+            self._dispatcher = _NotificationMainThreadDispatcher()
+            if self._dispatcher.thread() != app.thread():
+                self._dispatcher.moveToThread(app.thread())
 
     def notify(
         self,
@@ -633,7 +667,7 @@ class NotificationManager:
                 except Exception as exc:
                     logger.warning(f"Failed to display OS tray notification: {exc}")
 
-            QTimer.singleShot(0, _dispatch_os_tray)
+            self._run_on_gui_thread(_dispatch_os_tray)
             return
 
         # Spawn KDE Neon style notification card in bottom-right corner
@@ -650,7 +684,7 @@ class NotificationManager:
             self._reposition_cards()
             card.show()
 
-        QTimer.singleShot(0, _spawn)
+        self._run_on_gui_thread(_spawn)
 
     def _on_card_closed(self, card: KDENeonNotificationCard) -> None:
         if card in self._active_cards:

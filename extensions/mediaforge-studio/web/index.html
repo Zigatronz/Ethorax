@@ -298,7 +298,7 @@
               <div class="header-btns">
                 <button type="button" id="btn-vrot-browse" class="btn-secondary pywebview-only" style="display: none;">Browse Disk Video</button>
                 <button type="button" id="btn-vrot-discard" class="btn-secondary" style="display: none;">Discard</button>
-                <button type="button" id="btn-vrot-save" class="btn-primary" style="display: none;">Save Overwrite</button>
+                <button type="button" id="btn-vrot-save" class="btn-primary" style="display: none;" title="Save rotated video as original filename and move the original video to Trash">Save &amp; Trash Original</button>
               </div>
             </div>
 
@@ -352,7 +352,7 @@
                 </div>
 
                 <div class="vrot-note mono muted" id="vrot-status-note">
-                  Mode: Lossless display matrix (-c copy, zero re-encode)
+                  Mode: Non-destructive rotation (saves _rotated, moves original to Trash, renames to original)
                 </div>
               </div>
             </div>
@@ -822,6 +822,52 @@
         <div id="dir-tree" class="dir-tree mono"></div>
         <div class="dir-footer">
           <button type="button" id="dir-close-btn" class="btn-secondary">Close</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Before/After Split View Compare Modal -->
+  <div id="split-compare-modal" class="modal-backdrop split-modal-backdrop" style="display: none;" role="dialog" aria-modal="true" aria-label="Before and After Image Split Comparison">
+    <div class="modal-card split-modal-card">
+      <div class="modal-header split-modal-header">
+        <div class="split-header-info">
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+            <div class="modal-title">Split View Compare</div>
+            <span id="split-sim-badge" class="split-badge mono"></span>
+            <span id="split-base-res" class="split-badge split-badge-muted mono"></span>
+          </div>
+          <div id="split-hint-bar" class="modal-subtitle">
+            Drag divider or click anywhere to compare &middot; &larr;/&rarr; keys to nudge &middot; Scroll wheel to zoom &middot; Esc to exit
+          </div>
+        </div>
+        <div class="header-btns split-toolbar">
+          <button type="button" id="btn-split-swap" class="btn-secondary" title="Swap Left and Right images">Swap A/B</button>
+          <div class="split-zoom-group" role="group" aria-label="Zoom controls">
+            <button type="button" id="btn-split-zoom-out" class="btn-secondary split-zoom-btn" title="Zoom Out (-)">&minus;</button>
+            <button type="button" id="btn-split-zoom-100" class="btn-secondary split-zoom-btn mono" title="Reset to 100% native pixel zoom (1:1)">100%</button>
+            <button type="button" id="btn-split-zoom-fit" class="btn-secondary split-zoom-btn" title="Fit image inside viewport">Fit</button>
+            <button type="button" id="btn-split-zoom-in" class="btn-secondary split-zoom-btn" title="Zoom In (+)">+</button>
+          </div>
+          <button type="button" id="split-close" class="btn-icon" aria-label="Close split view (Esc)">&times;</button>
+        </div>
+      </div>
+
+      <div class="split-viewport-wrap">
+        <div id="split-label-left" class="split-corner-label split-corner-left mono" title=""></div>
+        <div id="split-label-right" class="split-corner-label split-corner-right mono" title=""></div>
+
+        <div id="split-viewport" class="split-viewport" tabindex="0">
+          <div id="split-stage" class="split-stage">
+            <img id="split-img-bottom" class="split-img split-img-bottom" src="" alt="Right comparison image" draggable="false" />
+            <img id="split-img-top" class="split-img split-img-top" src="" alt="Left comparison image" draggable="false" />
+            <div id="split-divider" class="split-divider" role="slider" aria-label="Comparison split slider" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50">
+              <div class="split-divider-line"></div>
+              <div class="split-divider-handle" title="Drag left/right or use Left/Right arrow keys">
+                <span>&lt;</span><span>&gt;</span>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
     </div>

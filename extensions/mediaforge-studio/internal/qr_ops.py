@@ -1,24 +1,26 @@
+from __future__ import annotations
+
 import base64
 import os
 from pathlib import Path
 import platform
 import shutil
 import subprocess
-import tempfile
 import time
 
 from internal.hasher import decode_image_rgb, decode_image_rgb_bytes, encode_png_rgb
+from internal.settings import get_extension_userdata_dir
 
 try:
-    import qrcode  # type: ignore
+    import qrcode
     HAS_QRCODE = True
 except ImportError:
     qrcode = None
     HAS_QRCODE = False
 
 try:
-    import cv2  # type: ignore
-    import numpy as np  # type: ignore
+    import cv2
+    import numpy as np
     HAS_CV2 = True
 except ImportError:
     cv2 = None
@@ -26,13 +28,14 @@ except ImportError:
     HAS_CV2 = False
 
 try:
-    from pyzbar.pyzbar import decode as pyzbar_decode  # type: ignore
+    from pyzbar.pyzbar import decode as pyzbar_decode
     HAS_PYZBAR = True
 except ImportError:
     pyzbar_decode = None
     HAS_PYZBAR = False
 
 ZBARIMG_BIN = shutil.which("zbarimg")
+_NO_WINDOW_FLAGS: int = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
 
 
 # --- Pure-Python ISO/IEC 18004 QR Code Encoder (Versions 1-40, Byte Mode, ECC L/M/Q/H) ---
@@ -484,9 +487,11 @@ def copy_png_bytes_to_clipboard(png_bytes):
     system = platform.system().lower()
     tmp_path = None
     try:
-        with tempfile.NamedTemporaryFile(delete=False, suffix=".png") as tf:
-            tf.write(png_bytes)
-            tmp_path = tf.name
+        cache_dir: Path = get_extension_userdata_dir() / "cache"
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        tmp_file: Path = cache_dir / f".clip_qr_{int(time.time() * 1000)}_{os.getpid()}.png"
+        tmp_file.write_bytes(png_bytes)
+        tmp_path = str(tmp_file)
 
         if system == "windows":
             escaped = tmp_path.replace("'", "''")
@@ -502,6 +507,7 @@ def copy_png_bytes_to_clipboard(png_bytes):
                 capture_output=True,
                 text=True,
                 timeout=10,
+                creationflags=_NO_WINDOW_FLAGS,
             )
             if proc.returncode == 0:
                 return {"status": "success", "method": "windows-powershell"}
@@ -547,8 +553,8 @@ def copy_png_bytes_to_clipboard(png_bytes):
         if tmp_path and os.path.exists(tmp_path):
             try:
                 os.unlink(tmp_path)
-            except OSError:
-                pass
+            except OSError as exc:
+                _ = exc
 
 
 def _decode_via_node_jsqr(width, height, rgb_bytes):
@@ -585,11 +591,12 @@ def _decode_via_node_jsqr(width, height, rgb_bytes):
             input=bytes(rgba),
             capture_output=True,
             timeout=12,
+            creationflags=_NO_WINDOW_FLAGS,
         )
         if proc.returncode == 0 and proc.stdout:
             return proc.stdout.decode("utf-8", errors="replace")
-    except Exception:
-        pass
+    except Exception as exc:
+        _ = exc
     return None
 
 
@@ -614,8 +621,8 @@ def decode_qr_from_image(file_path=None, raw_bytes=None, ext=".png"):
                             "engine": "opencv",
                             "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 1),
                         }
-            except Exception:
-                pass
+            except Exception as exc:
+                _ = exc
 
         if ZBARIMG_BIN:
             try:
@@ -624,6 +631,7 @@ def decode_qr_from_image(file_path=None, raw_bytes=None, ext=".png"):
                     capture_output=True,
                     text=True,
                     timeout=10,
+                    creationflags=_NO_WINDOW_FLAGS,
                 )
                 if proc.returncode == 0 and proc.stdout.strip():
                     return {
@@ -632,8 +640,8 @@ def decode_qr_from_image(file_path=None, raw_bytes=None, ext=".png"):
                         "engine": "zbarimg",
                         "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 1),
                     }
-            except Exception:
-                pass
+            except Exception as exc:
+                _ = exc
 
         decoded_rgb = decode_image_rgb(file_path)
     elif raw_bytes:
@@ -664,7 +672,7 @@ def decode_qr_from_image(file_path=None, raw_bytes=None, ext=".png"):
 
     if HAS_PYZBAR:
         try:
-            from PIL import Image  # type: ignore
+            from PIL import Image
             pil_img = Image.frombytes("RGB", (w, h), rgb)
             res = pyzbar_decode(pil_img)
             if res:

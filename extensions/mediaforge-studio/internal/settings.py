@@ -3,7 +3,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import threading
-from typing import Any, Dict, Optional, Set, Union
+import time
+from typing import Any, Dict, List, Optional, Set, Union
 
 EXT_ID: str = "mediaforge_studio"
 
@@ -15,6 +16,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "log_level": "DEBUG",
     "rows_per_page": 30,
     "trash_directory": "trash",
+    "recent_directories": [],
 }
 
 ALLOWED_LOG_LEVELS: Set[str] = {"DEBUG", "INFO", "WARNING", "ERROR"}
@@ -43,6 +45,25 @@ def resolve_trash_dir(trash_dir_name: Optional[str] = None) -> Path:
     if candidate.is_absolute():
         return candidate
     return get_extension_userdata_dir() / candidate
+
+
+def cleanup_uploads_dir(max_age_sec: int = 86400) -> int:
+    # Purges stale uploaded temporary files inside userdata/extensions/mediaforge_studio/uploads
+    uploads_dir: Path = get_extension_userdata_dir() / "uploads"
+    if not uploads_dir.is_dir():
+        return 0
+    removed: int = 0
+    cutoff: float = time.time() - max(60, int(max_age_sec))
+    for entry in uploads_dir.iterdir():
+        if not entry.is_file():
+            continue
+        try:
+            if entry.stat().st_mtime < cutoff:
+                entry.unlink()
+                removed += 1
+        except OSError:
+            continue
+    return removed
 
 
 class SettingsManager:
@@ -98,6 +119,17 @@ class SettingsManager:
         trash_dir: str = str(raw.get("trash_directory", clean["trash_directory"])).strip()
         if trash_dir:
             clean["trash_directory"] = trash_dir
+
+        raw_recent: Any = raw.get("recent_directories", [])
+        clean_recent: List[str] = []
+        if isinstance(raw_recent, list):
+            for item in raw_recent:
+                dir_str: str = str(item or "").strip()
+                if dir_str and dir_str not in clean_recent:
+                    clean_recent.append(dir_str)
+                if len(clean_recent) >= 25:
+                    break
+        clean["recent_directories"] = clean_recent
 
         return clean
 

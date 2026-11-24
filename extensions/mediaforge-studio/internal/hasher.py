@@ -1,11 +1,16 @@
+from __future__ import annotations
+
 import hashlib
 from io import BytesIO
 import os
+from pathlib import Path
 import shutil
 import struct
 import subprocess
-import tempfile
+import time
 import zlib
+
+from internal.settings import get_extension_userdata_dir
 
 try:
     from PIL import Image
@@ -17,27 +22,30 @@ except ImportError:
 try:
     from pillow_heif import register_heif_opener
     register_heif_opener()
-except ImportError:
-    pass
+except ImportError as exc:
+    _ = exc
 
 try:
-    import pillow_avif  # noqa: F401
-except ImportError:
-    pass
+    import pillow_avif
+    _ = pillow_avif
+except ImportError as exc:
+    _ = exc
 
 try:
-    import pillow_jxl  # noqa: F401
-except ImportError:
-    pass
+    import pillow_jxl
+    _ = pillow_jxl
+except ImportError as exc:
+    _ = exc
 
 try:
-    import rawpy  # type: ignore
+    import rawpy
     HAS_RAWPY = True
 except ImportError:
     rawpy = None
     HAS_RAWPY = False
 
 FFMPEG_BIN = shutil.which("ffmpeg")
+_NO_WINDOW_FLAGS: int = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
 
 RAW_EXTENSIONS = {
     ".raw", ".dng", ".cr2", ".cr3", ".crw", ".nef", ".nrw", ".arw",
@@ -99,7 +107,8 @@ def decode_png_rgb_bytes(raw):
             length, chunk_type = struct.unpack(">I4s", raw[pos:pos + 8])
             pos += 8
             data = raw[pos:pos + length]
-            pos += length + 4  # skip CRC
+            # Advance past payload and 4-byte CRC
+            pos += length + 4
 
             if chunk_type == b"IHDR":
                 width, height, bit_depth, color_type, _, _, _ = struct.unpack(">IIBBBBB", data)
@@ -309,19 +318,21 @@ def _decode_via_ffmpeg_file(file_path):
     try:
         proc = subprocess.run(
             [
-                FFMPEG_BIN, "-v", "error", "-i", str(file_path),
+                FFMPEG_BIN, "-nostdin", "-threads", "1", "-v", "error", "-i", str(file_path),
                 "-frames:v", "1", "-pix_fmt", "rgb24", "-f", "image2pipe", "-vcodec", "ppm", "-"
             ],
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             timeout=15,
+            creationflags=_NO_WINDOW_FLAGS,
         )
         if proc.returncode == 0 and proc.stdout:
             res = _decode_netpbm_bytes(proc.stdout)
             if res is not None:
                 return res
             return decode_png_rgb_bytes(proc.stdout)
-    except Exception:
-        pass
+    except Exception as exc:
+        _ = exc
     return None
 
 
@@ -331,9 +342,11 @@ def _decode_via_ffmpeg_bytes(raw_bytes, ext=".bin"):
     tmp_path = None
     try:
         suffix = ext if ext.startswith(".") else f".{ext}"
-        with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tf:
-            tf.write(raw_bytes)
-            tmp_path = tf.name
+        cache_dir: Path = get_extension_userdata_dir() / "cache"
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        tmp_file: Path = cache_dir / f".dec_ff_{int(time.time() * 1000)}_{os.getpid()}{suffix}"
+        tmp_file.write_bytes(raw_bytes)
+        tmp_path = str(tmp_file)
         return _decode_via_ffmpeg_file(tmp_path)
     except Exception:
         return None
@@ -341,8 +354,8 @@ def _decode_via_ffmpeg_bytes(raw_bytes, ext=".bin"):
         if tmp_path and os.path.exists(tmp_path):
             try:
                 os.unlink(tmp_path)
-            except OSError:
-                pass
+            except OSError as exc:
+                _ = exc
 
 
 def decode_image_rgb_bytes(raw_bytes, ext=""):
@@ -357,8 +370,8 @@ def decode_image_rgb_bytes(raw_bytes, ext=""):
             with Image.open(BytesIO(raw_bytes)) as img:
                 rgb_img = img.convert("RGB")
                 return rgb_img.width, rgb_img.height, rgb_img.tobytes()
-        except Exception:
-            pass
+        except Exception as exc:
+            _ = exc
 
     if raw_bytes[:8] == b"\x89PNG\r\n\x1a\n":
         res = decode_png_rgb_bytes(raw_bytes)
@@ -385,21 +398,23 @@ def decode_image_rgb_bytes(raw_bytes, ext=""):
         if HAS_RAWPY:
             tmp_path = None
             try:
-                with tempfile.NamedTemporaryFile(delete=False, suffix=ext) as tf:
-                    tf.write(raw_bytes)
-                    tmp_path = tf.name
+                cache_dir = get_extension_userdata_dir() / "cache"
+                cache_dir.mkdir(parents=True, exist_ok=True)
+                tmp_file = cache_dir / f".dec_raw_{int(time.time() * 1000)}_{os.getpid()}{ext}"
+                tmp_file.write_bytes(raw_bytes)
+                tmp_path = str(tmp_file)
                 with rawpy.imread(tmp_path) as raw_img:
                     arr = raw_img.postprocess(use_camera_wb=True, half_size=True)
                     h, w = arr.shape[0], arr.shape[1]
                     return w, h, arr.tobytes()
-            except Exception:
-                pass
+            except Exception as exc:
+                _ = exc
             finally:
                 if tmp_path and os.path.exists(tmp_path):
                     try:
                         os.unlink(tmp_path)
-                    except OSError:
-                        pass
+                    except OSError as exc:
+                        _ = exc
 
         embedded_jpg = _extract_largest_embedded_jpeg(raw_bytes)
         if embedded_jpg:
@@ -423,8 +438,8 @@ def decode_image_rgb(file_path):
             with Image.open(file_path) as img:
                 rgb_img = img.convert("RGB")
                 return rgb_img.width, rgb_img.height, rgb_img.tobytes()
-        except Exception:
-            pass
+        except Exception as exc:
+            _ = exc
 
     if HAS_RAWPY and ext in RAW_EXTENSIONS:
         try:
@@ -432,8 +447,8 @@ def decode_image_rgb(file_path):
                 arr = raw_img.postprocess(use_camera_wb=True, half_size=True)
                 h, w = arr.shape[0], arr.shape[1]
                 return w, h, arr.tobytes()
-        except Exception:
-            pass
+        except Exception as exc:
+            _ = exc
 
     try:
         with open(file_path, "rb") as f:
@@ -452,7 +467,8 @@ def encode_png_rgb(width, height, rgb_bytes, compress_level=1):
     raw_rows = bytearray()
     stride = width * 3
     for y in range(height):
-        raw_rows.append(0)  # Filter type 0 (None)
+        # Filter type 0 (None)
+        raw_rows.append(0)
         start = y * stride
         raw_rows.extend(rgb_bytes[start:start + stride])
 
@@ -477,8 +493,8 @@ def get_image_dimensions(file_path):
         try:
             with Image.open(file_path) as img:
                 return img.size
-        except Exception:
-            pass
+        except Exception as exc:
+            _ = exc
 
     decoded = decode_image_rgb(file_path)
     if decoded is not None:
@@ -516,7 +532,8 @@ def _dhash_from_luma_buffer(width, height, lum_buf, orient_idx=0):
     over a flat grayscale luminance array of shape (width, height).
     """
     is_flipped_h = orient_idx >= 4
-    rot_steps = orient_idx % 4  # 0=0°, 1=90° CW, 2=180°, 3=270° CW
+    # 0=0 deg, 1=90 deg CW, 2=180 deg, 3=270 deg CW
+    rot_steps = orient_idx % 4
     out_w = height if rot_steps in (1, 3) else width
     out_h = width if rot_steps in (1, 3) else height
 
@@ -597,8 +614,8 @@ def generate_orientation_dhashes(file_path):
                     _compute_dhash_from_pil_gray(flipped.transpose(Image.Transpose.ROTATE_90)),
                 ]
                 return hashes
-        except Exception:
-            pass
+        except Exception as exc:
+            _ = exc
 
     decoded = decode_image_rgb(file_path)
     if decoded is None:

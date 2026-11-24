@@ -1,4 +1,7 @@
+from __future__ import annotations
+
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -6,14 +9,34 @@ import shutil
 import subprocess
 import time
 
-from internal.hasher import FFMPEG_BIN, decode_png_rgb_bytes
+from internal.hasher import FFMPEG_BIN, decode_image_rgb, decode_image_rgb_bytes
 from internal.image_ops import _transform_rgb, encode_rgb_to_data_url
+from internal.settings import get_extension_userdata_dir
 
 FFPROBE_BIN = shutil.which("ffprobe")
+_NO_WINDOW_FLAGS: int = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+
+
+def _vlog():
+    try:
+        from internal.manager import get_logger
+        return get_logger()
+    except Exception:
+        return logging.getLogger("mediaforge_studio.video_ops")
+
+
+def _get_ffmpeg_bins():
+    global FFMPEG_BIN, FFPROBE_BIN
+    if not FFMPEG_BIN:
+        FFMPEG_BIN = shutil.which("ffmpeg")
+    if not FFPROBE_BIN:
+        FFPROBE_BIN = shutil.which("ffprobe")
+    return FFMPEG_BIN, FFPROBE_BIN
 
 
 def check_ffmpeg_available():
-    return bool(FFMPEG_BIN and FFPROBE_BIN)
+    ff_bin, fp_bin = _get_ffmpeg_bins()
+    return bool(ff_bin and fp_bin)
 
 
 def _extract_rotation_cw(video_stream):
@@ -25,42 +48,54 @@ def _extract_rotation_cw(video_stream):
     if "rotate" in tags:
         try:
             return int(float(tags["rotate"])) % 360
-        except Exception:
-            pass
+        except Exception as exc:
+            _ = exc
 
     for sd in video_stream.get("side_data_list") or []:
         if "rotation" in sd:
             try:
                 return (-int(round(float(sd["rotation"])))) % 360
-            except Exception:
-                pass
+            except Exception as exc:
+                _ = exc
     return 0
 
 
 def probe_video_info(file_path):
+    log = _vlog()
     if not check_ffmpeg_available():
+        log.error("probe_video_info: ffmpeg/ffprobe not found (ffmpeg=%s, ffprobe=%s)", FFMPEG_BIN, FFPROBE_BIN)
         return {"status": "error", "message": "ffmpeg/ffprobe binary not found in PATH."}
-    if not os.path.exists(file_path):
-        return {"status": "error", "message": "Video file not found."}
+    if not file_path or not os.path.exists(file_path):
+        log.error("probe_video_info: file not found on disk: %r", file_path)
+        return {"status": "error", "message": f"Video file not found: {file_path}"}
 
     try:
+        file_size = os.path.getsize(file_path)
+        log.debug("probe_video_info: inspecting '%s' (%d bytes) via %s", file_path, file_size, FFPROBE_BIN)
         proc = subprocess.run(
             [
                 FFPROBE_BIN,
-                "-v", "quiet",
-                "-analyzeduration", "100M",
-                "-probesize", "100M",
+                "-v", "error",
+                "-analyzeduration", "20M",
+                "-probesize", "20M",
                 "-print_format", "json",
                 "-show_streams",
                 "-show_format",
                 str(file_path),
             ],
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
-            timeout=20,
+            timeout=15,
+            creationflags=_NO_WINDOW_FLAGS,
         )
         if proc.returncode != 0:
-            return {"status": "error", "message": "ffprobe failed to inspect video."}
+            err_txt = (proc.stderr or "").strip()
+            log.error("probe_video_info: ffprobe exited rc=%s for '%s': %s", proc.returncode, file_path, err_txt)
+            return {
+                "status": "error",
+                "message": f"ffprobe failed (code {proc.returncode}): {err_txt or 'Unable to inspect video.'}",
+            }
 
         info = json.loads(proc.stdout or "{}")
         streams = info.get("streams") or []
@@ -119,6 +154,7 @@ def probe_video_info(file_path):
             "size_bytes": size_bytes,
         }
     except Exception as exc:
+        log.exception("probe_video_info: exception inspecting '%s': %s", file_path, exc)
         return {"status": "error", "message": str(exc)}
 
 
@@ -163,9 +199,11 @@ def _find_first_keyframe_pts(file_path):
                 "-of", "json",
                 str(file_path),
             ],
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
-            timeout=10,
+            timeout=6,
+            creationflags=_NO_WINDOW_FLAGS,
         )
         if proc.returncode == 0 and proc.stdout:
             data = json.loads(proc.stdout)
@@ -175,12 +213,62 @@ def _find_first_keyframe_pts(file_path):
                         val = float(fr[key])
                         if val >= 0.0:
                             return val
-    except Exception:
-        pass
+    except Exception as exc:
+        _ = exc
     return None
 
 
-def extract_video_frame_previews(file_path, max_dim=360):
+def _build_three_preview_payload(w, h, rgb):
+    cur_url, _ = encode_rgb_to_data_url(w, h, rgb)
+    cw_w, cw_h, cw_rgb = _transform_rgb(w, h, rgb, "rot90")
+    cw_url, _ = encode_rgb_to_data_url(cw_w, cw_h, cw_rgb)
+    ccw_w, ccw_h, ccw_rgb = _transform_rgb(w, h, rgb, "rot270")
+    ccw_url, _ = encode_rgb_to_data_url(ccw_w, ccw_h, ccw_rgb)
+    return {
+        "width": w,
+        "height": h,
+        "rgb": rgb,
+        "current_preview": cur_url,
+        "cw90_preview": cw_url,
+        "ccw90_preview": ccw_url,
+    }
+
+
+def _extract_frame_via_cv2(file_path, max_dim=360):
+    try:
+        import cv2
+    except ImportError:
+        return None
+    cap = None
+    try:
+        cap = cv2.VideoCapture(str(file_path))
+        if not cap.isOpened():
+            return None
+        ok, frame = cap.read()
+        if not ok or frame is None:
+            return None
+        h, w = frame.shape[:2]
+        if w <= 0 or h <= 0:
+            return None
+        scale = min(1.0, float(max_dim) / float(max(w, h)))
+        if scale < 1.0:
+            nw = max(2, int(round(w * scale)))
+            nh = max(2, int(round(h * scale)))
+            frame = cv2.resize(frame, (nw, nh), interpolation=cv2.INTER_AREA)
+            h, w = nh, nw
+        rgb_arr = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+        return w, h, rgb_arr.tobytes()
+    except Exception:
+        return None
+    finally:
+        if cap is not None:
+            try:
+                cap.release()
+            except Exception as exc:
+                _ = exc
+
+
+def extract_video_frame_previews(file_path, max_dim=360, error_out=None):
     """
     Extracts an auto-oriented representative preview frame from the video and generates
     three PNG data URLs:
@@ -188,43 +276,116 @@ def extract_video_frame_previews(file_path, max_dim=360):
       - cw90_preview: what it looks like after rotating 90° clockwise
       - ccw90_preview: what it looks like after rotating 90° counter-clockwise
     """
-    if not FFMPEG_BIN or not os.path.exists(file_path):
+    log = _vlog()
+    ff_bin, _ = _get_ffmpeg_bins()
+    if not ff_bin:
+        msg = "FFmpeg binary not found in PATH."
+        log.error("extract_video_frame_previews: %s", msg)
+        if isinstance(error_out, dict):
+            error_out["message"] = msg
+        return None
+    if not file_path or not os.path.exists(file_path):
+        msg = f"Video file not found on disk: {file_path}"
+        log.error("extract_video_frame_previews: %s", msg)
+        if isinstance(error_out, dict):
+            error_out["message"] = msg
         return None
 
-    scale_filter = f"scale='if(gt(iw,ih),min({max_dim},iw),-2)':'if(gt(ih,iw),min({max_dim},ih),-2)'"
-    for seek in ("0.5", "0"):
+    safe_dim = max(64, int(max_dim or 360))
+    scale_filter = f"scale={safe_dim}:{safe_dim}:force_original_aspect_ratio=decrease"
+    cache_dir = get_extension_userdata_dir() / "cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    last_err = ""
+
+    # Fast single-thread extraction without stdin pipe blocking; avoids multi-thread frame queue deadlocks
+    attempts = [
+        ("first_frame", ["-fflags", "+discardcorrupt", "-err_detect", "ignore_err", "-threads", "1", "-i", str(file_path)]),
+        ("keyframe_only", ["-fflags", "+discardcorrupt", "-err_detect", "ignore_err", "-threads", "1", "-skip_frame", "nokey", "-i", str(file_path)]),
+    ]
+
+    for idx, (mode_label, input_args) in enumerate(attempts):
+        tmp_png = cache_dir / f".vprev_{int(time.time() * 1000)}_{os.getpid()}_{idx}.png"
         try:
+            cmd = [
+                ff_bin,
+                "-nostdin",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                *input_args,
+                "-map",
+                "0:v:0",
+                "-an",
+                "-sn",
+                "-dn",
+                "-frames:v",
+                "1",
+                "-vf",
+                scale_filter,
+                "-y",
+                str(tmp_png),
+            ]
+            t0 = time.perf_counter()
             proc = subprocess.run(
-                [
-                    FFMPEG_BIN, "-v", "error",
-                    "-ss", seek,
-                    "-i", str(file_path),
-                    "-vframes", "1",
-                    "-vf", scale_filter,
-                    "-f", "image2pipe", "-vcodec", "png", "-",
-                ],
+                cmd,
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
-                timeout=15,
+                text=True,
+                timeout=8,
+                creationflags=_NO_WINDOW_FLAGS,
             )
-            if proc.returncode == 0 and proc.stdout:
-                decoded = decode_png_rgb_bytes(proc.stdout)
+            elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+            stderr_msg = (proc.stderr or "").strip()
+            if tmp_png.exists() and tmp_png.stat().st_size > 0:
+                decoded = decode_image_rgb(str(tmp_png))
                 if decoded is not None:
                     w, h, rgb = decoded
-                    cur_url, _ = encode_rgb_to_data_url(w, h, rgb)
-                    cw_w, cw_h, cw_rgb = _transform_rgb(w, h, rgb, "rot90")
-                    cw_url, _ = encode_rgb_to_data_url(cw_w, cw_h, cw_rgb)
-                    ccw_w, ccw_h, ccw_rgb = _transform_rgb(w, h, rgb, "rot270")
-                    ccw_url, _ = encode_rgb_to_data_url(ccw_w, ccw_h, ccw_rgb)
-                    return {
-                        "width": w,
-                        "height": h,
-                        "rgb": rgb,
-                        "current_preview": cur_url,
-                        "cw90_preview": cw_url,
-                        "ccw90_preview": ccw_url,
-                    }
-        except Exception:
-            pass
+                    log.debug(
+                        "extract_video_frame_previews: extracted %dx%d frame for '%s' via %s in %.1fms",
+                        w,
+                        h,
+                        file_path,
+                        mode_label,
+                        elapsed_ms,
+                    )
+                    return _build_three_preview_payload(w, h, rgb)
+                last_err = "Extracted PNG frame could not be decoded into RGB buffer."
+                log.warning("extract_video_frame_previews: %s (mode=%s, file='%s')", last_err, mode_label, file_path)
+            else:
+                last_err = stderr_msg or f"FFmpeg produced no output frame (rc={proc.returncode}, mode={mode_label})"
+                log.warning(
+                    "extract_video_frame_previews attempt %d (%s) failed for '%s' in %.1fms (rc=%s): %s",
+                    idx + 1,
+                    mode_label,
+                    file_path,
+                    elapsed_ms,
+                    proc.returncode,
+                    last_err,
+                )
+        except subprocess.TimeoutExpired:
+            last_err = f"FFmpeg timed out after 8s while decoding preview frame ({mode_label})."
+            log.error("extract_video_frame_previews timeout (%s, file='%s'): %s", mode_label, file_path, last_err)
+            break
+        except Exception as exc:
+            last_err = str(exc)
+            log.exception("extract_video_frame_previews exception (mode=%s, file='%s'): %s", mode_label, file_path, exc)
+        finally:
+            if tmp_png.exists():
+                try:
+                    tmp_png.unlink()
+                except OSError as exc:
+                    _ = exc
+
+    cv2_res = _extract_frame_via_cv2(file_path, max_dim=safe_dim)
+    if cv2_res is not None:
+        w, h, rgb = cv2_res
+        log.info("extract_video_frame_previews: recovered %dx%d preview via OpenCV fallback for '%s'", w, h, file_path)
+        return _build_three_preview_payload(w, h, rgb)
+
+    final_msg = f"Unable to extract video preview frame: {last_err or 'FFmpeg returned no video frame.'}"
+    log.error("extract_video_frame_previews failed for '%s': %s", file_path, final_msg)
+    if isinstance(error_out, dict):
+        error_out["message"] = final_msg
     return None
 
 
@@ -242,86 +403,234 @@ def build_oriented_previews_from_rgb(w, h, rgb, delta_cw_deg):
     return cur_url, cw_url, ccw_url
 
 
-def rotate_video_lossless_overwrite(file_path, delta_cw_deg):
+def _build_rotated_output_path(src: Path) -> Path:
+    # Builds <input_file_parent>/<input_filename>_rotated.<ext> without colliding with any pre-existing file
+    candidate = src.parent / f"{src.stem}_rotated{src.suffix}"
+    if not candidate.exists():
+        return candidate
+    counter = 2
+    while True:
+        alt = src.parent / f"{src.stem}_rotated_{counter}{src.suffix}"
+        if not alt.exists():
+            return alt
+        counter += 1
+
+
+def rotate_video_lossless_overwrite(file_path, delta_cw_deg, trash_fn=None):
     """
-    Rotates video by `delta_cw_deg` (multiple of 90 CW) using FFmpeg stream copy (`-c copy`)
-    with display-matrix / rotate metadata so there is ZERO re-encoding.
-    Falls back to re-encode transpose only if the container strictly rejects metadata rotation.
+    Non-destructive video rotation flow:
+      1. Generate rotated video to <input_file_parent>/<input_filename>_rotated.<ext>
+         (verifies lossless display-matrix rotation first; falls back to transpose re-encode if needed)
+      2. Move original video to Trash via `trash_fn` (or `delete_file_safely`)
+      3. Rename the generated `_rotated` file to the original filename
     """
-    if not check_ffmpeg_available():
+    log = _vlog()
+    ff_bin, _ = _get_ffmpeg_bins()
+    if not check_ffmpeg_available() or not ff_bin:
         return {"status": "error", "message": "ffmpeg/ffprobe not installed."}
 
     delta_cw = int(delta_cw_deg) % 360
     if delta_cw == 0:
-        return {"status": "success", "lossless": True, "rotation_cw": 0, "message": "No rotation change."}
+        return {
+            "status": "error",
+            "message": "Video rotation is at 0° delta. Click Rotate 90° CW or CCW first.",
+        }
 
     probe = probe_video_info(file_path)
     if probe.get("status") != "success":
         return probe
 
-    src = Path(file_path)
-    orig_cw = probe["rotation_cw"]
+    src = Path(file_path).resolve()
+    if not src.exists():
+        return {"status": "error", "message": f"Source video file not found: {src}"}
+
+    orig_cw = int(probe.get("rotation_cw") or 0)
     target_cw = (orig_cw + delta_cw) % 360
-    ffmpeg_rot_arg = (360 - target_cw) % 360
+    ffmpeg_ccw_arg = (360 - target_cw) % 360
 
-    tmp_out = src.parent / f".rot_tmp_{int(time.time() * 1000)}{src.suffix}"
+    rotated_out = _build_rotated_output_path(src)
     ext = src.suffix.lower()
-
-    lossless_containers = {".mp4", ".mov", ".m4v", ".3gp", ".mkv", ".webm"}
+    lossless_containers = {".mp4", ".mov", ".m4v", ".3gp"}
     used_lossless = False
 
+    log.info(
+        "rotate_video: generating '%s' from '%s' (delta=%d deg CW, orig_cw=%d, target_cw=%d)",
+        rotated_out,
+        src,
+        delta_cw,
+        orig_cw,
+        target_cw,
+    )
+
     if ext in lossless_containers:
-        cmd = [
-            FFMPEG_BIN, "-y", "-v", "error",
-            "-i", str(src),
-            "-map", "0", "-c", "copy",
-            "-metadata:s:v:0", f"rotate={ffmpeg_rot_arg}",
-            str(tmp_out),
-        ]
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
-        if proc.returncode == 0 and tmp_out.exists() and tmp_out.stat().st_size > 0:
-            used_lossless = True
-        else:
-            if tmp_out.exists():
-                tmp_out.unlink()
-            cmd2 = [
-                FFMPEG_BIN, "-y", "-v", "error",
+        lossless_cmds = [
+            [
+                ff_bin, "-nostdin", "-y", "-v", "error",
+                "-display_rotation:v:0", str(ffmpeg_ccw_arg),
                 "-i", str(src),
-                "-map", "0:v?", "-map", "0:a?", "-c", "copy",
-                "-metadata:s:v:0", f"rotate={ffmpeg_rot_arg}",
-                str(tmp_out),
-            ]
-            proc2 = subprocess.run(cmd2, capture_output=True, text=True, timeout=60)
-            if proc2.returncode == 0 and tmp_out.exists() and tmp_out.stat().st_size > 0:
-                used_lossless = True
+                "-map", "0", "-c", "copy",
+                "-metadata:s:v:0", f"rotate={target_cw}",
+                str(rotated_out),
+            ],
+            [
+                ff_bin, "-nostdin", "-y", "-v", "error",
+                "-display_rotation:v:0", str(ffmpeg_ccw_arg),
+                "-i", str(src),
+                "-map", "0:v:0", "-map", "0:a?", "-c", "copy",
+                "-metadata:s:v:0", f"rotate={target_cw}",
+                str(rotated_out),
+            ],
+        ]
+        for attempt_idx, cmd in enumerate(lossless_cmds, start=1):
+            if rotated_out.exists():
+                try:
+                    rotated_out.unlink()
+                except OSError as exc:
+                    _ = exc
+            proc = subprocess.run(
+                cmd,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=60,
+                creationflags=_NO_WINDOW_FLAGS,
+            )
+            if proc.returncode == 0 and rotated_out.exists() and rotated_out.stat().st_size > 256:
+                check_probe = probe_video_info(str(rotated_out))
+                if (
+                    check_probe.get("status") == "success"
+                    and int(check_probe.get("rotation_cw", -1)) == target_cw
+                ):
+                    used_lossless = True
+                    log.debug(
+                        "rotate_video: lossless display-matrix rotation verified (attempt %d, rotation_cw=%d)",
+                        attempt_idx,
+                        target_cw,
+                    )
+                    break
+                log.warning(
+                    "rotate_video: lossless attempt %d did not update rotation_cw (got %s, expected %s); falling back to transpose.",
+                    attempt_idx,
+                    check_probe.get("rotation_cw"),
+                    target_cw,
+                )
+            else:
+                log.warning(
+                    "rotate_video: lossless attempt %d failed (rc=%s): %s",
+                    attempt_idx,
+                    proc.returncode,
+                    (proc.stderr or "").strip(),
+                )
 
     if not used_lossless:
-        if tmp_out.exists():
-            tmp_out.unlink()
+        if rotated_out.exists():
+            try:
+                rotated_out.unlink()
+            except OSError as exc:
+                _ = exc
         vf_map = {
             90: "transpose=1",
             180: "transpose=1,transpose=1",
             270: "transpose=2",
         }
         vf = vf_map.get(delta_cw, "transpose=1")
-        cmd_fb = [
-            FFMPEG_BIN, "-y", "-v", "error",
-            "-i", str(src),
-            "-vf", vf,
-            "-c:a", "copy",
-            str(tmp_out),
+        transpose_cmds = [
+            [
+                ff_bin, "-nostdin", "-y", "-v", "error",
+                "-i", str(src),
+                "-map", "0:v:0", "-map", "0:a?",
+                "-vf", vf,
+                "-metadata:s:v:0", "rotate=0",
+                "-c:v", "libx264", "-crf", "18", "-preset", "veryfast", "-pix_fmt", "yuv420p",
+                "-c:a", "copy",
+                str(rotated_out),
+            ],
+            [
+                ff_bin, "-nostdin", "-y", "-v", "error",
+                "-i", str(src),
+                "-map", "0:v:0", "-map", "0:a?",
+                "-vf", vf,
+                "-metadata:s:v:0", "rotate=0",
+                "-c:v", "libx264", "-crf", "18", "-preset", "veryfast", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-b:a", "128k",
+                str(rotated_out),
+            ],
         ]
-        proc_fb = subprocess.run(cmd_fb, capture_output=True, text=True, timeout=180)
-        if proc_fb.returncode != 0 or not tmp_out.exists() or tmp_out.stat().st_size == 0:
-            if tmp_out.exists():
-                tmp_out.unlink()
+        last_fb_err = ""
+        fb_ok = False
+        for cmd_fb in transpose_cmds:
+            if rotated_out.exists():
+                try:
+                    rotated_out.unlink()
+                except OSError as exc:
+                    _ = exc
+            proc_fb = subprocess.run(
+                cmd_fb,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=240,
+                creationflags=_NO_WINDOW_FLAGS,
+            )
+            if proc_fb.returncode == 0 and rotated_out.exists() and rotated_out.stat().st_size > 256:
+                fb_ok = True
+                break
+            last_fb_err = (proc_fb.stderr or "").strip()
+
+        if not fb_ok:
+            if rotated_out.exists():
+                try:
+                    rotated_out.unlink()
+                except OSError as exc:
+                    _ = exc
+            log.error("rotate_video: FFmpeg transpose rotation failed for '%s': %s", src, last_fb_err)
             return {
                 "status": "error",
-                "message": f"FFmpeg rotation failed: {(proc_fb.stderr or '').strip()}",
+                "message": f"FFmpeg rotation failed: {last_fb_err or 'Unable to encode rotated video.'}",
             }
 
-    shutil.move(str(tmp_out), str(src))
+    # Step 2: Move original video to Trash
+    trash_dest = None
+    if callable(trash_fn):
+        trash_dest = trash_fn(str(src))
+    else:
+        from internal.utils import delete_file_safely
+        ok_del, dest_del = delete_file_safely(str(src), trash_dir_name="trash")
+        trash_dest = dest_del if ok_del else None
+
+    if not trash_dest or src.exists():
+        log.error(
+            "rotate_video: failed moving original '%s' to Trash; keeping generated '%s'",
+            src,
+            rotated_out,
+        )
+        return {
+            "status": "error",
+            "message": f"Could not move original video to Trash (is it open in a player?). Rotated copy kept at '{rotated_out.name}'.",
+        }
+
+    # Step 3: Rename <input_filename>_rotated.<ext> to original <input_filename>.<ext>
+    try:
+        shutil.move(str(rotated_out), str(src))
+    except Exception as rename_exc:
+        log.exception("rotate_video: failed renaming '%s' -> '%s': %s", rotated_out, src, rename_exc)
+        from internal.utils import restore_file_from_trash
+        restore_file_from_trash(trash_dest, str(src))
+        return {
+            "status": "error",
+            "message": f"Failed replacing original filename with rotated video: {rename_exc}",
+        }
+
     after_probe = probe_video_info(str(src))
+    log.info(
+        "rotate_video completed: '%s' -> Trash ('%s'), renamed '%s' -> '%s' (lossless=%s, cw=%s)",
+        src.name,
+        trash_dest,
+        rotated_out.name,
+        src.name,
+        used_lossless,
+        after_probe.get("rotation_cw", target_cw),
+    )
     return {
         "status": "success",
         "lossless": used_lossless,
@@ -329,6 +638,8 @@ def rotate_video_lossless_overwrite(file_path, delta_cw_deg):
         "width": after_probe.get("width", probe["width"]),
         "height": after_probe.get("height", probe["height"]),
         "path": str(src),
+        "trash_path": trash_dest,
+        "rotated_temp_name": rotated_out.name,
     }
 
 
@@ -449,7 +760,7 @@ def convert_video_to_mp4_strict_copy(file_path, trash_fn):
                 tmp_mp4.unlink()
             except OSError:
                 pass
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+        proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=180, creationflags=_NO_WINDOW_FLAGS)
         if proc.returncode == 0 and tmp_mp4.exists() and tmp_mp4.stat().st_size > 256:
             succeeded = True
             break
@@ -683,9 +994,11 @@ def compress_video_hevc_ssim(
     try:
         proc = subprocess.Popen(
             cmd,
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
             bufsize=0,
+            creationflags=_NO_WINDOW_FLAGS,
         )
 
         buf = b""
@@ -698,8 +1011,8 @@ def compress_video_hevc_ssim(
                 except Exception:
                     try:
                         proc.kill()
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        _ = exc
                 if out_file.exists():
                     try:
                         out_file.unlink()
@@ -745,8 +1058,8 @@ def compress_video_hevc_ssim(
             if out_file.exists():
                 try:
                     out_file.unlink()
-                except OSError:
-                    pass
+                except OSError as exc:
+                    _ = exc
             err_msg = " | ".join(stderr_tail[-3:]) if stderr_tail else f"FFmpeg exited with code {ret}"
             return {"status": "error", "message": f"HEVC compression failed: {err_msg}"}
 
@@ -779,8 +1092,8 @@ def compress_video_hevc_ssim(
         if proc is not None and proc.poll() is None:
             try:
                 proc.kill()
-            except Exception:
-                pass
+            except Exception as exc:
+                _ = exc
         if out_file.exists():
             try:
                 out_file.unlink()

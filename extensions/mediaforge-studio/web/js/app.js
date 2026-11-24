@@ -103,6 +103,12 @@ const api = {
     }
     openDirInspector(path);
   },
+  async getImageDataUrl(path) {
+    if (isPyWebView() && window.pywebview.api.get_image_data_url) {
+      return window.pywebview.api.get_image_data_url(path);
+    }
+    return { status: 'success', data_url: `/api/image?path=${encodeURIComponent(path)}` };
+  },
   async getSettings() {
     if (isPyWebView()) return window.pywebview.api.get_settings();
     const res = await fetch('/api/settings');
@@ -254,6 +260,28 @@ const api = {
   async flushCache() {
     if (isPyWebView()) return window.pywebview.api.flush_cache();
     return postJson('/api/cache/flush');
+  },
+  async notify(title, message, level = 'notify', durationMs = 5000, undoToken = '') {
+    try {
+      if (isPyWebView() && window.pywebview.api.notify) {
+        return await window.pywebview.api.notify(
+          String(title || 'MediaForge Studio'),
+          String(message || ''),
+          String(level || 'notify'),
+          Number(durationMs || 5000),
+          String(undoToken || '')
+        );
+      }
+      return await postJson('/api/notify', {
+        title: String(title || 'MediaForge Studio'),
+        message: String(message || ''),
+        level: String(level || 'notify'),
+        duration_ms: Number(durationMs || 5000),
+        undo_token: String(undoToken || ''),
+      });
+    } catch (_err) {
+      return { status: 'error' };
+    }
   },
 };
 
@@ -427,26 +455,58 @@ async function fileToNormalizedItem(file) {
   };
 }
 
-function showNoticeToast(message, durationMs = 2400) {
-  const elToastStack = document.getElementById('toast-stack');
-  const toastEl = document.createElement('div');
-  toastEl.className = 'undo-toast';
-  toastEl.innerHTML = `
-    <div class="undo-toast-body">
-      <div class="undo-toast-text">
-        <div class="undo-toast-title">${escapeHtml(message)}</div>
-      </div>
-      <div class="undo-toast-actions">
-        <button type="button" class="btn-icon toast-close-btn" aria-label="Dismiss">&times;</button>
-      </div>
-    </div>
+function inferNotificationLevel(message) {
+  const low = String(message || '').toLowerCase();
+  if (
+    low.includes('fail') ||
+    low.includes('error') ||
+    low.includes('blocked') ||
+    low.includes('could not') ||
+    low.includes('unable to')
+  ) {
+    return 'error';
+  }
+  if (low.includes('no pending') || low.includes('please ')) {
+    return 'warning';
+  }
+  return 'notify';
+}
+
+function showInlineViewError(message, level = 'error') {
+  const activePanel = document.querySelector('.view-panel.active');
+  if (!activePanel) return;
+  let banner = activePanel.querySelector('.inline-error-banner');
+  if (!banner) {
+    banner = document.createElement('div');
+    banner.className = 'confirm-banner inline-error-banner';
+    banner.style.marginBottom = '12px';
+    const card = activePanel.querySelector('.panel-card, .control-card');
+    if (card) {
+      card.insertBefore(banner, card.firstChild);
+    } else {
+      activePanel.insertBefore(banner, activePanel.firstChild);
+    }
+  }
+  const isWarn = level === 'warning';
+  banner.style.borderColor = isWarn ? 'rgba(210, 153, 34, 0.55)' : 'rgba(248, 81, 73, 0.55)';
+  banner.style.background = isWarn ? 'rgba(210, 153, 34, 0.12)' : 'rgba(218, 54, 51, 0.14)';
+  banner.innerHTML = `
+    <span class="${isWarn ? 'amber' : 'crimson'}" style="font-weight:500;">${escapeHtml(message)}</span>
+    <button type="button" class="btn-icon" aria-label="Dismiss error">&times;</button>
   `;
-  elToastStack.appendChild(toastEl);
-  const timer = setTimeout(() => toastEl.remove(), durationMs);
-  toastEl.querySelector('.toast-close-btn').addEventListener('click', () => {
-    clearTimeout(timer);
-    toastEl.remove();
-  });
+  banner.querySelector('button').addEventListener('click', () => banner.remove());
+}
+
+function clearInlineViewErrors() {
+  document.querySelectorAll('.inline-error-banner').forEach((el) => el.remove());
+}
+
+function showNoticeToast(message, durationMs = 5000, level = null, title = 'MediaForge Studio') {
+  const resolvedLevel = level || inferNotificationLevel(message);
+  if (resolvedLevel === 'error' || resolvedLevel === 'warning') {
+    showInlineViewError(message, resolvedLevel);
+  }
+  api.notify(title, message, resolvedLevel, Math.max(5000, Number(durationMs || 5000)), '');
 }
 
 // --- View Switching ---
@@ -516,6 +576,19 @@ const elToastStack = document.getElementById('toast-stack');
 
 window.handleBackendUpdate = function (data) {
   const payload = typeof data === 'string' ? JSON.parse(data) : data;
+
+  if (payload.type === 'undo_completed') {
+    const undoRes = payload.result || {};
+    if (undoRes.status === 'success') {
+      loadActivePage();
+      refreshTrashView();
+      elStatus.textContent = `Restored ${undoRes.file_name || 'file'} from Trash.`;
+      showNoticeToast(`Restored ${undoRes.file_name || 'file'} from Trash`, 5000, 'notify');
+    } else {
+      showNoticeToast(`Restore failed: ${undoRes.message || 'Undo window expired.'}`, 5000, 'warning');
+    }
+    return;
+  }
 
   if (payload.type === 'tasks_snapshot') {
     backendTasks = Array.isArray(payload.tasks) ? payload.tasks : [];
@@ -670,11 +743,22 @@ async function loadActivePage() {
         <div class="sim-pct mono">${row.similarity}%</div>
         <div class="sim-diff mono">${row.hamming_distance === 0 ? 'Exact hash' : `${row.hamming_distance}-bit diff`}</div>
         ${orientHtml}
+        <button type="button" class="btn-secondary btn-compare-pair" data-compare-idx="${idx}" title="Compare Image A and B in Before/After Split View">Compare</button>
       </div>
       ${renderHorizontalCard(row, 'A', idx)}
       ${renderHorizontalCard(row, 'B', idx)}
     `;
     elResultsList.appendChild(rowEl);
+  });
+
+  elResultsList.querySelectorAll('[data-compare-idx]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const idx = parseInt(btn.getAttribute('data-compare-idx'), 10);
+      const row = currentRows[idx];
+      if (row) {
+        openSplitCompare(row);
+      }
+    });
   });
 
   elResultsList.querySelectorAll('[data-action]').forEach((btn) => {
@@ -789,91 +873,13 @@ async function triggerSoftDelete(targetPath, buttonEl) {
 }
 
 function enqueueUndoToast({ undoToken, fileName, durationMs }) {
-  const toastEl = document.createElement('div');
-  toastEl.className = 'undo-toast';
-  toastEl.innerHTML = `
-    <div class="undo-toast-body">
-      <div class="undo-toast-text">
-        <div class="undo-toast-title">Moved <span class="mono">${escapeHtml(fileName)}</span> to Trash</div>
-        <div class="undo-toast-sub mono">Auto-dismiss in 2.0s</div>
-      </div>
-      <div class="undo-toast-actions">
-        <button type="button" class="btn-primary toast-undo-btn">Undo</button>
-        <button type="button" class="btn-icon toast-close-btn" aria-label="Dismiss">&times;</button>
-      </div>
-    </div>
-    <div class="undo-progress-track">
-      <div class="undo-progress-fill"></div>
-    </div>
-  `;
-
-  elToastStack.appendChild(toastEl);
-  while (elToastStack.children.length > 4) {
-    elToastStack.firstChild.remove();
-  }
-
-  const subEl = toastEl.querySelector('.undo-toast-sub');
-  const fillEl = toastEl.querySelector('.undo-progress-fill');
-  const undoBtn = toastEl.querySelector('.toast-undo-btn');
-  const closeBtn = toastEl.querySelector('.toast-close-btn');
-
-  let remaining = durationMs;
-  let paused = false;
-  let closed = false;
-  let lastTick = performance.now();
-
-  function dismiss() {
-    if (closed) return;
-    closed = true;
-    toastEl.remove();
-  }
-
-  toastEl.addEventListener('mouseenter', () => {
-    paused = true;
-    subEl.textContent = 'Timer paused';
-  });
-
-  toastEl.addEventListener('mouseleave', () => {
-    paused = false;
-    lastTick = performance.now();
-  });
-
-  closeBtn.addEventListener('click', dismiss);
-
-  undoBtn.addEventListener('click', async () => {
-    paused = true;
-    undoBtn.disabled = true;
-    undoBtn.textContent = 'Restoring...';
-    const res = await api.undoDelete({ undo_token: undoToken });
-    dismiss();
-    if (res.status === 'success') {
-      await loadActivePage();
-      refreshTrashView();
-      elStatus.textContent = `Restored ${fileName} from Trash.`;
-    } else {
-      elStatus.textContent = `Restore failed: ${res.message || 'Unknown error.'}`;
-    }
-  });
-
-  function tick(now) {
-    if (closed) return;
-    if (!paused) {
-      const dt = now - lastTick;
-      lastTick = now;
-      remaining = Math.max(0, remaining - dt);
-      fillEl.style.transform = `scaleX(${remaining / durationMs})`;
-      subEl.textContent = `Auto-dismiss in ${(remaining / 1000).toFixed(1)}s`;
-      if (remaining <= 0) {
-        dismiss();
-        return;
-      }
-    } else {
-      lastTick = now;
-    }
-    requestAnimationFrame(tick);
-  }
-
-  requestAnimationFrame(tick);
+  api.notify(
+    'Moved to Trash',
+    `${fileName} moved to Trash. Click this notification to undo.`,
+    'notify',
+    Math.max(5000, Number(durationMs || 5000)),
+    undoToken || ''
+  );
 }
 
 // Pagination
@@ -1853,11 +1859,18 @@ async function executeToJpgConversion(items) {
   let res;
   try {
     res = await api.convertToJpg(items);
+  } catch (err) {
+    const errMsg = `JPG conversion failed: ${(err && err.message) || err}`;
+    area.innerHTML = `<div class="crimson" style="font-size:12px;">${escapeHtml(errMsg)}</div>`;
+    showNoticeToast(errMsg, 6000, 'error');
+    return;
   } finally {
     finishClientTask(tsk);
   }
-  if (res.status !== 'success') {
-    area.innerHTML = `<div class="crimson" style="font-size:12px;">${escapeHtml(res.message || 'JPG conversion failed')}</div>`;
+  if (!res || res.status !== 'success') {
+    const errMsg = (res && res.message) || 'JPG conversion failed';
+    area.innerHTML = `<div class="crimson" style="font-size:12px;">${escapeHtml(errMsg)}</div>`;
+    showNoticeToast(errMsg, 6000, 'error');
     return;
   }
 
@@ -1946,15 +1959,21 @@ function resetVideoRotateScreen() {
 
 async function openVideoForRotate(videoPath) {
   if (!videoPath) return;
+  clearInlineViewErrors();
   const tsk = startClientTask('Loading Video Previews', typeof videoPath === 'string' ? videoPath : 'Extracting frames...', true);
   let res;
   try {
     res = await api.videoRotateLoad(videoPath);
+  } catch (err) {
+    const errMsg = `Video Rotator load failed: ${(err && err.message) || err}`;
+    showNoticeToast(errMsg, 6000, 'error', 'Video Rotator Error');
+    return;
   } finally {
     finishClientTask(tsk);
   }
-  if (res.status !== 'success') {
-    showNoticeToast(res.message || 'Failed to load video');
+  if (!res || res.status !== 'success') {
+    const errMsg = (res && res.message) || 'Failed to load video.';
+    showNoticeToast(errMsg, 6000, 'error', 'Video Rotator Error');
     return;
   }
   activeVideoRotateId = res.video_id;
@@ -1973,13 +1992,20 @@ async function openVideoForRotate(videoPath) {
 
 async function stepVideoRotation(direction) {
   if (!activeVideoRotateId) return;
-  const res = await api.videoRotateStep(activeVideoRotateId, direction);
-  if (res.status !== 'success') return;
-  document.getElementById('vrot-current-img').src = res.current_preview;
-  document.getElementById('vrot-ccw-img').src = res.ccw90_preview;
-  document.getElementById('vrot-cw-img').src = res.cw90_preview;
-  document.getElementById('vrot-angle-badge').textContent =
-    res.delta_cw === 0 ? '0° Delta' : `+${res.delta_cw}° CW (${res.width}x${res.height})`;
+  try {
+    const res = await api.videoRotateStep(activeVideoRotateId, direction);
+    if (!res || res.status !== 'success') {
+      showNoticeToast((res && res.message) || 'Failed updating rotation preview.', 5000, 'error');
+      return;
+    }
+    document.getElementById('vrot-current-img').src = res.current_preview;
+    document.getElementById('vrot-ccw-img').src = res.ccw90_preview;
+    document.getElementById('vrot-cw-img').src = res.cw90_preview;
+    document.getElementById('vrot-angle-badge').textContent =
+      res.delta_cw === 0 ? '0° Delta' : `+${res.delta_cw}° CW (${res.width}x${res.height})`;
+  } catch (err) {
+    showNoticeToast(`Rotation preview error: ${(err && err.message) || err}`, 5000, 'error');
+  }
 }
 
 setupDropzone(
@@ -1987,11 +2013,25 @@ setupDropzone(
   document.getElementById('vrot-file-input'),
   async (files) => {
     if (!files || files.length === 0) return;
-    const up = await api.uploadTempFile(files[0], 'video_rotate');
-    if (up.status === 'success') {
+    const file = files[0];
+    const diskItem = await resolveOriginalDiskFile(file);
+    if (diskItem && diskItem.path) {
+      await openVideoForRotate(diskItem.path);
+      return;
+    }
+    if (file.size > 80 * 1024 * 1024) {
+      showNoticeToast(
+        'Could not locate large video path on disk. Click Browse Disk Video or paste the local file path above.',
+        5000,
+        'warning'
+      );
+      return;
+    }
+    const up = await api.uploadTempFile(file, 'video_rotate');
+    if (up && up.status === 'success' && up.path) {
       await openVideoForRotate(up.path);
     } else {
-      showNoticeToast(up.message || 'Video load failed');
+      showNoticeToast((up && up.message) || 'Video load failed', 5000, 'error');
     }
   }
 );
@@ -1999,6 +2039,12 @@ setupDropzone(
 document.getElementById('btn-vrot-load-path').addEventListener('click', () => {
   const p = document.getElementById('vrot-path-input').value.trim();
   if (p) openVideoForRotate(p);
+});
+
+document.getElementById('vrot-path-input').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    document.getElementById('btn-vrot-load-path').click();
+  }
 });
 
 document.getElementById('btn-vrot-browse').addEventListener('click', async () => {
@@ -2018,22 +2064,31 @@ document.getElementById('btn-vrot-discard').addEventListener('click', async () =
 
 document.getElementById('btn-vrot-save').addEventListener('click', async () => {
   if (!activeVideoRotateId) return;
+  clearInlineViewErrors();
   const saveBtn = document.getElementById('btn-vrot-save');
   saveBtn.disabled = true;
   saveBtn.textContent = 'Saving...';
-  const tsk = startClientTask('Rotating Video (FFmpeg)', 'Lossless stream copy...', true);
+  const tsk = startClientTask('Rotating Video & Trashing Original', 'Processing video...', true);
   try {
     const res = await api.videoRotateSave(activeVideoRotateId);
-    saveBtn.disabled = false;
-    saveBtn.textContent = 'Save Overwrite';
-    if (res.status === 'success') {
+    if (res && res.status === 'success') {
       const modeMsg = res.lossless ? 'losslessly (-c copy)' : 'via transpose';
-      showNoticeToast(`Rotated ${res.name} ${modeMsg} (CW ${res.rotation_cw}°)`);
+      await refreshTrashView();
+      showNoticeToast(
+        `Rotated ${res.name} ${modeMsg} (CW ${res.rotation_cw}°) — original moved to Trash`,
+        5000,
+        'notify',
+        'Video Rotator'
+      );
       resetVideoRotateScreen();
     } else {
-      showNoticeToast(res.message || 'Failed saving rotated video');
+      showNoticeToast((res && res.message) || 'Failed saving rotated video', 6000, 'error', 'Video Rotator Error');
     }
+  } catch (err) {
+    showNoticeToast(`Video save error: ${(err && err.message) || err}`, 6000, 'error', 'Video Rotator Error');
   } finally {
+    saveBtn.disabled = false;
+    saveBtn.textContent = 'Save & Trash Original';
     finishClientTask(tsk);
   }
 });
@@ -2049,11 +2104,18 @@ async function executeToMp4Conversion(paths) {
   let res;
   try {
     res = await api.videoToMp4(paths);
+  } catch (err) {
+    const errMsg = `MP4 remux failed: ${(err && err.message) || err}`;
+    area.innerHTML = `<div class="crimson" style="font-size:12px;">${escapeHtml(errMsg)}</div>`;
+    showNoticeToast(errMsg, 6000, 'error');
+    return;
   } finally {
     finishClientTask(tsk);
   }
-  if (res.status !== 'success') {
-    area.innerHTML = `<div class="crimson" style="font-size:12px;">${escapeHtml(res.message || 'Conversion failed')}</div>`;
+  if (!res || res.status !== 'success') {
+    const errMsg = (res && res.message) || 'Conversion failed';
+    area.innerHTML = `<div class="crimson" style="font-size:12px;">${escapeHtml(errMsg)}</div>`;
+    showNoticeToast(errMsg, 6000, 'error');
     return;
   }
 
@@ -2140,11 +2202,18 @@ async function executePdfToPng(items) {
   let res;
   try {
     res = await api.pdfToPng(items);
+  } catch (err) {
+    const errMsg = `PDF conversion failed: ${(err && err.message) || err}`;
+    area.innerHTML = `<div class="crimson" style="font-size:12px;">${escapeHtml(errMsg)}</div>`;
+    showNoticeToast(errMsg, 6000, 'error');
+    return;
   } finally {
     finishClientTask(tsk);
   }
   if (!res || res.status !== 'success') {
-    area.innerHTML = `<div class="crimson" style="font-size:12px;">${escapeHtml((res && res.message) || 'PDF conversion failed')}</div>`;
+    const errMsg = (res && res.message) || 'PDF conversion failed';
+    area.innerHTML = `<div class="crimson" style="font-size:12px;">${escapeHtml(errMsg)}</div>`;
+    showNoticeToast(errMsg, 6000, 'error');
     return;
   }
 
@@ -2350,11 +2419,14 @@ async function probeVideoForCompression(videoPath) {
   let res;
   try {
     res = await api.videoCompressProbe(videoPath);
+  } catch (err) {
+    showNoticeToast(`Video probe failed: ${(err && err.message) || err}`, 6000, 'error');
+    return;
   } finally {
     finishClientTask(tsk);
   }
   if (!res || res.status !== 'success') {
-    showNoticeToast((res && res.message) || 'Failed to inspect video with ffprobe', 3200);
+    showNoticeToast((res && res.message) || 'Failed to inspect video with ffprobe', 6000, 'error');
     return;
   }
 
@@ -3042,16 +3114,22 @@ async function initApp() {
   backendTasks = Array.isArray(initialTasks) ? initialTasks : [];
   renderSidebarTasks();
 
-  if (isPyWebView()) {
+  const revealPyWebViewControls = () => {
+    if (!isPyWebView()) return;
     document.querySelectorAll('.pywebview-only').forEach((btn) => {
       btn.style.display = 'inline-block';
     });
-  } else {
+  };
+
+  if (isPyWebView()) {
+    revealPyWebViewControls();
+  } else if (window.location.protocol.startsWith('http')) {
     const es = new EventSource('/api/events');
     es.onmessage = (evt) => {
       window.handleBackendUpdate(evt.data);
     };
   }
+  window.addEventListener('pywebviewready', revealPyWebViewControls);
 
   refreshTrashView();
 
@@ -3066,5 +3144,378 @@ async function initApp() {
     // Ignore invalid URL query params
   }
 }
+
+// --- Before / After Split View Image Comparison Component ---
+const splitCompareState = {
+  open: false,
+  splitPct: 50,
+  zoom: 1.0,
+  baseWidth: 800,
+  baseHeight: 600,
+  swapped: false,
+  row: null,
+  dimsA: { w: 0, h: 0 },
+  dimsB: { w: 0, h: 0 },
+  urlA: '',
+  urlB: '',
+  draggingSplit: false,
+  panning: false,
+  panStartX: 0,
+  panStartY: 0,
+  panScrollLeft: 0,
+  panScrollTop: 0,
+  spaceHeld: false,
+  openToken: 0,
+};
+
+function parseMetaDimensions(metaStr) {
+  const m = String(metaStr || '').match(/(\d+)\s*x\s*(\d+)/i);
+  if (!m) return { w: 0, h: 0 };
+  return { w: parseInt(m[1], 10) || 0, h: parseInt(m[2], 10) || 0 };
+}
+
+function getLargerBaseResolution(dimsA, dimsB) {
+  const areaA = (dimsA.w || 0) * (dimsA.h || 0);
+  const areaB = (dimsB.w || 0) * (dimsB.h || 0);
+  if (areaB > areaA && dimsB.w > 0 && dimsB.h > 0) {
+    return { w: dimsB.w, h: dimsB.h };
+  }
+  if (dimsA.w > 0 && dimsA.h > 0) {
+    return { w: dimsA.w, h: dimsA.h };
+  }
+  if (dimsB.w > 0 && dimsB.h > 0) {
+    return { w: dimsB.w, h: dimsB.h };
+  }
+  return { w: 800, h: 600 };
+}
+
+function setSplitPercent(pct) {
+  const clamped = Math.max(0, Math.min(100, Number(pct) || 0));
+  splitCompareState.splitPct = clamped;
+  const topImg = document.getElementById('split-img-top');
+  const divider = document.getElementById('split-divider');
+  if (topImg) {
+    topImg.style.clipPath = `inset(0 ${(100 - clamped).toFixed(3)}% 0 0)`;
+  }
+  if (divider) {
+    divider.style.left = `${clamped.toFixed(3)}%`;
+    divider.setAttribute('aria-valuenow', String(Math.round(clamped)));
+  }
+}
+
+function applySplitStageDimensions() {
+  const stage = document.getElementById('split-stage');
+  const zoomBtn100 = document.getElementById('btn-split-zoom-100');
+  if (!stage) return;
+  const w = Math.max(1, Math.round(splitCompareState.baseWidth * splitCompareState.zoom));
+  const h = Math.max(1, Math.round(splitCompareState.baseHeight * splitCompareState.zoom));
+  stage.style.width = `${w}px`;
+  stage.style.height = `${h}px`;
+  if (zoomBtn100) {
+    zoomBtn100.textContent = `${Math.round(splitCompareState.zoom * 100)}%`;
+  }
+}
+
+function setSplitZoom(nextZoom, focalClientX = null, focalClientY = null) {
+  const viewport = document.getElementById('split-viewport');
+  const stage = document.getElementById('split-stage');
+  if (!viewport || !stage) return;
+
+  const clamped = Math.max(0.1, Math.min(8.0, Number(nextZoom) || 1.0));
+  const oldZoom = splitCompareState.zoom;
+  if (Math.abs(clamped - oldZoom) < 0.0001) {
+    applySplitStageDimensions();
+    return;
+  }
+
+  let relX = 0.5;
+  let relY = 0.5;
+  let offsetInVpX = viewport.clientWidth / 2;
+  let offsetInVpY = viewport.clientHeight / 2;
+
+  if (focalClientX !== null && focalClientY !== null) {
+    const vpRect = viewport.getBoundingClientRect();
+    const stRect = stage.getBoundingClientRect();
+    offsetInVpX = focalClientX - vpRect.left;
+    offsetInVpY = focalClientY - vpRect.top;
+    if (stRect.width > 0 && stRect.height > 0) {
+      relX = Math.max(0, Math.min(1, (focalClientX - stRect.left) / stRect.width));
+      relY = Math.max(0, Math.min(1, (focalClientY - stRect.top) / stRect.height));
+    }
+  }
+
+  splitCompareState.zoom = clamped;
+  applySplitStageDimensions();
+
+  const newStRect = stage.getBoundingClientRect();
+  const vpRectAfter = viewport.getBoundingClientRect();
+  const targetLeftInVp = (newStRect.left - vpRectAfter.left) + viewport.scrollLeft + (relX * newStRect.width);
+  const targetTopInVp = (newStRect.top - vpRectAfter.top) + viewport.scrollTop + (relY * newStRect.height);
+  viewport.scrollLeft = Math.max(0, targetLeftInVp - offsetInVpX);
+  viewport.scrollTop = Math.max(0, targetTopInVp - offsetInVpY);
+}
+
+function fitSplitZoomToViewport() {
+  const viewport = document.getElementById('split-viewport');
+  if (!viewport) return;
+  const availW = Math.max(120, viewport.clientWidth - 48);
+  const availH = Math.max(120, viewport.clientHeight - 48);
+  const scaleW = availW / Math.max(1, splitCompareState.baseWidth);
+  const scaleH = availH / Math.max(1, splitCompareState.baseHeight);
+  const fitScale = Math.max(0.1, Math.min(1.0, Math.min(scaleW, scaleH)));
+  setSplitZoom(fitScale);
+}
+
+function renderSplitCompareImagesAndLabels() {
+  const row = splitCompareState.row;
+  if (!row) return;
+
+  const leftIsA = !splitCompareState.swapped;
+  const leftName = leftIsA ? row.file_name_a : row.file_name_b;
+  const rightName = leftIsA ? row.file_name_b : row.file_name_a;
+  const leftPath = leftIsA ? row.path_a : row.path_b;
+  const rightPath = leftIsA ? row.path_b : row.path_a;
+  const leftDims = leftIsA ? splitCompareState.dimsA : splitCompareState.dimsB;
+  const rightDims = leftIsA ? splitCompareState.dimsB : splitCompareState.dimsA;
+  const leftUrl = leftIsA ? splitCompareState.urlA : splitCompareState.urlB;
+  const rightUrl = leftIsA ? splitCompareState.urlB : splitCompareState.urlA;
+
+  const lblLeft = document.getElementById('split-label-left');
+  const lblRight = document.getElementById('split-label-right');
+  const imgTop = document.getElementById('split-img-top');
+  const imgBottom = document.getElementById('split-img-bottom');
+
+  const leftDimTag = leftDims.w > 0 ? ` (${leftDims.w}x${leftDims.h})` : '';
+  const rightDimTag = rightDims.w > 0 ? ` (${rightDims.w}x${rightDims.h})` : '';
+
+  lblLeft.textContent = `${leftIsA ? 'A' : 'B'} · ${leftName}${leftDimTag}`;
+  lblLeft.title = leftPath;
+  lblRight.textContent = `${leftIsA ? 'B' : 'A'} · ${rightName}${rightDimTag}`;
+  lblRight.title = rightPath;
+
+  imgTop.src = leftUrl;
+  imgBottom.src = rightUrl;
+}
+
+async function openSplitCompare(row) {
+  if (!row) return;
+  const token = ++splitCompareState.openToken;
+  splitCompareState.open = true;
+  splitCompareState.row = row;
+  splitCompareState.swapped = false;
+  splitCompareState.splitPct = 50;
+  splitCompareState.zoom = 1.0;
+
+  const dimsA = parseMetaDimensions(row.meta_a);
+  const dimsB = parseMetaDimensions(row.meta_b);
+  splitCompareState.dimsA = dimsA;
+  splitCompareState.dimsB = dimsB;
+
+  const baseRes = getLargerBaseResolution(dimsA, dimsB);
+  splitCompareState.baseWidth = baseRes.w;
+  splitCompareState.baseHeight = baseRes.h;
+
+  splitCompareState.urlA = isPyWebView()
+    ? (row.thumb_a || '')
+    : `/api/image?path=${encodeURIComponent(row.path_a)}`;
+  splitCompareState.urlB = isPyWebView()
+    ? (row.thumb_b || '')
+    : `/api/image?path=${encodeURIComponent(row.path_b)}`;
+
+  const orientNote = row.orientation_label ? ` · ${row.orientation_label}` : '';
+  document.getElementById('split-sim-badge').textContent =
+    `${row.similarity}% match (${row.hamming_distance === 0 ? 'Exact' : `${row.hamming_distance}-bit diff`})${orientNote}`;
+  document.getElementById('split-base-res').textContent =
+    `100% Base: ${baseRes.w}x${baseRes.h}`;
+
+  renderSplitCompareImagesAndLabels();
+  applySplitStageDimensions();
+  setSplitPercent(50);
+
+  const modal = document.getElementById('split-compare-modal');
+  modal.style.display = 'flex';
+  const viewport = document.getElementById('split-viewport');
+  if (viewport) {
+    viewport.scrollLeft = 0;
+    viewport.scrollTop = 0;
+    viewport.focus();
+  }
+
+  // Upgrade to full-resolution image data URLs in pywebview mode so 100% zoom renders 1:1 native pixels
+  if (isPyWebView()) {
+    Promise.all([
+      api.getImageDataUrl(row.path_a).catch(() => null),
+      api.getImageDataUrl(row.path_b).catch(() => null),
+    ]).then(([resA, resB]) => {
+      if (!splitCompareState.open || splitCompareState.openToken !== token) return;
+      if (resA && resA.status === 'success' && resA.data_url) {
+        splitCompareState.urlA = resA.data_url;
+      }
+      if (resB && resB.status === 'success' && resB.data_url) {
+        splitCompareState.urlB = resB.data_url;
+      }
+      renderSplitCompareImagesAndLabels();
+    });
+  }
+}
+
+function closeSplitCompare() {
+  if (!splitCompareState.open) return;
+  splitCompareState.open = false;
+  splitCompareState.draggingSplit = false;
+  splitCompareState.panning = false;
+  const stage = document.getElementById('split-stage');
+  if (stage) stage.classList.remove('dragging');
+  document.getElementById('split-compare-modal').style.display = 'none';
+}
+
+function updateSplitFromClientX(clientX) {
+  const stage = document.getElementById('split-stage');
+  if (!stage) return;
+  const rect = stage.getBoundingClientRect();
+  if (rect.width <= 0) return;
+  const pct = ((clientX - rect.left) / rect.width) * 100;
+  setSplitPercent(pct);
+}
+
+(function bindSplitCompareEvents() {
+  const modal = document.getElementById('split-compare-modal');
+  const viewport = document.getElementById('split-viewport');
+  const stage = document.getElementById('split-stage');
+
+  document.getElementById('split-close').addEventListener('click', closeSplitCompare);
+  modal.addEventListener('click', (e) => {
+    if (e.target === modal) {
+      closeSplitCompare();
+    }
+  });
+
+  document.getElementById('btn-split-swap').addEventListener('click', () => {
+    splitCompareState.swapped = !splitCompareState.swapped;
+    renderSplitCompareImagesAndLabels();
+  });
+
+  document.getElementById('btn-split-zoom-in').addEventListener('click', () => {
+    setSplitZoom(splitCompareState.zoom * 1.25);
+  });
+
+  document.getElementById('btn-split-zoom-out').addEventListener('click', () => {
+    setSplitZoom(splitCompareState.zoom / 1.25);
+  });
+
+  document.getElementById('btn-split-zoom-100').addEventListener('click', () => {
+    setSplitZoom(1.0);
+  });
+
+  document.getElementById('btn-split-zoom-fit').addEventListener('click', () => {
+    fitSplitZoomToViewport();
+  });
+
+  // Mouse scroll wheel zooms smoothly around cursor (100% default = 1 image pixel : 1 screen pixel)
+  viewport.addEventListener(
+    'wheel',
+    (e) => {
+      if (!splitCompareState.open) return;
+      e.preventDefault();
+      const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
+      setSplitZoom(splitCompareState.zoom * factor, e.clientX, e.clientY);
+    },
+    { passive: false }
+  );
+
+  // Smooth mouse & touch dragging + click-to-jump on stage/handle; Space+drag or middle-drag pans viewport
+  stage.addEventListener('pointerdown', (e) => {
+    if (!splitCompareState.open) return;
+    if (e.button === 1 || (e.button === 0 && splitCompareState.spaceHeld)) {
+      e.preventDefault();
+      splitCompareState.panning = true;
+      splitCompareState.panStartX = e.clientX;
+      splitCompareState.panStartY = e.clientY;
+      splitCompareState.panScrollLeft = viewport.scrollLeft;
+      splitCompareState.panScrollTop = viewport.scrollTop;
+      stage.setPointerCapture(e.pointerId);
+      return;
+    }
+
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    e.preventDefault();
+    splitCompareState.draggingSplit = true;
+    stage.classList.add('dragging');
+    stage.setPointerCapture(e.pointerId);
+    updateSplitFromClientX(e.clientX);
+  });
+
+  stage.addEventListener('pointermove', (e) => {
+    if (splitCompareState.panning) {
+      viewport.scrollLeft = splitCompareState.panScrollLeft - (e.clientX - splitCompareState.panStartX);
+      viewport.scrollTop = splitCompareState.panScrollTop - (e.clientY - splitCompareState.panStartY);
+      return;
+    }
+    if (splitCompareState.draggingSplit) {
+      updateSplitFromClientX(e.clientX);
+    }
+  });
+
+  function endSplitPointer(e) {
+    if (splitCompareState.panning) {
+      splitCompareState.panning = false;
+    }
+    if (splitCompareState.draggingSplit) {
+      splitCompareState.draggingSplit = false;
+      stage.classList.remove('dragging');
+    }
+    if (e && e.pointerId !== undefined && stage.hasPointerCapture(e.pointerId)) {
+      try {
+        stage.releasePointerCapture(e.pointerId);
+      } catch (_err) {
+        // Ignore already-released pointer
+      }
+    }
+  }
+
+  stage.addEventListener('pointerup', endSplitPointer);
+  stage.addEventListener('pointercancel', endSplitPointer);
+
+  document.addEventListener('keydown', (e) => {
+    if (!splitCompareState.open) return;
+
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      closeSplitCompare();
+      return;
+    }
+
+    if (e.code === 'Space') {
+      splitCompareState.spaceHeld = true;
+      return;
+    }
+
+    if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      const step = e.shiftKey ? 0.5 : (e.ctrlKey || e.altKey ? 10 : 2);
+      setSplitPercent(splitCompareState.splitPct - step);
+    } else if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      const step = e.shiftKey ? 0.5 : (e.ctrlKey || e.altKey ? 10 : 2);
+      setSplitPercent(splitCompareState.splitPct + step);
+    } else if (e.key === '+' || e.key === '=') {
+      e.preventDefault();
+      setSplitZoom(splitCompareState.zoom * 1.25);
+    } else if (e.key === '-' || e.key === '_') {
+      e.preventDefault();
+      setSplitZoom(splitCompareState.zoom / 1.25);
+    } else if (e.key === '0') {
+      e.preventDefault();
+      setSplitZoom(1.0);
+    }
+  });
+
+  document.addEventListener('keyup', (e) => {
+    if (e.code === 'Space') {
+      splitCompareState.spaceHeld = false;
+    }
+  });
+})();
 
 window.addEventListener('DOMContentLoaded', initApp);

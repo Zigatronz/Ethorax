@@ -24,11 +24,12 @@
     "notification_sound_enabled": true,
     "chat_win_width": 1322,
     "chat_win_height": 892,
-    "chat_win_offset_x": 359,
-    "chat_win_offset_y": 46,
+    "chat_win_offset_x": 280,
+    "chat_win_offset_y": 59,
     "enabled_extensions": [
         "datetime",
         "discord_bot",
+        "mediaforge_studio",
         "weather",
         "whatsapp_assist"
     ],

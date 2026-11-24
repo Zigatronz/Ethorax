@@ -9,9 +9,9 @@ import os
 from pathlib import Path
 import queue
 import sys
-import tempfile
 import threading
 import time
+import traceback
 import urllib.parse
 
 EXT_ROOT: Path = Path(__file__).resolve().parent
@@ -23,9 +23,76 @@ if (ETHORAX_ROOT / "core").is_dir() and str(ETHORAX_ROOT) not in sys.path:
 
 from internal.hasher import decode_image_rgb, encode_png_rgb
 from internal.manager import PipelineManager
+from internal.settings import get_extension_userdata_dir
 from internal.utils import open_file_externally, reveal_file_in_explorer
 
 BROWSER_SAFE_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".jpe", ".jfif", ".webp", ".gif", ".bmp", ".svg", ".avif"}
+_STDOUT_NOTIFY_LOCK = threading.Lock()
+
+
+def emit_ethorax_notification(
+    title: str,
+    message: str,
+    level: str = "notify",
+    duration_ms: int = 5000,
+    undo_token: str = "",
+) -> dict:
+    clean_title = str(title or "MediaForge Studio").strip()
+    clean_msg = str(message or "").strip()
+    if not clean_msg:
+        return {"status": "error", "message": "Empty notification message."}
+    clean_level = str(level or "notify").strip().lower()
+    if clean_level not in ("notify", "warning", "error"):
+        clean_level = "notify"
+    safe_duration = max(5000, int(duration_ms or 5000))
+    payload = {
+        "title": clean_title,
+        "message": clean_msg,
+        "level": clean_level,
+        "duration_ms": safe_duration,
+        "undo_token": str(undo_token or "").strip(),
+    }
+    encoded_line = f"ETHORAX_NOTIFY:{json.dumps(payload, separators=(',', ':'))}\n"
+    out_stream = sys.__stdout__ or sys.stdout
+    if out_stream is not None:
+        try:
+            with _STDOUT_NOTIFY_LOCK:
+                out_stream.write(encoded_line)
+                out_stream.flush()
+            return {"status": "success"}
+        except Exception as exc:
+            _ = exc
+    try:
+        from core.notification import notification_manager
+
+        notification_manager.notify(
+            title=clean_title,
+            message=clean_msg,
+            level=clean_level,
+            duration_ms=safe_duration,
+        )
+        return {"status": "success"}
+    except Exception as exc:
+        return {"status": "error", "message": str(exc)}
+
+
+def _install_process_exception_logging(manager) -> None:
+    # Captures all uncaught main-thread and worker-thread exceptions into the MediaForge session log
+    def _handle_sys_exc(exc_type, exc_value, exc_tb) -> None:
+        if issubclass(exc_type, KeyboardInterrupt):
+            sys.__excepthook__(exc_type, exc_value, exc_tb)
+            return
+        formatted = "".join(traceback.format_exception(exc_type, exc_value, exc_tb))
+        manager.log.error("Unhandled exception in MediaForge Studio:\n%s", formatted)
+
+    def _handle_thread_exc(args) -> None:
+        formatted = "".join(traceback.format_exception(args.exc_type, args.exc_value, args.exc_traceback))
+        thread_name = getattr(args.thread, "name", "unknown")
+        manager.log.error("Unhandled thread exception (%s):\n%s", thread_name, formatted)
+
+    sys.excepthook = _handle_sys_exc
+    if hasattr(threading, "excepthook"):
+        threading.excepthook = _handle_thread_exc
 
 
 class PyWebViewApi:
@@ -38,6 +105,21 @@ class PyWebViewApi:
     def __init__(self, manager, window_holder=None):
         self._manager = manager
         self._window_holder = window_holder or {"win": None}
+
+    def _run_api(self, op_name, fn, *args, **kwargs):
+        try:
+            res = fn(*args, **kwargs)
+            if isinstance(res, dict) and res.get("status") in ("error", "failed"):
+                self._manager.log.warning(
+                    "[PyWebViewApi.%s] returned %s: %s",
+                    op_name,
+                    res.get("status"),
+                    res.get("message", ""),
+                )
+            return res
+        except Exception as exc:
+            self._manager.log.exception("[PyWebViewApi.%s] unhandled exception: %s", op_name, exc)
+            return {"status": "error", "message": f"{op_name} failed: {exc}"}
 
     def pick_files(self, allow_multiple=True, kind="image"):
         win = self._window_holder.get("win")
@@ -98,22 +180,47 @@ class PyWebViewApi:
         return self._manager.get_active_tasks()
 
     def check_folder(self, path):
-        return self._manager.check_directory(path)
+        return self._run_api("check_folder", self._manager.check_directory, path)
 
     def start_indexing(self):
-        return self._manager.start_indexing()
+        return self._run_api("start_indexing", self._manager.start_indexing)
 
     def stop_indexing(self):
         self._manager.stop_indexing()
 
     def trigger_comparison(self):
-        return self._manager.run_comparison()
+        return self._run_api("trigger_comparison", self._manager.run_comparison)
 
     def fetch_page(self, page, rows_per_page=None):
-        return self._manager.get_page_data(int(page), int(rows_per_page) if rows_per_page else None)
+        return self._run_api(
+            "fetch_page",
+            self._manager.get_page_data,
+            int(page),
+            int(rows_per_page) if rows_per_page else None,
+        )
 
     def action_view_image(self, path):
         open_file_externally(path)
+
+    def get_image_data_url(self, path):
+        if not path or not os.path.exists(path):
+            return {"status": "error", "data_url": ""}
+        ext = os.path.splitext(path)[1].lower()
+        try:
+            if ext in BROWSER_SAFE_IMAGE_EXTS:
+                mime, _ = mimetypes.guess_type(path)
+                with open(path, "rb") as f:
+                    raw = f.read()
+                b64 = base64.b64encode(raw).decode("ascii")
+                return {"status": "success", "data_url": f"data:{mime or 'image/png'};base64,{b64}"}
+            decoded = decode_image_rgb(path)
+            if decoded is None:
+                return {"status": "error", "data_url": ""}
+            png_bytes = encode_png_rgb(decoded[0], decoded[1], decoded[2], compress_level=6)
+            b64 = base64.b64encode(png_bytes).decode("ascii")
+            return {"status": "success", "data_url": f"data:image/png;base64,{b64}"}
+        except Exception as exc:
+            return {"status": "error", "message": str(exc), "data_url": ""}
 
     def action_open_folder(self, path):
         reveal_file_in_explorer(path)
@@ -149,99 +256,109 @@ class PyWebViewApi:
         return self._manager.get_log_info(tail_lines=int(tail_lines))
 
     def process_merge(self, items):
-        return self._manager.process_merge(items)
+        return self._run_api("process_merge", self._manager.process_merge, items)
 
     def export_merge(self, merge_id):
-        return self._manager.export_and_cleanup_merge(merge_id)
+        return self._run_api("export_merge", self._manager.export_and_cleanup_merge, merge_id)
 
     def process_bulk_merge(self, items):
-        return self._manager.process_bulk_merge(items)
+        return self._run_api("process_bulk_merge", self._manager.process_bulk_merge, items)
 
     def export_bulk_merge(self, bulk_id, group_id=None):
-        return self._manager.export_bulk_merge(bulk_id, group_id=group_id)
+        return self._run_api("export_bulk_merge", self._manager.export_bulk_merge, bulk_id, group_id=group_id)
 
     def discard_bulk_merge(self, bulk_id):
-        return self._manager.discard_bulk_merge(bulk_id)
+        return self._run_api("discard_bulk_merge", self._manager.discard_bulk_merge, bulk_id)
 
     def process_trim(self, items):
-        return self._manager.process_trim(items)
+        return self._run_api("process_trim", self._manager.process_trim, items)
 
     def keep_trim(self, trim_id):
-        return self._manager.keep_trim(trim_id)
+        return self._run_api("keep_trim", self._manager.keep_trim, trim_id)
 
     def discard_trim(self, trim_id):
-        return self._manager.discard_trim(trim_id)
+        return self._run_api("discard_trim", self._manager.discard_trim, trim_id)
 
     def convert_images_to_jpg(self, items):
-        return self._manager.convert_images_to_jpg(items)
+        return self._run_api("convert_images_to_jpg", self._manager.convert_images_to_jpg, items)
 
     def save_temp_upload(self, filename, folder, data_url):
-        fname = os.path.basename(filename or "upload.bin") or "upload.bin"
-        payload = data_url.split(",", 1)[1] if "," in (data_url or "") else (data_url or "")
-        raw_bytes = base64.b64decode(payload) if payload else b""
-        head_b64 = base64.b64encode(raw_bytes[:8192]).decode("utf-8") if raw_bytes else ""
+        try:
+            fname = os.path.basename(filename or "upload.bin") or "upload.bin"
+            payload = data_url.split(",", 1)[1] if "," in (data_url or "") else (data_url or "")
+            raw_bytes = base64.b64decode(payload) if payload else b""
+            head_b64 = base64.b64encode(raw_bytes[:8192]).decode("utf-8") if raw_bytes else ""
 
-        resolved = self._manager.resolve_dropped_file(
-            name=fname,
-            size=len(raw_bytes) if raw_bytes else None,
-            head_b64=head_b64,
-        )
-        if resolved.get("path") and os.path.exists(resolved["path"]):
-            return {"status": "success", "path": resolved["path"], "name": resolved["name"]}
+            resolved = self._manager.resolve_dropped_file(
+                name=fname,
+                size=len(raw_bytes) if raw_bytes else None,
+                head_b64=head_b64,
+            )
+            if resolved.get("path") and os.path.exists(resolved["path"]):
+                self._manager.log.debug("save_temp_upload resolved '%s' -> %s", fname, resolved["path"])
+                return {"status": "success", "path": resolved["path"], "name": resolved["name"]}
 
-        base_dir = (
-            Path(self._manager.active_root_path)
-            if (self._manager.active_root_path and os.path.isdir(self._manager.active_root_path))
-            else (Path(tempfile.gettempdir()) / "mediaforge_uploads")
-        )
-        base_dir.mkdir(parents=True, exist_ok=True)
-        dest = base_dir / fname
-        dest.write_bytes(raw_bytes)
-        abs_dest = str(dest.resolve())
-        self._manager.register_dropped_paths([abs_dest])
-        return {"status": "success", "path": abs_dest, "name": fname}
+            if not raw_bytes:
+                self._manager.log.error("save_temp_upload received empty payload for '%s' (folder=%s)", fname, folder)
+                return {"status": "error", "message": f"Empty upload payload for '{fname}'."}
+
+            base_dir = (
+                Path(self._manager.active_root_path)
+                if (self._manager.active_root_path and os.path.isdir(self._manager.active_root_path))
+                else (get_extension_userdata_dir() / "uploads")
+            )
+            base_dir.mkdir(parents=True, exist_ok=True)
+            dest = base_dir / fname
+            dest.write_bytes(raw_bytes)
+            abs_dest = str(dest.resolve())
+            self._manager.register_dropped_paths([abs_dest])
+            self._manager.log.info("save_temp_upload wrote %d bytes to %s", len(raw_bytes), abs_dest)
+            return {"status": "success", "path": abs_dest, "name": fname}
+        except Exception as exc:
+            self._manager.log.exception("save_temp_upload failed for '%s': %s", filename, exc)
+            return {"status": "error", "message": f"Upload failed: {exc}"}
 
     def load_video_for_rotate(self, path):
-        return self._manager.load_video_for_rotate(path)
+        return self._run_api("load_video_for_rotate", self._manager.load_video_for_rotate, path)
 
     def step_video_rotate(self, video_id, direction="cw"):
-        return self._manager.step_video_rotate(video_id, direction)
+        return self._run_api("step_video_rotate", self._manager.step_video_rotate, video_id, direction)
 
     def save_video_rotate(self, video_id):
-        return self._manager.save_video_rotate(video_id)
+        return self._run_api("save_video_rotate", self._manager.save_video_rotate, video_id)
 
     def discard_video_rotate(self, video_id):
-        return self._manager.discard_video_rotate(video_id)
+        return self._run_api("discard_video_rotate", self._manager.discard_video_rotate, video_id)
 
     def convert_videos_to_mp4(self, paths):
-        return self._manager.convert_videos_to_mp4(paths)
+        return self._run_api("convert_videos_to_mp4", self._manager.convert_videos_to_mp4, paths)
 
     def convert_pdfs_to_png(self, items):
-        return self._manager.convert_pdfs_to_png(items)
+        return self._run_api("convert_pdfs_to_png", self._manager.convert_pdfs_to_png, items)
 
     def probe_video_compress(self, path_or_item):
-        return self._manager.probe_video_for_compress(path_or_item)
+        return self._run_api("probe_video_compress", self._manager.probe_video_for_compress, path_or_item)
 
     def start_video_compress(self, session_id, preset_id):
-        return self._manager.start_video_compress(session_id, preset_id)
+        return self._run_api("start_video_compress", self._manager.start_video_compress, session_id, preset_id)
 
     def get_video_compress_status(self, job_id):
-        return self._manager.get_video_compress_status(job_id)
+        return self._run_api("get_video_compress_status", self._manager.get_video_compress_status, job_id)
 
     def cancel_video_compress(self, job_id):
-        return self._manager.cancel_video_compress(job_id)
+        return self._run_api("cancel_video_compress", self._manager.cancel_video_compress, job_id)
 
     def finalize_video_compress(self, job_id, action):
-        return self._manager.finalize_video_compress(job_id, action)
+        return self._run_api("finalize_video_compress", self._manager.finalize_video_compress, job_id, action)
 
     def generate_qr(self, text, ecc="M"):
-        return self._manager.generate_qr_image(text, ecc=ecc)
+        return self._run_api("generate_qr", self._manager.generate_qr_image, text, ecc=ecc)
 
     def copy_qr_image(self, data_url):
-        return self._manager.copy_qr_image_clipboard(data_url)
+        return self._run_api("copy_qr_image", self._manager.copy_qr_image_clipboard, data_url)
 
     def decode_qr_image(self, item):
-        return self._manager.decode_qr_image_input(item)
+        return self._run_api("decode_qr_image", self._manager.decode_qr_image_input, item)
 
     def run_benchmark(self):
         return self._manager.run_benchmark()
@@ -252,6 +369,15 @@ class PyWebViewApi:
     def flush_cache(self):
         self._manager.redis.flush_all()
         return self._manager.redis.get_telemetry()
+
+    def notify(self, title="MediaForge Studio", message="", level="notify", duration_ms=5000, undo_token=""):
+        return emit_ethorax_notification(
+            title=title,
+            message=message,
+            level=level,
+            duration_ms=duration_ms,
+            undo_token=undo_token,
+        )
 
 
 def create_http_handler(manager):
@@ -468,7 +594,7 @@ def create_http_handler(manager):
                 base_dir = (
                     Path(manager.active_root_path)
                     if (manager.active_root_path and os.path.isdir(manager.active_root_path))
-                    else (Path(tempfile.gettempdir()) / "mediaforge_uploads")
+                    else (get_extension_userdata_dir() / "uploads")
                 )
                 base_dir.mkdir(parents=True, exist_ok=True)
                 dest = base_dir / fname
@@ -652,6 +778,18 @@ def create_http_handler(manager):
                     self._send_json(manager.run_benchmark())
                     return
 
+                if route == "/api/notify":
+                    self._send_json(
+                        emit_ethorax_notification(
+                            title=body.get("title", "MediaForge Studio"),
+                            message=body.get("message", ""),
+                            level=body.get("level", "notify"),
+                            duration_ms=body.get("duration_ms", 5000),
+                            undo_token=body.get("undo_token", ""),
+                        )
+                    )
+                    return
+
                 self._send_json({"error": "Not found"}, status=404)
             except Exception as exc:
                 manager.log.exception("HTTP POST error on %s: %s", route, exc)
@@ -693,7 +831,7 @@ def _is_parent_alive(parent_pid):
         return False
 
 
-def _start_parent_watchdog(parent_pid, watch_stdin, shutdown_cb):
+def _start_parent_watchdog(parent_pid, watch_stdin, shutdown_cb, manager=None):
     triggered = threading.Event()
 
     def _trigger_once():
@@ -715,11 +853,23 @@ def _start_parent_watchdog(parent_pid, watch_stdin, shutdown_cb):
                 if stream is None:
                     return
                 while not triggered.is_set():
-                    chunk = stream.read(1)
-                    if not chunk:
+                    raw_line = stream.readline()
+                    if not raw_line:
                         break
-                    if chunk in (b"q", "q"):
+                    line_str = (
+                        raw_line.decode("utf-8", errors="replace").strip()
+                        if isinstance(raw_line, (bytes, bytearray))
+                        else str(raw_line).strip()
+                    )
+                    if not line_str:
+                        continue
+                    if line_str == "q":
                         break
+                    if line_str.startswith("UNDO:") and manager is not None:
+                        tok = line_str[5:].strip()
+                        if tok:
+                            undo_res = manager.undo_delete(undo_token=tok)
+                            manager._emit({"type": "undo_completed", "result": undo_res})
             except Exception as exc:
                 _ = exc
             _trigger_once()
@@ -739,6 +889,7 @@ def _start_parent_watchdog(parent_pid, watch_stdin, shutdown_cb):
 
 def run_web_server(port=3000, parent_pid=0, watch_stdin=False):
     manager = PipelineManager()
+    _install_process_exception_logging(manager)
     handler_cls = create_http_handler(manager)
     server = ThreadingHTTPServer(("0.0.0.0", port), handler_cls)
 
@@ -754,7 +905,7 @@ def run_web_server(port=3000, parent_pid=0, watch_stdin=False):
             except Exception as exc:
                 _ = exc
 
-        _start_parent_watchdog(parent_pid, watch_stdin, _shutdown_web)
+        _start_parent_watchdog(parent_pid, watch_stdin, _shutdown_web, manager=manager)
 
     print(f"MediaForge Studio (Python) running on http://0.0.0.0:{port}")
     try:
@@ -778,6 +929,7 @@ def run_desktop_webview(initial_tab="", parent_pid=0, watch_stdin=False):
                 return
 
     manager = PipelineManager(ui_update_callback=push_to_ui)
+    _install_process_exception_logging(manager)
     api = PyWebViewApi(manager, window_holder=window_holder)
     index_path = Path(__file__).resolve().parent.joinpath("web", "index.html")
     url_str = index_path.as_uri()
@@ -806,7 +958,7 @@ def run_desktop_webview(initial_tab="", parent_pid=0, watch_stdin=False):
                 except Exception:
                     return
 
-        _start_parent_watchdog(parent_pid, watch_stdin, _shutdown_desktop)
+        _start_parent_watchdog(parent_pid, watch_stdin, _shutdown_desktop, manager=manager)
 
     def bind_native_drop(win):
         try:

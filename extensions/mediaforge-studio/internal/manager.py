@@ -10,7 +10,6 @@ import os
 from pathlib import Path
 import queue
 import shutil
-import tempfile
 import threading
 import time
 from typing import Any
@@ -229,6 +228,11 @@ class PipelineManager:
         candidates = []
         if self.active_root_path:
             candidates.append(self.active_root_path)
+        saved_recent = self.settings_mgr.get().get("recent_directories", [])
+        if isinstance(saved_recent, list):
+            for item in reversed(saved_recent):
+                if item and os.path.isdir(str(item)):
+                    candidates.append(str(item))
         home = Path.home()
         for sub in ("Desktop", "Downloads", "Pictures", "Videos", "Documents"):
             p = home / sub
@@ -237,21 +241,26 @@ class PipelineManager:
         if home.exists():
             candidates.append(str(home))
         for c in candidates:
-            self.remember_directory(c)
+            self.remember_directory(c, persist=False)
 
-    def remember_directory(self, dir_path):
+    def remember_directory(self, dir_path, persist=True):
         if not dir_path:
             return
         try:
             resolved = str(Path(dir_path).resolve())
             if os.path.isfile(resolved):
                 resolved = os.path.dirname(resolved)
+            userdata_root = str(get_extension_userdata_dir().resolve())
+            if resolved.startswith(userdata_root):
+                return
             if os.path.isdir(resolved):
                 if resolved in self.known_directories:
                     self.known_directories.remove(resolved)
                 self.known_directories.insert(0, resolved)
                 if len(self.known_directories) > 60:
                     self.known_directories = self.known_directories[:60]
+                if persist:
+                    self.settings_mgr.update({"recent_directories": self.known_directories[:25]})
         except Exception:
             return
 
@@ -301,12 +310,16 @@ class PipelineManager:
             except Exception:
                 head_bytes = b""
 
+        userdata_root_str = str(get_extension_userdata_dir().resolve())
+
         def _matches_file(candidate_path):
             if not candidate_path or not os.path.isfile(candidate_path):
                 return False
             try:
+                resolved_cand = str(Path(candidate_path).resolve())
                 if (
-                    "workspace_inputs" in candidate_path
+                    resolved_cand.startswith(userdata_root_str)
+                    or "workspace_inputs" in candidate_path
                     or "mediaforge_uploads" in candidate_path
                     or f"{os.sep}trash{os.sep}" in candidate_path
                 ):
@@ -386,9 +399,9 @@ class PipelineManager:
                         continue
                     visited_dirs.add(norm_cur)
 
-                    # Prune hidden/system directories and limit depth to 4 levels per root
+                    # Prune hidden/system directories and limit depth to 7 levels per root
                     cur_depth = norm_cur.rstrip("\\/").count(os.sep) - root_depth
-                    if cur_depth >= 4:
+                    if cur_depth >= 7:
                         dirs[:] = []
                     else:
                         dirs[:] = [
@@ -1136,11 +1149,11 @@ class PipelineManager:
                 return resolved["path"], resolved["name"]
 
         if raw_bytes is not None:
-            # Store external browser drags inside OS temp dir when no local disk path matched
+            # Store external browser drags inside extension userdata/uploads when no local disk path matched
             base_dir = (
                 Path(self.active_root_path)
                 if (self.active_root_path and os.path.isdir(self.active_root_path))
-                else (Path(tempfile.gettempdir()) / "mediaforge_uploads")
+                else (get_extension_userdata_dir() / "uploads")
             )
             base_dir.mkdir(parents=True, exist_ok=True)
             dest = base_dir / name
@@ -1571,29 +1584,38 @@ class PipelineManager:
 
     # --- Feature: Video Rotator (FFmpeg Lossless + Visual Frame Previews) ---
     def load_video_for_rotate(self, file_path):
+        self.log.info("load_video_for_rotate called with input=%r", file_path)
         if not check_ffmpeg_available():
+            self.log.error("load_video_for_rotate failed: FFmpeg/FFprobe not found in PATH")
             return {"status": "error", "message": "FFmpeg/FFprobe is required for video processing."}
 
         if isinstance(file_path, dict):
             disk_path, _ = self._materialize_input_item(file_path, "video_rotate")
             file_path = disk_path or ""
-        elif file_path and not os.path.exists(file_path):
-            resolved = self.resolve_dropped_file(name=os.path.basename(file_path), path=file_path)
-            if resolved.get("path"):
-                file_path = resolved["path"]
+        elif isinstance(file_path, str):
+            file_path = file_path.strip().strip('"').strip("'")
+            if file_path and not os.path.exists(file_path):
+                resolved = self.resolve_dropped_file(name=os.path.basename(file_path), path=file_path)
+                if resolved.get("path"):
+                    file_path = resolved["path"]
 
         if not file_path or not os.path.exists(file_path):
-            return {"status": "error", "message": "Video file not found on disk."}
+            self.log.error("load_video_for_rotate: video file not found on disk: %r", file_path)
+            return {"status": "error", "message": f"Video file not found on disk: {file_path or '(empty path)'}"}
 
         task_id = self._start_task("Loading Video Frame Previews", os.path.basename(file_path), indeterminate=True)
         try:
             probe = probe_video_info(file_path)
             if probe.get("status") != "success":
+                self.log.error("load_video_for_rotate probe failed for '%s': %s", file_path, probe.get("message"))
                 return probe
 
-            frames = extract_video_frame_previews(file_path, max_dim=360)
+            err_ctx = {}
+            frames = extract_video_frame_previews(file_path, max_dim=360, error_out=err_ctx)
             if not frames:
-                return {"status": "error", "message": "Unable to extract video preview frame."}
+                err_msg = err_ctx.get("message") or "Unable to extract video preview frame."
+                self.log.error("load_video_for_rotate frame extraction failed for '%s': %s", file_path, err_msg)
+                return {"status": "error", "message": err_msg}
 
             video_id = uuid.uuid4().hex
             abs_p = os.path.abspath(file_path)
@@ -1607,6 +1629,15 @@ class PipelineManager:
                 "delta_cw": 0,
                 "probe": probe,
             }
+            self.log.info(
+                "load_video_for_rotate ready: '%s' (%dx%d, %s/%s, %.2fs)",
+                abs_p,
+                probe["width"],
+                probe["height"],
+                probe["video_codec"],
+                probe["audio_codec"],
+                probe["duration_sec"],
+            )
 
             return {
                 "status": "success",
@@ -1625,6 +1656,9 @@ class PipelineManager:
                 "cw90_preview": frames["cw90_preview"],
                 "ccw90_preview": frames["ccw90_preview"],
             }
+        except Exception as exc:
+            self.log.exception("load_video_for_rotate unexpected error for '%s': %s", file_path, exc)
+            return {"status": "error", "message": f"Failed loading video: {exc}"}
         finally:
             self._finish_task(task_id)
 
@@ -1659,25 +1693,41 @@ class PipelineManager:
         }
 
     def save_video_rotate(self, video_id):
-        sess = self.pending_video_rotates.pop(video_id, None)
+        sess = self.pending_video_rotates.get(video_id)
         if not sess:
             return {"status": "error", "message": "No pending video rotation."}
 
-        task_id = self._start_task("Rotating Video (FFmpeg)", sess["name"], indeterminate=True)
+        if int(sess.get("delta_cw", 0)) % 360 == 0:
+            return {
+                "status": "error",
+                "message": "No rotation angle applied yet. Click Rotate 90° CW or CCW first.",
+            }
+
+        task_id = self._start_task("Rotating Video & Trashing Original", sess["name"], indeterminate=True)
         try:
-            res = rotate_video_lossless_overwrite(sess["path"], sess["delta_cw"])
+            res = rotate_video_lossless_overwrite(
+                sess["path"],
+                sess["delta_cw"],
+                trash_fn=self._trash_any_file,
+            )
             if res.get("status") != "success":
                 self.log.error("Video rotate failed for %s: %s", sess["path"], res.get("message"))
                 return res
 
+            self.pending_video_rotates.pop(video_id, None)
             self.log.info(
-                "Video rotated %s (lossless=%s, cw=%s)",
-                sess["path"], res["lossless"], res["rotation_cw"],
+                "Video rotated %s -> %s (lossless=%s, cw=%s, original trashed -> %s)",
+                res.get("rotated_temp_name", ""),
+                sess["path"],
+                res["lossless"],
+                res["rotation_cw"],
+                res.get("trash_path", ""),
             )
             return {
                 "status": "success",
                 "name": sess["name"],
                 "path": sess["path"],
+                "trash_path": res.get("trash_path", ""),
                 "lossless": res["lossless"],
                 "rotation_cw": res["rotation_cw"],
                 "width": res["width"],

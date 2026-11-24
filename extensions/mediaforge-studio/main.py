@@ -5,8 +5,10 @@ import logging
 import os
 from pathlib import Path
 import shutil
+import json
 import subprocess
 import sys
+import threading
 import time
 from typing import Any, Callable, Dict, List, Optional
 
@@ -33,6 +35,11 @@ def _ensure_ext_on_sys_path() -> None:
     ext_str: str = str(EXT_DIR)
     if ext_str not in sys.path:
         sys.path.insert(0, ext_str)
+    ethorax_root: Path = EXT_DIR.parent.parent
+    if (ethorax_root / "core").is_dir():
+        root_str: str = str(ethorax_root)
+        if root_str not in sys.path:
+            sys.path.insert(0, root_str)
 
 
 class _FallbackNotificationManager:
@@ -88,6 +95,7 @@ except ImportError:
     notify_missing_dependency = _fallback_notify_missing_dependency
 
 
+_NO_WINDOW_FLAGS: int = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
 _studio_process: Optional[subprocess.Popen[bytes]] = None
 _qt_quit_hooked: bool = False
 
@@ -126,12 +134,11 @@ def _terminate_studio_process() -> None:
 
         if proc.poll() is None:
             if sys.platform == "win32":
-                creation_flags: int = getattr(subprocess, "CREATE_NO_WINDOW", 0)
                 subprocess.run(
                     ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
-                    creationflags=creation_flags,
+                    creationflags=_NO_WINDOW_FLAGS,
                     timeout=5,
                 )
             else:
@@ -142,6 +149,75 @@ def _terminate_studio_process() -> None:
                     _ = exc
     except Exception as exc:
         logger.error(f"Error stopping {EXT_NAME} process: {exc}")
+
+
+def _send_studio_undo(proc: subprocess.Popen[bytes], undo_token: str) -> None:
+    if not undo_token or proc.poll() is not None or proc.stdin is None:
+        return
+    try:
+        proc.stdin.write(f"UNDO:{undo_token}\n".encode("utf-8"))
+        proc.stdin.flush()
+    except Exception as exc:
+        logger.debug(f"Failed sending undo token to {EXT_NAME}: {exc}")
+
+
+def _start_studio_stdout_bridge(proc: subprocess.Popen[bytes]) -> None:
+    # Reads ETHORAX_NOTIFY events and forwards any child stderr/stdout diagnostics to Ethorax logger
+    def _reader() -> None:
+        stream = proc.stdout
+        if stream is None:
+            return
+        prefix: str = "ETHORAX_NOTIFY:"
+        try:
+            while True:
+                raw_line: bytes = stream.readline()
+                if not raw_line:
+                    break
+                line: str = raw_line.decode("utf-8", errors="replace").strip()
+                if not line:
+                    continue
+                if not line.startswith(prefix):
+                    logger.warning(f"[{EXT_NAME} subprocess] {line}")
+                    continue
+                payload_str: str = line[len(prefix):].strip()
+                try:
+                    data: Any = json.loads(payload_str)
+                except Exception:
+                    continue
+                if not isinstance(data, dict):
+                    continue
+                title: str = str(data.get("title") or EXT_NAME).strip()
+                message: str = str(data.get("message") or "").strip()
+                if not message:
+                    continue
+                level: str = str(data.get("level") or "notify").strip().lower()
+                if level not in ("notify", "warning", "error"):
+                    level = "notify"
+                try:
+                    duration_ms: int = max(5000, int(data.get("duration_ms") or 5000))
+                except Exception:
+                    duration_ms = 5000
+                undo_token: str = str(data.get("undo_token") or "").strip()
+                cb: Optional[Callable[[], None]] = (
+                    (lambda p=proc, tok=undo_token: _send_studio_undo(p, tok))
+                    if undo_token
+                    else None
+                )
+                notification_manager.notify(
+                    title=title,
+                    message=message,
+                    level=level,
+                    duration_ms=duration_ms,
+                    callback=cb,
+                )
+        except Exception as exc:
+            logger.debug(f"{EXT_NAME} stdout notification bridge closed: {exc}")
+
+    threading.Thread(
+        target=_reader,
+        name="MediaForgeNotifyBridge",
+        daemon=True,
+    ).start()
 
 
 def _hook_qt_about_to_quit() -> None:
@@ -162,10 +238,7 @@ atexit.register(_terminate_studio_process)
 
 
 def _get_storage_dir() -> Path:
-    try:
-        storage_path: Path = get_userdata_path()
-    except TypeError:
-        storage_path = get_userdata_path(EXT_ID)
+    storage_path: Path = get_userdata_path(EXT_ID)
     storage_path.mkdir(parents=True, exist_ok=True)
     return storage_path
 
@@ -243,10 +316,12 @@ def _launch_studio_app(
         cmd,
         cwd=str(EXT_DIR),
         stdin=subprocess.PIPE,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        creationflags=_NO_WINDOW_FLAGS,
     )
     _studio_process = proc
+    _start_studio_stdout_bridge(proc)
 
     target_desc: str = f" on tab '{clean_tab}'" if clean_tab else ""
     notification_manager.notify(
@@ -631,6 +706,9 @@ def on_active() -> None:
     try:
         _ensure_ext_on_sys_path()
         _get_storage_dir()
+        from internal.settings import cleanup_uploads_dir
+
+        cleanup_uploads_dir()
         _hook_qt_about_to_quit()
         logger.info(f"{EXT_NAME} extension activated.")
     except Exception as exc:
@@ -641,6 +719,10 @@ def on_deactive() -> None:
     # Lifecycle hook called when the extension is disabled or on Ethorax exit
     try:
         _terminate_studio_process()
+        _ensure_ext_on_sys_path()
+        from internal.settings import cleanup_uploads_dir
+
+        cleanup_uploads_dir()
         logger.info(f"{EXT_NAME} extension deactivated.")
     except Exception as exc:
         logger.error(f"Failed deactivating {EXT_NAME}: {exc}")

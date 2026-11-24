@@ -2,6 +2,9 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
+import subprocess
+import sys
 import time
 from datetime import datetime
 from pathlib import Path
@@ -51,6 +54,52 @@ def _resolve_io_path(raw_path: str) -> Path:
     if expanded.is_absolute():
         return expanded.resolve()
     return (BASE_DIR / expanded).resolve()
+
+
+def _open_folder_in_file_manager(target_dir: Path) -> Tuple[bool, str]:
+    # Opens a local directory in the OS native file manager (Windows Explorer / Ubuntu xdg-open / macOS open)
+    resolved: Path = target_dir.resolve()
+    if not resolved.exists():
+        return False, f"Folder does not exist: '{resolved}'"
+    if not resolved.is_dir():
+        return False, f"Path is not a directory: '{resolved}'"
+
+    try:
+        if sys.platform == "win32":
+            os.startfile(str(resolved))  # type: ignore[attr-defined]
+            return True, f"Opened folder: '{resolved}'"
+        if sys.platform == "darwin":
+            subprocess.Popen(
+                ["open", str(resolved)],
+                start_new_session=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            return True, f"Opened folder: '{resolved}'"
+
+        xdg_open: Optional[str] = shutil.which("xdg-open")
+        if xdg_open:
+            subprocess.Popen(
+                [xdg_open, str(resolved)],
+                start_new_session=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            return True, f"Opened folder: '{resolved}'"
+
+        gio_bin: Optional[str] = shutil.which("gio")
+        if gio_bin:
+            subprocess.Popen(
+                [gio_bin, "open", str(resolved)],
+                start_new_session=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            return True, f"Opened folder: '{resolved}'"
+
+        return False, "No supported Linux file manager opener found (tried xdg-open and gio)."
+    except Exception as exc:
+        return False, f"Failed to open folder '{resolved}': {exc}"
 
 
 ALWAYS_ACTIVE_HIDDEN_TOOLS: Tuple[str, ...] = ("save_memory",)
@@ -1178,6 +1227,97 @@ def _make_memory_handler(m_name: str) -> ToolHandler:
 
 for _mem_tool_name in ("save_memory", "update_memory", "delete_memory", "search_memory"):
     tool_registry.register_core_tool(_mem_tool_name, ui_bound=False)(_make_memory_handler(_mem_tool_name))
+
+
+@register_core_tool("open_ethorax_folder", ui_bound=False)
+def _handle_open_ethorax_folder(
+    _arguments: Dict[str, Any],
+    _context: Optional[Dict[str, Any]],
+) -> Tuple[Dict[str, Any], bool]:
+    target: Path = BASE_DIR.resolve()
+    ok, msg = _open_folder_in_file_manager(target)
+    if not ok:
+        theme_manager.play_sound("error")
+        return {"status": "error", "path": str(target), "message": msg}, True
+    logger.info(f"Core tool 'open_ethorax_folder' opened: {target}")
+    return {"status": "success", "path": str(target), "message": msg}, True
+
+
+@register_core_tool("open_extension_folder", ui_bound=False)
+def _handle_open_extension_folder(
+    arguments: Dict[str, Any],
+    _context: Optional[Dict[str, Any]],
+) -> Tuple[Dict[str, Any], bool]:
+    ext_id: str = str(arguments.get("ext_id") or arguments.get("extension_id") or "").strip()
+    extensions_root: Path = (BASE_DIR / "extensions").resolve()
+    extensions_root.mkdir(parents=True, exist_ok=True)
+
+    target: Path = extensions_root
+    if ext_id:
+        all_exts: Dict[str, Dict[str, Any]] = extension_manager.get_all_extensions()
+        manifest: Optional[Dict[str, Any]] = all_exts.get(ext_id) or all_exts.get(ext_id.lower())
+        if manifest and manifest.get("_folder"):
+            target = Path(str(manifest["_folder"])).resolve()
+        else:
+            candidate: Path = (extensions_root / ext_id).resolve()
+            if candidate.parent == extensions_root and candidate.is_dir():
+                target = candidate
+            else:
+                theme_manager.play_sound("error")
+                return {
+                    "status": "error",
+                    "message": f"Extension '{ext_id}' not found. Available: {sorted(all_exts.keys())}",
+                }, True
+
+    ok, msg = _open_folder_in_file_manager(target)
+    if not ok:
+        theme_manager.play_sound("error")
+        return {"status": "error", "path": str(target), "message": msg}, True
+    logger.info(f"Core tool 'open_extension_folder' opened: {target}")
+    return {"status": "success", "path": str(target), "message": msg}, True
+
+
+@register_core_tool("open_userdata_folder", ui_bound=False)
+def _handle_open_userdata_folder(
+    arguments: Dict[str, Any],
+    _context: Optional[Dict[str, Any]],
+) -> Tuple[Dict[str, Any], bool]:
+    userdata_root: Path = (BASE_DIR / "userdata").resolve()
+    userdata_root.mkdir(parents=True, exist_ok=True)
+
+    ext_id: str = str(arguments.get("ext_id") or arguments.get("extension_id") or "").strip()
+    subfolder: str = str(arguments.get("subfolder") or "").strip()
+
+    target: Path = userdata_root
+    if ext_id:
+        safe_ext: str = Path(ext_id).name
+        target = (userdata_root / "extensions" / safe_ext).resolve()
+        target.mkdir(parents=True, exist_ok=True)
+    elif subfolder:
+        candidate: Path = (userdata_root / subfolder).resolve()
+        try:
+            candidate.relative_to(userdata_root)
+        except ValueError:
+            theme_manager.play_sound("error")
+            return {
+                "status": "error",
+                "message": f"Invalid subfolder '{subfolder}': must stay inside userdata directory.",
+            }, True
+        if not candidate.exists():
+            theme_manager.play_sound("error")
+            return {
+                "status": "error",
+                "path": str(candidate),
+                "message": f"Userdata subfolder does not exist: '{candidate}'",
+            }, True
+        target = candidate
+
+    ok, msg = _open_folder_in_file_manager(target)
+    if not ok:
+        theme_manager.play_sound("error")
+        return {"status": "error", "path": str(target), "message": msg}, True
+    logger.info(f"Core tool 'open_userdata_folder' opened: {target}")
+    return {"status": "success", "path": str(target), "message": msg}, True
 
 
 @register_core_tool("clear_chat_history", ui_bound=True)

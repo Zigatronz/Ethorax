@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import os
 from pathlib import Path
 import shutil
@@ -5,7 +7,8 @@ import subprocess
 import time
 
 try:
-    import fitz  # PyMuPDF
+    # PyMuPDF renderer
+    import fitz
     HAS_FITZ = True
 except ImportError:
     fitz = None
@@ -13,6 +16,7 @@ except ImportError:
 
 GS_BIN = shutil.which("gs") or shutil.which("gswin64c") or shutil.which("gswin32c")
 PDFTOPPM_BIN = shutil.which("pdftoppm")
+_NO_WINDOW_FLAGS: int = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
 
 
 def get_pdf_engine_name():
@@ -33,17 +37,19 @@ def _count_pdf_pages_gs(pdf_path):
         ps_cmd = f"({escaped}) (r) file runpdfbegin pdfpagecount = quit"
         proc = subprocess.run(
             [GS_BIN, "-q", "-dNODISPLAY", "-dNOSAFER", "-c", ps_cmd],
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             timeout=20,
+            creationflags=_NO_WINDOW_FLAGS,
         )
         if proc.returncode == 0:
             for tok in proc.stdout.strip().splitlines()[::-1]:
                 tok = tok.strip()
                 if tok.isdigit():
                     return int(tok)
-    except Exception:
-        pass
+    except Exception as exc:
+        _ = exc
     return 0
 
 
@@ -77,6 +83,12 @@ def convert_pdf_to_pngs(pdf_path, dpi=300, progress_callback=None):
 
     engine = get_pdf_engine_name()
     if not engine:
+        try:
+            from core.dependencies import notify_missing_dependency
+
+            notify_missing_dependency("PyMuPDF", "MediaForge Studio PDF to PNG")
+        except Exception as dep_exc:
+            _ = dep_exc
         return {
             "status": "error",
             "name": src_path.name,
@@ -122,8 +134,8 @@ def convert_pdf_to_pngs(pdf_path, dpi=300, progress_callback=None):
             if doc is not None:
                 try:
                     doc.close()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    _ = exc
 
     elif PDFTOPPM_BIN:
         try:
@@ -133,6 +145,7 @@ def convert_pdf_to_pngs(pdf_path, dpi=300, progress_callback=None):
                 capture_output=True,
                 text=True,
                 timeout=300,
+                creationflags=_NO_WINDOW_FLAGS,
             )
             if proc.returncode != 0:
                 return {
@@ -186,6 +199,7 @@ def convert_pdf_to_pngs(pdf_path, dpi=300, progress_callback=None):
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
+                creationflags=_NO_WINDOW_FLAGS,
             )
 
             last_seen = 0
