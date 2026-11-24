@@ -1,0 +1,852 @@
+from __future__ import annotations
+
+import argparse
+import base64
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import mimetypes
+import os
+from pathlib import Path
+import queue
+import sys
+import tempfile
+import threading
+import time
+import urllib.parse
+
+EXT_ROOT: Path = Path(__file__).resolve().parent
+ETHORAX_ROOT: Path = EXT_ROOT.parent.parent
+if str(EXT_ROOT) not in sys.path:
+    sys.path.insert(0, str(EXT_ROOT))
+if (ETHORAX_ROOT / "core").is_dir() and str(ETHORAX_ROOT) not in sys.path:
+    sys.path.insert(0, str(ETHORAX_ROOT))
+
+from internal.hasher import decode_image_rgb, encode_png_rgb
+from internal.manager import PipelineManager
+from internal.utils import open_file_externally, reveal_file_in_explorer
+
+BROWSER_SAFE_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".jpe", ".jfif", ".webp", ".gif", ".bmp", ".svg", ".avif"}
+
+
+class PyWebViewApi:
+    """
+    Desktop pywebview JS-Python bridge.
+    Keep internal state underscore-prefixed (`_manager`) so pywebview's
+    recursive attribute introspection never traverses Path.parent cycles.
+    """
+
+    def __init__(self, manager, window_holder=None):
+        self._manager = manager
+        self._window_holder = window_holder or {"win": None}
+
+    def pick_files(self, allow_multiple=True, kind="image"):
+        win = self._window_holder.get("win")
+        if win is None:
+            return []
+        try:
+            import webview
+            if kind == "video":
+                ftypes = ("Video Files (*.mp4;*.mov;*.mkv;*.avi;*.webm;*.m4v;*.ts;*.mts;*.m2ts;*.flv)", "All Files (*.*)")
+            elif kind == "pdf":
+                ftypes = ("PDF Documents (*.pdf)", "All Files (*.*)")
+            else:
+                ftypes = ("Image Files (*.png;*.jpg;*.jpeg;*.webp;*.avif;*.heic;*.tif;*.tiff;*.bmp;*.tga;*.dng;*.cr2;*.nef;*.arw)", "All Files (*.*)")
+            result = win.create_file_dialog(
+                webview.OPEN_DIALOG,
+                allow_multiple=bool(allow_multiple),
+                file_types=ftypes,
+            )
+            if not result:
+                return []
+            valid_paths = [p for p in result if os.path.exists(p)]
+            self._manager.register_dropped_paths(valid_paths)
+            return [{"path": p, "name": os.path.basename(p)} for p in valid_paths]
+        except Exception as exc:
+            self._manager.log.warning("Native file dialog error: %s", exc)
+            return []
+
+    def pick_folder(self):
+        win = self._window_holder.get("win")
+        if win is None:
+            return {"status": "error", "path": ""}
+        try:
+            import webview
+            result = win.create_file_dialog(webview.FOLDER_DIALOG)
+            if not result or not len(result):
+                return {"status": "cancelled", "path": ""}
+            folder = str(result[0])
+            if os.path.isdir(folder):
+                self._manager.remember_directory(folder)
+                return {"status": "success", "path": folder}
+            return {"status": "error", "path": ""}
+        except Exception as exc:
+            self._manager.log.warning("Native folder dialog error: %s", exc)
+            return {"status": "error", "path": ""}
+
+    def resolve_dropped_file(self, payload):
+        if not isinstance(payload, dict):
+            return {"status": "not_found", "path": "", "name": ""}
+        return self._manager.resolve_dropped_file(
+            name=payload.get("name", ""),
+            size=payload.get("size"),
+            last_modified=payload.get("last_modified"),
+            path=payload.get("path", ""),
+            head_b64=payload.get("head_b64", ""),
+        )
+
+    def get_active_tasks(self):
+        return self._manager.get_active_tasks()
+
+    def check_folder(self, path):
+        return self._manager.check_directory(path)
+
+    def start_indexing(self):
+        return self._manager.start_indexing()
+
+    def stop_indexing(self):
+        self._manager.stop_indexing()
+
+    def trigger_comparison(self):
+        return self._manager.run_comparison()
+
+    def fetch_page(self, page, rows_per_page=None):
+        return self._manager.get_page_data(int(page), int(rows_per_page) if rows_per_page else None)
+
+    def action_view_image(self, path):
+        open_file_externally(path)
+
+    def action_open_folder(self, path):
+        reveal_file_in_explorer(path)
+
+    def action_delete_image(self, path):
+        return self._manager.execute_delete(path)
+
+    def action_undo_delete(self, undo_token=None, target_path=None):
+        return self._manager.undo_delete(undo_token=undo_token, target_path=target_path)
+
+    def get_trash(self):
+        return self._manager.get_trash()
+
+    def restore_all_trash(self):
+        return self._manager.restore_all_trash()
+
+    def delete_permanent(self, path):
+        return self._manager.delete_permanent(path)
+
+    def delete_all_permanent(self):
+        return self._manager.delete_all_permanent()
+
+    def get_settings(self):
+        return self._manager.get_settings()
+
+    def update_settings(self, new_settings):
+        return self._manager.update_settings(new_settings)
+
+    def reset_settings(self):
+        return self._manager.reset_settings()
+
+    def get_log_info(self, tail_lines=80):
+        return self._manager.get_log_info(tail_lines=int(tail_lines))
+
+    def process_merge(self, items):
+        return self._manager.process_merge(items)
+
+    def export_merge(self, merge_id):
+        return self._manager.export_and_cleanup_merge(merge_id)
+
+    def process_bulk_merge(self, items):
+        return self._manager.process_bulk_merge(items)
+
+    def export_bulk_merge(self, bulk_id, group_id=None):
+        return self._manager.export_bulk_merge(bulk_id, group_id=group_id)
+
+    def discard_bulk_merge(self, bulk_id):
+        return self._manager.discard_bulk_merge(bulk_id)
+
+    def process_trim(self, items):
+        return self._manager.process_trim(items)
+
+    def keep_trim(self, trim_id):
+        return self._manager.keep_trim(trim_id)
+
+    def discard_trim(self, trim_id):
+        return self._manager.discard_trim(trim_id)
+
+    def convert_images_to_jpg(self, items):
+        return self._manager.convert_images_to_jpg(items)
+
+    def save_temp_upload(self, filename, folder, data_url):
+        fname = os.path.basename(filename or "upload.bin") or "upload.bin"
+        payload = data_url.split(",", 1)[1] if "," in (data_url or "") else (data_url or "")
+        raw_bytes = base64.b64decode(payload) if payload else b""
+        head_b64 = base64.b64encode(raw_bytes[:8192]).decode("utf-8") if raw_bytes else ""
+
+        resolved = self._manager.resolve_dropped_file(
+            name=fname,
+            size=len(raw_bytes) if raw_bytes else None,
+            head_b64=head_b64,
+        )
+        if resolved.get("path") and os.path.exists(resolved["path"]):
+            return {"status": "success", "path": resolved["path"], "name": resolved["name"]}
+
+        base_dir = (
+            Path(self._manager.active_root_path)
+            if (self._manager.active_root_path and os.path.isdir(self._manager.active_root_path))
+            else (Path(tempfile.gettempdir()) / "mediaforge_uploads")
+        )
+        base_dir.mkdir(parents=True, exist_ok=True)
+        dest = base_dir / fname
+        dest.write_bytes(raw_bytes)
+        abs_dest = str(dest.resolve())
+        self._manager.register_dropped_paths([abs_dest])
+        return {"status": "success", "path": abs_dest, "name": fname}
+
+    def load_video_for_rotate(self, path):
+        return self._manager.load_video_for_rotate(path)
+
+    def step_video_rotate(self, video_id, direction="cw"):
+        return self._manager.step_video_rotate(video_id, direction)
+
+    def save_video_rotate(self, video_id):
+        return self._manager.save_video_rotate(video_id)
+
+    def discard_video_rotate(self, video_id):
+        return self._manager.discard_video_rotate(video_id)
+
+    def convert_videos_to_mp4(self, paths):
+        return self._manager.convert_videos_to_mp4(paths)
+
+    def convert_pdfs_to_png(self, items):
+        return self._manager.convert_pdfs_to_png(items)
+
+    def probe_video_compress(self, path_or_item):
+        return self._manager.probe_video_for_compress(path_or_item)
+
+    def start_video_compress(self, session_id, preset_id):
+        return self._manager.start_video_compress(session_id, preset_id)
+
+    def get_video_compress_status(self, job_id):
+        return self._manager.get_video_compress_status(job_id)
+
+    def cancel_video_compress(self, job_id):
+        return self._manager.cancel_video_compress(job_id)
+
+    def finalize_video_compress(self, job_id, action):
+        return self._manager.finalize_video_compress(job_id, action)
+
+    def generate_qr(self, text, ecc="M"):
+        return self._manager.generate_qr_image(text, ecc=ecc)
+
+    def copy_qr_image(self, data_url):
+        return self._manager.copy_qr_image_clipboard(data_url)
+
+    def decode_qr_image(self, item):
+        return self._manager.decode_qr_image_input(item)
+
+    def run_benchmark(self):
+        return self._manager.run_benchmark()
+
+    def get_cache_stats(self):
+        return self._manager.redis.get_telemetry()
+
+    def flush_cache(self):
+        self._manager.redis.flush_all()
+        return self._manager.redis.get_telemetry()
+
+
+def create_http_handler(manager):
+    web_root = Path(__file__).resolve().parent.joinpath("web").resolve()
+    sse_clients = set()
+    sse_lock = threading.Lock()
+
+    def broadcast_sse(payload):
+        msg = f"data: {json.dumps(payload)}\n\n".encode("utf-8")
+        with sse_lock:
+            dead = []
+            for q in sse_clients:
+                try:
+                    q.put_nowait(msg)
+                except Exception:
+                    dead.append(q)
+            for q in dead:
+                sse_clients.discard(q)
+
+    manager.ui_update_callback = broadcast_sse
+
+    class AppRequestHandler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, format, *args):
+            _ = (format, args)
+            return
+
+        def _send_json(self, data, status=200):
+            body = json.dumps(data).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _read_json_body(self):
+            length = int(self.headers.get("Content-Length", "0") or 0)
+            if length <= 0:
+                return {}
+            raw = self.rfile.read(length)
+            try:
+                return json.loads(raw.decode("utf-8"))
+            except Exception:
+                return {}
+
+        def do_GET(self):
+            parsed = urllib.parse.urlparse(self.path)
+            route = parsed.path
+            qs = urllib.parse.parse_qs(parsed.query)
+
+            if route == "/api/tasks":
+                self._send_json({"tasks": manager.get_active_tasks()})
+                return
+
+            if route == "/api/settings":
+                self._send_json(manager.get_settings())
+                return
+
+            if route == "/api/events":
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Cache-Control", "no-cache")
+                self.send_header("Connection", "keep-alive")
+                self.end_headers()
+
+                client_q = queue.Queue(maxsize=200)
+                with sse_lock:
+                    sse_clients.add(client_q)
+                try:
+                    self.wfile.write(b": connected\n\n")
+                    self.wfile.flush()
+                    while True:
+                        try:
+                            chunk = client_q.get(timeout=15.0)
+                            self.wfile.write(chunk)
+                            self.wfile.flush()
+                        except queue.Empty:
+                            self.wfile.write(b": heartbeat\n\n")
+                            self.wfile.flush()
+                except Exception as exc:
+                    _ = exc
+                finally:
+                    with sse_lock:
+                        sse_clients.discard(client_q)
+                return
+
+            if route == "/api/page":
+                page = int(qs.get("page", ["1"])[0])
+                limit = qs.get("limit", [None])[0]
+                self._send_json(manager.get_page_data(page, int(limit) if limit else None))
+                return
+
+            if route == "/api/image":
+                target = qs.get("path", [""])[0]
+                if not target or not os.path.exists(target):
+                    self._send_json({"error": "Image not found"}, status=404)
+                    return
+                ext = os.path.splitext(target)[1].lower()
+                if ext in BROWSER_SAFE_IMAGE_EXTS:
+                    mime, _ = mimetypes.guess_type(target)
+                    with open(target, "rb") as f:
+                        data = f.read()
+                else:
+                    decoded = decode_image_rgb(target)
+                    if decoded is None:
+                        self._send_json({"error": "Unsupported preview format"}, status=415)
+                        return
+                    data = encode_png_rgb(decoded[0], decoded[1], decoded[2], compress_level=6)
+                    mime = "image/png"
+                self.send_response(200)
+                self.send_header("Content-Type", mime or "application/octet-stream")
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(data)
+                return
+
+            if route == "/api/media":
+                target = qs.get("path", [""])[0]
+                download = qs.get("download", ["0"])[0] == "1"
+                if not target or not os.path.exists(target):
+                    self._send_json({"error": "Media file not found"}, status=404)
+                    return
+                mime, _ = mimetypes.guess_type(target)
+                file_size = os.path.getsize(target)
+                range_hdr = self.headers.get("Range")
+                if range_hdr and range_hdr.startswith("bytes="):
+                    byte_range = range_hdr.replace("bytes=", "").split("-")
+                    start = int(byte_range[0]) if byte_range[0] else 0
+                    end = int(byte_range[1]) if len(byte_range) > 1 and byte_range[1] else file_size - 1
+                    end = min(end, file_size - 1)
+                    length = max(0, end - start + 1)
+                    with open(target, "rb") as f:
+                        f.seek(start)
+                        chunk = f.read(length)
+                    self.send_response(206)
+                    self.send_header("Content-Type", mime or "application/octet-stream")
+                    self.send_header("Content-Range", f"bytes {start}-{end}/{file_size}")
+                    self.send_header("Accept-Ranges", "bytes")
+                    self.send_header("Content-Length", str(len(chunk)))
+                    self.end_headers()
+                    self.wfile.write(chunk)
+                else:
+                    with open(target, "rb") as f:
+                        data = f.read()
+                    self.send_response(200)
+                    self.send_header("Content-Type", mime or "application/octet-stream")
+                    self.send_header("Accept-Ranges", "bytes")
+                    self.send_header("Content-Length", str(len(data)))
+                    if download:
+                        fname = os.path.basename(target)
+                        self.send_header("Content-Disposition", f'attachment; filename="{fname}"')
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    self.wfile.write(data)
+                return
+
+            if route == "/api/trash":
+                self._send_json({"items": manager.get_trash()})
+                return
+
+            if route == "/api/logs":
+                tail = int(qs.get("tail", ["80"])[0])
+                self._send_json(manager.get_log_info(tail_lines=tail))
+                return
+
+            if route == "/api/video/compress/status":
+                job_id = qs.get("job_id", [""])[0]
+                self._send_json(manager.get_video_compress_status(job_id))
+                return
+
+            if route == "/api/cache/stats":
+                self._send_json(manager.redis.get_telemetry())
+                return
+
+            rel = "index.html" if route == "/" else route.lstrip("/")
+            candidate = (web_root / rel).resolve()
+            if not str(candidate).startswith(str(web_root)) or not candidate.is_file():
+                candidate = web_root / "index.html"
+
+            mime, _ = mimetypes.guess_type(str(candidate))
+            content = candidate.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", mime or "application/octet-stream")
+            self.send_header("Content-Length", str(len(content)))
+            self.end_headers()
+            self.wfile.write(content)
+
+        def do_POST(self):
+            parsed = urllib.parse.urlparse(self.path)
+            route = parsed.path
+            qs = urllib.parse.parse_qs(parsed.query)
+
+            if route == "/api/upload-temp":
+                length = int(self.headers.get("Content-Length", "0") or 0)
+                if length <= 0:
+                    self._send_json({"status": "error", "message": "Empty upload body."}, status=400)
+                    return
+                fname = os.path.basename(qs.get("name", ["upload.bin"])[0]) or "upload.bin"
+                raw_data = self.rfile.read(length)
+                head_b64 = base64.b64encode(raw_data[:8192]).decode("utf-8")
+
+                resolved = manager.resolve_dropped_file(
+                    name=fname,
+                    size=len(raw_data),
+                    head_b64=head_b64,
+                )
+                if resolved.get("path") and os.path.exists(resolved["path"]):
+                    self._send_json({"status": "success", "path": resolved["path"], "name": resolved["name"]})
+                    return
+
+                base_dir = (
+                    Path(manager.active_root_path)
+                    if (manager.active_root_path and os.path.isdir(manager.active_root_path))
+                    else (Path(tempfile.gettempdir()) / "mediaforge_uploads")
+                )
+                base_dir.mkdir(parents=True, exist_ok=True)
+                dest = base_dir / fname
+                dest.write_bytes(raw_data)
+                abs_dest = str(dest.resolve())
+                manager.register_dropped_paths([abs_dest])
+                self._send_json({"status": "success", "path": abs_dest, "name": fname})
+                return
+
+            body = self._read_json_body()
+            items_payload = body if isinstance(body, list) else body.get("items", [])
+
+            try:
+                if route == "/api/resolve-file":
+                    self._send_json(
+                        manager.resolve_dropped_file(
+                            name=body.get("name", ""),
+                            size=body.get("size"),
+                            last_modified=body.get("last_modified"),
+                            path=body.get("path", ""),
+                            head_b64=body.get("head_b64", ""),
+                        )
+                    )
+                    return
+
+                if route == "/api/check-folder":
+                    self._send_json(manager.check_directory(body.get("path", "")))
+                    return
+
+                if route == "/api/start-indexing":
+                    self._send_json(manager.start_indexing())
+                    return
+
+                if route == "/api/stop-indexing":
+                    manager.stop_indexing()
+                    self._send_json({"ok": True})
+                    return
+
+                if route == "/api/compare":
+                    self._send_json(manager.run_comparison())
+                    return
+
+                if route == "/api/delete":
+                    self._send_json(manager.execute_delete(body.get("path", "")))
+                    return
+
+                if route == "/api/undo":
+                    self._send_json(
+                        manager.undo_delete(
+                            undo_token=body.get("undo_token"),
+                            target_path=body.get("path"),
+                        )
+                    )
+                    return
+
+                if route == "/api/trash/restore-all":
+                    self._send_json(manager.restore_all_trash())
+                    return
+
+                if route == "/api/trash/delete-permanent":
+                    self._send_json(manager.delete_permanent(body.get("path", "")))
+                    return
+
+                if route == "/api/trash/delete-all-permanent":
+                    self._send_json(manager.delete_all_permanent())
+                    return
+
+                if route == "/api/settings":
+                    self._send_json(manager.update_settings(body))
+                    return
+
+                if route == "/api/settings/reset":
+                    self._send_json(manager.reset_settings())
+                    return
+
+                if route == "/api/merge/process":
+                    self._send_json(manager.process_merge(items_payload))
+                    return
+
+                if route == "/api/merge/export":
+                    self._send_json(manager.export_and_cleanup_merge(body.get("merge_id", "")))
+                    return
+
+                if route == "/api/bulk-merge/process":
+                    self._send_json(manager.process_bulk_merge(items_payload))
+                    return
+
+                if route == "/api/bulk-merge/export":
+                    self._send_json(manager.export_bulk_merge(body.get("bulk_id", ""), body.get("group_id")))
+                    return
+
+                if route == "/api/bulk-merge/discard":
+                    self._send_json(manager.discard_bulk_merge(body.get("bulk_id", "")))
+                    return
+
+                if route == "/api/trim/process":
+                    self._send_json(manager.process_trim(items_payload))
+                    return
+
+                if route == "/api/trim/keep":
+                    self._send_json(manager.keep_trim(body.get("trim_id", "")))
+                    return
+
+                if route == "/api/trim/discard":
+                    self._send_json(manager.discard_trim(body.get("trim_id", "")))
+                    return
+
+                if route == "/api/jpg/convert":
+                    jpg_items = body if isinstance(body, list) else body.get("items", body.get("paths", []))
+                    self._send_json(manager.convert_images_to_jpg(jpg_items))
+                    return
+
+                if route == "/api/video/rotate/load":
+                    self._send_json(manager.load_video_for_rotate(body.get("path", "")))
+                    return
+
+                if route == "/api/video/rotate/step":
+                    self._send_json(
+                        manager.step_video_rotate(body.get("video_id", ""), body.get("direction", "cw"))
+                    )
+                    return
+
+                if route == "/api/video/rotate/save":
+                    self._send_json(manager.save_video_rotate(body.get("video_id", "")))
+                    return
+
+                if route == "/api/video/rotate/discard":
+                    self._send_json(manager.discard_video_rotate(body.get("video_id", "")))
+                    return
+
+                if route == "/api/video/to-mp4":
+                    mp4_items = body if isinstance(body, list) else body.get("paths", body.get("items", []))
+                    self._send_json(manager.convert_videos_to_mp4(mp4_items))
+                    return
+
+                if route == "/api/pdf/to-png":
+                    pdf_items = body if isinstance(body, list) else body.get("items", body.get("paths", []))
+                    self._send_json(manager.convert_pdfs_to_png(pdf_items))
+                    return
+
+                if route == "/api/video/compress/probe":
+                    target = body.get("item") if isinstance(body, dict) and "item" in body else body.get("path", body)
+                    self._send_json(manager.probe_video_for_compress(target))
+                    return
+
+                if route == "/api/video/compress/start":
+                    self._send_json(
+                        manager.start_video_compress(body.get("session_id", ""), body.get("preset_id", ""))
+                    )
+                    return
+
+                if route == "/api/video/compress/cancel":
+                    self._send_json(manager.cancel_video_compress(body.get("job_id", "")))
+                    return
+
+                if route == "/api/video/compress/action":
+                    self._send_json(
+                        manager.finalize_video_compress(body.get("job_id", ""), body.get("action", ""))
+                    )
+                    return
+
+                if route == "/api/qr/generate":
+                    self._send_json(manager.generate_qr_image(body.get("text", ""), ecc=body.get("ecc", "M")))
+                    return
+
+                if route == "/api/qr/copy":
+                    self._send_json(manager.copy_qr_image_clipboard(body.get("data_url", "")))
+                    return
+
+                if route == "/api/qr/decode":
+                    target = body.get("item") if isinstance(body, dict) and "item" in body else body
+                    self._send_json(manager.decode_qr_image_input(target))
+                    return
+
+                if route == "/api/cache/flush":
+                    manager.redis.flush_all()
+                    self._send_json(manager.redis.get_telemetry())
+                    return
+
+                if route == "/api/benchmark":
+                    self._send_json(manager.run_benchmark())
+                    return
+
+                self._send_json({"error": "Not found"}, status=404)
+            except Exception as exc:
+                manager.log.exception("HTTP POST error on %s: %s", route, exc)
+                self._send_json({"status": "error", "message": str(exc)}, status=500)
+
+    return AppRequestHandler
+
+
+def _is_parent_alive(parent_pid):
+    if parent_pid <= 0:
+        return True
+    if os.name == "nt":
+        try:
+            import ctypes
+            SYNCHRONIZE = 0x00100000
+            PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+            WAIT_TIMEOUT = 0x00000102
+            kernel32 = ctypes.windll.kernel32
+            handle = kernel32.OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, False, int(parent_pid))
+            if not handle:
+                return False
+            try:
+                wait_res = kernel32.WaitForSingleObject(handle, 0)
+                return wait_res == WAIT_TIMEOUT
+            finally:
+                kernel32.CloseHandle(handle)
+        except Exception:
+            return True
+    try:
+        if os.getppid() == 1 and parent_pid != 1:
+            return False
+        os.kill(int(parent_pid), 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def _start_parent_watchdog(parent_pid, watch_stdin, shutdown_cb):
+    triggered = threading.Event()
+
+    def _trigger_once():
+        if triggered.is_set():
+            return
+        triggered.set()
+        try:
+            shutdown_cb()
+        finally:
+            def _force_exit():
+                time.sleep(1.5)
+                os._exit(0)
+            threading.Thread(target=_force_exit, daemon=True).start()
+
+    if watch_stdin:
+        def _stdin_loop():
+            try:
+                stream = sys.stdin.buffer if hasattr(sys.stdin, "buffer") else sys.stdin
+                if stream is None:
+                    return
+                while not triggered.is_set():
+                    chunk = stream.read(1)
+                    if not chunk:
+                        break
+                    if chunk in (b"q", "q"):
+                        break
+            except Exception as exc:
+                _ = exc
+            _trigger_once()
+
+        threading.Thread(target=_stdin_loop, daemon=True).start()
+
+    if parent_pid and int(parent_pid) > 0:
+        def _pid_loop():
+            while not triggered.is_set():
+                if not _is_parent_alive(int(parent_pid)):
+                    _trigger_once()
+                    return
+                time.sleep(0.4)
+
+        threading.Thread(target=_pid_loop, daemon=True).start()
+
+
+def run_web_server(port=3000, parent_pid=0, watch_stdin=False):
+    manager = PipelineManager()
+    handler_cls = create_http_handler(manager)
+    server = ThreadingHTTPServer(("0.0.0.0", port), handler_cls)
+
+    if parent_pid > 0 or watch_stdin:
+        def _shutdown_web():
+            try:
+                manager.stop_indexing()
+            except Exception as exc:
+                _ = exc
+            try:
+                server.shutdown()
+                server.server_close()
+            except Exception as exc:
+                _ = exc
+
+        _start_parent_watchdog(parent_pid, watch_stdin, _shutdown_web)
+
+    print(f"MediaForge Studio (Python) running on http://0.0.0.0:{port}")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        server.server_close()
+
+
+def run_desktop_webview(initial_tab="", parent_pid=0, watch_stdin=False):
+    import webview
+
+    window_holder = {"win": None}
+
+    def push_to_ui(data):
+        win = window_holder["win"]
+        if win is not None:
+            try:
+                payload_json = json.dumps(data)
+                win.evaluate_js(f"window.handleBackendUpdate && window.handleBackendUpdate({payload_json})")
+            except Exception:
+                return
+
+    manager = PipelineManager(ui_update_callback=push_to_ui)
+    api = PyWebViewApi(manager, window_holder=window_holder)
+    index_path = Path(__file__).resolve().parent.joinpath("web", "index.html")
+    url_str = index_path.as_uri()
+    if initial_tab:
+        url_str = f"{url_str}?tab={urllib.parse.quote(initial_tab)}"
+
+    window = webview.create_window(
+        "MediaForge Studio",
+        url=url_str,
+        js_api=api,
+        width=1280,
+        height=820,
+    )
+    window_holder["win"] = window
+
+    if parent_pid > 0 or watch_stdin:
+        def _shutdown_desktop():
+            try:
+                manager.stop_indexing()
+            except Exception as exc:
+                _ = exc
+            win = window_holder.get("win")
+            if win is not None:
+                try:
+                    win.destroy()
+                except Exception:
+                    return
+
+        _start_parent_watchdog(parent_pid, watch_stdin, _shutdown_desktop)
+
+    def bind_native_drop(win):
+        try:
+            from webview.dom import DOMEventHandler
+
+            def on_dom_drop(e):
+                try:
+                    files = e.get("dataTransfer", {}).get("files", [])
+                    full_paths = [
+                        f.get("pywebviewFullPath")
+                        for f in files
+                        if isinstance(f, dict) and f.get("pywebviewFullPath")
+                    ]
+                    if full_paths:
+                        manager.register_dropped_paths(full_paths)
+                except Exception:
+                    return
+
+            win.dom.document.events.drop += DOMEventHandler(on_dom_drop, False, False)
+        except Exception:
+            return
+
+    webview.start(bind_native_drop, window)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="MediaForge Studio")
+    parser.add_argument("--web", action="store_true", help="Run as HTTP web server instead of pywebview")
+    parser.add_argument("--port", type=int, default=3000, help="HTTP server port (default: 3000)")
+    parser.add_argument("--tab", type=str, default="", help="Initial workspace tab to open")
+    parser.add_argument("--parent-pid", type=int, default=0, help="Auto-close when the given parent PID exits")
+    parser.add_argument("--watch-stdin", action="store_true", help="Auto-close immediately when stdin closes (EOF)")
+    args = parser.parse_args()
+
+    if args.web:
+        run_web_server(port=args.port, parent_pid=args.parent_pid, watch_stdin=args.watch_stdin)
+    else:
+        try:
+            import webview
+            _ = webview
+            run_desktop_webview(initial_tab=args.tab, parent_pid=args.parent_pid, watch_stdin=args.watch_stdin)
+        except ImportError:
+            run_web_server(port=args.port, parent_pid=args.parent_pid, watch_stdin=args.watch_stdin)

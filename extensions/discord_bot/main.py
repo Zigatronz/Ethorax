@@ -1549,7 +1549,15 @@ class DiscordBotService:
             history = history[-max_entries:]
 
         # Admin receives filtered Ethorax tools + always-active save_memory; Member receives media readers only
+        from core.llm.ollama_workers import build_contextual_system_prompt
         from core.tool_registry import ensure_save_memory_schema
+
+        history_has_images: bool = has_images or any(
+            "[Attached image(s):" in str(m.get("content", "")) for m in history
+        )
+        history_has_pdfs: bool = has_pdfs or any(
+            "[Attached PDF(s):" in str(m.get("content", "")) for m in history
+        )
 
         candidate_schemas: List[Dict[str, Any]] = []
         if role == "Admin":
@@ -1559,17 +1567,17 @@ class DiscordBotService:
                 for s in candidate_schemas
                 if isinstance(s, dict)
             }
-            if has_images and "analyze_image" not in existing_names:
+            if history_has_images and "analyze_image" not in existing_names:
                 candidate_schemas.extend(tool_extractor.filter_schemas_by_names(["analyze_image"]))
                 existing_names.add("analyze_image")
-            if has_pdfs and "read_pdf" not in existing_names:
+            if history_has_pdfs and "read_pdf" not in existing_names:
                 candidate_schemas.extend(tool_extractor.filter_schemas_by_names(["read_pdf"]))
             candidate_schemas = ensure_save_memory_schema(candidate_schemas)
         else:
             media_tools: List[str] = []
-            if has_images:
+            if history_has_images:
                 media_tools.append("analyze_image")
-            if has_pdfs:
+            if history_has_pdfs:
                 media_tools.append("read_pdf")
             if media_tools:
                 candidate_schemas = tool_extractor.filter_schemas_by_names(media_tools)
@@ -1581,10 +1589,10 @@ class DiscordBotService:
             if isinstance(s, dict) and s.get("function", {}).get("name")
         }
 
-        # Include ONLY current date and day of week in system prompt so Ollama's KV cache stays valid all day
+        # Build unified contextual system prompt with analyze_image, web_search, ReAct completeness, and Memory rules
         date_context: str = format_system_date_context()
         owner_name: str = str(settings.get("username", "")).strip() or "the user"
-        system_prompt: str = (
+        base_discord_prompt: str = (
             f"Your name is Ethorax, a local desktop AI assistant responding via Discord. "
             f"The Ethorax workstation owner's name is '{owner_name}'. "
             "Never confuse your assistant name (Ethorax) with the user's personal name. "
@@ -1592,17 +1600,7 @@ class DiscordBotService:
             "(headings, bullet lists, tables, bold text, inline code, and fenced code blocks where appropriate). "
             f"{date_context}"
         )
-        if allow_tools:
-            if role == "Admin":
-                system_prompt += (
-                    " You may invoke provided tools when needed to fulfill the Admin's request. "
-                    "MANDATORY Memory Tool Rule: Whenever the Admin states ANY new personal detail, correction, "
-                    "specialization, preference, project/creator fact, or says 'remember' / 'make sure you remember' / "
-                    "'keep in mind', you MUST call 'save_memory' FIRST with third-person 'summary' (under 90 chars starting with 'User'), "
-                    "complete third-person 'content', and 'tags' (even if related memories already exist), then reply warmly in second person."
-                )
-            else:
-                system_prompt += " You may invoke the provided attachment reader tools ('analyze_image', 'read_pdf') to inspect attached files."
+        system_prompt: str = build_contextual_system_prompt(base_discord_prompt, tools=candidate_schemas)
 
         try:
             from core.memory import memory_engine
@@ -1621,8 +1619,22 @@ class DiscordBotService:
 
         working_messages: List[Dict[str, Any]] = [{"role": "system", "content": system_prompt}] + list(history)
         final_reply: str = ""
+        executed_tools: Set[str] = set()
+        searched_after_image: bool = False
+        discord_nudge_count: int = 0
+        override_schemas: Optional[List[Dict[str, Any]]] = None
 
         for step_idx in range(MAX_TOOL_CHAIN_STEPS + 1):
+            active_step_schemas: List[Dict[str, Any]] = (
+                override_schemas if override_schemas is not None else candidate_schemas
+            )
+            override_schemas = None
+            step_valid_names: Set[str] = {
+                str(s.get("function", {}).get("name", "")).strip()
+                for s in active_step_schemas
+                if isinstance(s, dict) and s.get("function", {}).get("name")
+            }
+
             payload: Dict[str, Any] = {
                 "model": active_model,
                 "messages": working_messages,
@@ -1634,8 +1646,8 @@ class DiscordBotService:
                     "num_ctx": 4096,
                 },
             }
-            if allow_tools and candidate_schemas and step_idx < MAX_TOOL_CHAIN_STEPS:
-                payload["tools"] = candidate_schemas
+            if allow_tools and active_step_schemas and step_idx < MAX_TOOL_CHAIN_STEPS:
+                payload["tools"] = active_step_schemas
 
             logger.debug(
                 f"[discord_bot] LLM chain step {step_idx + 1}/{MAX_TOOL_CHAIN_STEPS + 1}: "
@@ -1657,19 +1669,19 @@ class DiscordBotService:
                     norm_tc = _normalize_single_tool_call(raw_tc)
                     if norm_tc is not None:
                         tc_name: str = str(norm_tc.get("function", {}).get("name", "")).strip()
-                        if tc_name in valid_tool_names:
+                        if tc_name in step_valid_names:
                             tool_calls.append(norm_tc)
 
                 if tool_calls:
                     logger.debug(f"[discord_bot] Parsed {len(tool_calls)} native tool call(s) from Ollama response.")
 
                 # Fallback parser for models like phi4-mini that emit JSON tool calls in message.content
-                if not tool_calls and raw_content and valid_tool_names:
+                if not tool_calls and raw_content and step_valid_names:
                     extracted = _extract_text_tool_calls(raw_content)
                     tool_calls = [
                         tc
                         for tc in extracted
-                        if str(tc.get("function", {}).get("name", "")).strip() in valid_tool_names
+                        if str(tc.get("function", {}).get("name", "")).strip() in step_valid_names
                     ]
                     if tool_calls:
                         logger.debug(
@@ -1685,6 +1697,9 @@ class DiscordBotService:
                     )
                     logger.info(f"[discord_bot] {role} tool call: '{t_name}' args={t_args}")
                     tool_result: Dict[str, Any] = _execute_ethorax_tool_threadsafe(t_name, t_args)
+                    if t_name == "web_search" and "analyze_image" in executed_tools:
+                        searched_after_image = True
+                    executed_tools.add(t_name)
                     formatted_res: str = json.dumps(tool_result, indent=4)
                     logger.debug(
                         f"[discord_bot] Tool '{t_name}' result status={tool_result.get('status', 'unknown')} "
@@ -1709,6 +1724,57 @@ class DiscordBotService:
                         "content": formatted_res,
                     })
                 continue
+
+            # ReAct Completeness Gate for Discord: enforce missing analyze_image or post-image web_search before final reply
+            if allow_tools and step_idx < MAX_TOOL_CHAIN_STEPS and discord_nudge_count < 2:
+                prompt_low: str = clean_prompt.lower()
+                if (
+                    history_has_images
+                    and "analyze_image" in valid_tool_names
+                    and "analyze_image" not in executed_tools
+                ):
+                    discord_nudge_count += 1
+                    override_schemas = tool_extractor.filter_schemas_by_names(["analyze_image"])
+                    working_messages.append(
+                        {
+                            "role": "user",
+                            "content": (
+                                "You have not inspected the attached image yet. Call the 'analyze_image' tool now on the "
+                                "attached image path and ask for ALL visible text, account usernames/handles, names, and visual details."
+                            ),
+                        }
+                    )
+                    logger.info("[discord_bot] ReAct Completeness Check: forcing 'analyze_image' before final reply.")
+                    continue
+
+                wants_search: bool = bool(
+                    re.search(
+                        r"\b(?:online\s+search|web\s+search|search\s+online|look\s+up|google|find\s+online|check\s+online|search\s+for|search\s+about|based\s+on\s+the\s+account)\b",
+                        prompt_low,
+                    )
+                ) or ("analyze_image" in executed_tools and bool(re.search(r"\bsearch\b", prompt_low)))
+
+                need_post_image_search: bool = (
+                    "analyze_image" in executed_tools and not searched_after_image
+                )
+                if (
+                    "web_search" in valid_tool_names
+                    and wants_search
+                    and ("web_search" not in executed_tools or need_post_image_search)
+                ):
+                    discord_nudge_count += 1
+                    override_schemas = tool_extractor.filter_schemas_by_names(["web_search"])
+                    working_messages.append(
+                        {
+                            "role": "user",
+                            "content": (
+                                "Do not answer yet — you still need to perform the online search requested in the prompt. "
+                                "Call the 'web_search' tool now using the account name, handle, or subject identified in the image."
+                            ),
+                        }
+                    )
+                    logger.info("[discord_bot] ReAct Completeness Check: forcing 'web_search' after image inspection.")
+                    continue
 
             cleaned_reply: str = re.sub(
                 r"<think>.*?</think>",

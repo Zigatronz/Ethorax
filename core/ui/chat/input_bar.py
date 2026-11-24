@@ -1,14 +1,14 @@
 from __future__ import annotations
 from pathlib import Path
 from typing import List, Optional, Set
-from PySide6.QtCore import QBuffer, QByteArray, QIODevice, Qt, Signal
-from PySide6.QtGui import QImage, QKeyEvent, QKeySequence, QResizeEvent
+from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QMimeData, Qt, Signal
+from PySide6.QtGui import QImage, QKeyEvent, QKeySequence, QResizeEvent, QTextOption
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
     QHBoxLayout,
     QLabel,
-    QLineEdit,
+    QPlainTextEdit,
     QPushButton,
     QSizePolicy,
     QVBoxLayout,
@@ -24,16 +24,101 @@ SUPPORTED_IMAGE_SUFFIXES: Set[str] = {".png", ".jpg", ".jpeg", ".webp", ".bmp", 
 SUPPORTED_PDF_SUFFIXES: Set[str] = {".pdf"}
 
 
-class ChatPromptInput(QLineEdit):
-    # QLineEdit subclass that intercepts Ctrl+V clipboard images, image file URLs, and PDF file URLs
+class ChatPromptInput(QPlainTextEdit):
+    # Auto-sizing multi-line wrapping prompt input (Enter submits, Shift+Enter inserts newline, Ctrl+V intercepts media)
+    returnPressed: Signal = Signal()
     image_pasted: Signal = Signal(bytes, str)
     image_files_pasted: Signal = Signal(list)
     pdf_files_pasted: Signal = Signal(list)
+
+    def __init__(self, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self._min_box_height: int = 44
+        self._max_box_height: int = 128
+        self.setObjectName("chatPromptInput")
+        self.setTabChangesFocus(True)
+        self.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
+        self.setWordWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.document().setDocumentMargin(0.0)
+        self.setFixedHeight(self._min_box_height)
+        self.textChanged.connect(self._adjust_height)
+
+    def text(self) -> str:
+        return self.toPlainText()
+
+    def setText(self, value: str) -> None:
+        self.setPlainText(str(value or ""))
+        self._adjust_height()
+
+    def clear(self) -> None:
+        super().clear()
+        self._adjust_height()
+
+    def _adjust_height(self) -> None:
+        # Keeps height strictly equal to + and Run buttons (44px) when empty or 1 line, expanding only on 2+ visual lines
+        raw_text: str = self.toPlainText()
+        if not raw_text:
+            self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            if self.height() != self._min_box_height:
+                self.setFixedHeight(self._min_box_height)
+            return
+
+        doc = self.document()
+        vp_w: int = self.viewport().width() if self.viewport() is not None else 0
+        if vp_w > 20:
+            doc.setTextWidth(float(vp_w))
+
+        visual_lines: int = 0
+        block = doc.begin()
+        while block.isValid():
+            b_layout = block.layout()
+            b_lines: int = b_layout.lineCount() if b_layout is not None else 0
+            visual_lines += max(1, b_lines)
+            block = block.next()
+
+        if visual_lines <= 1:
+            self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            if self.height() != self._min_box_height:
+                self.setFixedHeight(self._min_box_height)
+            return
+
+        line_h: int = max(18, self.fontMetrics().lineSpacing())
+        desired_h: int = self._min_box_height + ((visual_lines - 1) * line_h)
+        clamped_h: int = min(self._max_box_height, desired_h)
+
+        if desired_h > self._max_box_height:
+            self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        else:
+            self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+
+        if self.height() != clamped_h:
+            self.setFixedHeight(clamped_h)
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        self._adjust_height()
+
+    def insertFromMimeData(self, source: Optional[QMimeData]) -> None:
+        if source is not None and source.hasText():
+            self.insertPlainText(source.text())
+            return
+        super().insertFromMimeData(source)
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
         if event.matches(QKeySequence.StandardKey.Paste):
             if self._try_handle_clipboard_attachments():
                 return
+
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            if event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
+                super().keyPressEvent(event)
+                return
+            event.accept()
+            self.returnPressed.emit()
+            return
+
         super().keyPressEvent(event)
 
     def _try_handle_clipboard_attachments(self) -> bool:

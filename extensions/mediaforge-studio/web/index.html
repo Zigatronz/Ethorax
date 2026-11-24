@@ -1,0 +1,833 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MediaForge Studio</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="css/style.css" />
+</head>
+<body>
+  <div class="workstation-shell">
+    <aside class="sidebar">
+      <div class="sidebar-top">
+        <div class="brand-block">
+          <div class="brand-title">MediaForge Studio</div>
+          <div class="brand-subtitle">Python Media &amp; FFmpeg Workstation</div>
+        </div>
+
+        <nav class="sidebar-nav" aria-label="Workspace tabs">
+          <div class="nav-group">
+            <div class="nav-group-label">Image Processing</div>
+            <button type="button" class="nav-btn active" data-view="cleaner">Duplicate Cleaner</button>
+            <button type="button" class="nav-btn" data-view="merge">Merge Image</button>
+            <button type="button" class="nav-btn" data-view="bulk-merge">Bulk Merge Image</button>
+            <button type="button" class="nav-btn" data-view="trimmer">Border Trimmer</button>
+            <button type="button" class="nav-btn" data-view="to-jpg">To JPG (80%)</button>
+          </div>
+
+          <div class="nav-group">
+            <div class="nav-group-label">Video Processing</div>
+            <button type="button" class="nav-btn" data-view="video-rotator">Video Rotator</button>
+            <button type="button" class="nav-btn" data-view="video-mp4">To MP4 (Lossless)</button>
+            <button type="button" class="nav-btn" data-view="video-compress">Smart Video Compressor</button>
+          </div>
+
+          <div class="nav-group">
+            <div class="nav-group-label">Document &amp; QR Tools</div>
+            <button type="button" class="nav-btn" data-view="pdf-png">PDF to PNG</button>
+            <button type="button" class="nav-btn" data-view="qr-tools">QR Code</button>
+          </div>
+
+          <div class="nav-group nav-group-system">
+            <button type="button" class="nav-btn" data-view="settings">Settings</button>
+          </div>
+        </nav>
+      </div>
+
+      <div id="sidebar-tasks-panel" class="sidebar-tasks-panel">
+        <div class="sidebar-tasks-header">
+          <span class="sidebar-tasks-title">Tasks</span>
+          <span id="sidebar-tasks-count" class="sidebar-tasks-badge mono">0</span>
+        </div>
+        <div id="sidebar-task-list" class="sidebar-task-list" aria-live="polite">
+          <div class="sidebar-task-empty muted">No active background tasks</div>
+        </div>
+      </div>
+    </aside>
+
+    <div class="main-column">
+      <header class="topbar">
+        <div class="breadcrumb">
+          <span class="muted">Workspace</span>
+          <span class="sep">/</span>
+          <span id="topbar-view-name" class="current">Duplicate Cleaner</span>
+        </div>
+
+        <div class="topbar-actions">
+          <button type="button" id="btn-open-trash" class="btn-secondary">
+            Trash (<span id="trash-count" class="mono">0</span>)
+          </button>
+        </div>
+      </header>
+
+      <main class="content-area">
+        <!-- View 1: Duplicate Cleaner -->
+        <section id="view-cleaner" class="view-panel active">
+          <div class="control-card">
+            <div class="input-group">
+              <input
+                type="text"
+                id="folder-path"
+                aria-label="Directory path"
+                placeholder="Enter full directory path here"
+              />
+              <button type="button" id="btn-folder-browse" class="btn-secondary pywebview-only" style="display: none;">Browse Folder</button>
+              <button type="button" id="btn-check" class="btn-secondary">Check Folder</button>
+              <button type="button" id="btn-start" class="btn-primary" disabled>Start Indexing</button>
+              <button type="button" id="btn-stop" class="btn-danger" style="display: none;">Stop Indexing</button>
+              <button type="button" id="btn-open-optimizer" class="btn-secondary">Query &amp; Redis Optimizer</button>
+            </div>
+
+            <div class="status-row">
+              <span id="status-display">Status: Waiting for directory input...</span>
+              <span id="threshold-display" class="mono muted">Min similarity: 85%</span>
+              <span id="latency-display" class="mono muted" style="display: none;"></span>
+            </div>
+
+            <div id="progress-bar-container" style="display: none;">
+              <div id="progress-bar"></div>
+            </div>
+          </div>
+
+          <div id="empty-state" class="empty-state">
+            <h3 id="empty-title">Ready to scan directory for duplicate &amp; rotated images</h3>
+            <p id="empty-subtitle">
+              Detects duplicates across all orientations (0&deg;, 90&deg;, 180&deg;, 270&deg;, and mirrored flips). Supports JPEG, PNG, WebP, AVIF, HEIF, JXL, JPEG2000, TIFF, BMP/DIB, Netpbm/Legacy, and Camera RAW.
+            </p>
+          </div>
+
+          <div id="results-wrapper" class="results-wrapper" style="display: none;">
+            <div class="results-header">
+              <div class="col-sim">Sim %</div>
+              <div class="col-target">Image Target A</div>
+              <div class="col-target">Image Target B</div>
+            </div>
+            <div id="results-list" class="results-list"></div>
+
+            <footer id="pagination-panel">
+              <div class="pagination-controls">
+                <button type="button" id="btn-page-prev10" class="btn-page" title="Jump back 10 pages">&lt;&lt;</button>
+                <button type="button" id="btn-page-prev1" class="btn-page" title="Previous page">&lt;</button>
+                <span class="page-indicator">
+                  Page
+                  <input type="number" id="current-page-input" value="1" min="1" aria-label="Current page" />
+                  of <span id="total-pages-display" class="mono">1</span>
+                </span>
+                <button type="button" id="btn-page-next1" class="btn-page" title="Next page">&gt;</button>
+                <button type="button" id="btn-page-next10" class="btn-page" title="Jump forward 10 pages">&gt;&gt;</button>
+              </div>
+            </footer>
+          </div>
+        </section>
+
+        <!-- View 2: Merge Image -->
+        <section id="view-merge" class="view-panel">
+          <div class="panel-card">
+            <div class="panel-header">
+              <div>
+                <h2>Merge Image — Automatic Seam &amp; Orientation Matcher</h2>
+                <p class="muted">
+                  Drop 2 images to automatically search edge seams, rotation, and flips within <span id="merge-tol-label" class="mono">3%</span> error tolerance.
+                </p>
+              </div>
+              <div class="header-btns">
+                <button type="button" id="btn-merge-browse" class="btn-secondary pywebview-only" style="display: none;">Browse Disk Files</button>
+                <button type="button" id="btn-merge-discard" class="btn-secondary">Discard</button>
+              </div>
+            </div>
+
+            <div id="merge-dropzone" class="dropzone" tabindex="0">
+              <input type="file" id="merge-file-input" class="all-image-accept" multiple hidden />
+              <div class="dropzone-title">Drop 2 images here or click to browse</div>
+              <div class="dropzone-sub">Processing starts automatically once 2 images are loaded.</div>
+            </div>
+
+            <div id="merge-inputs-preview" class="tool-queue-grid" style="display: none;"></div>
+            <div id="merge-result-area" class="merge-result-area" style="display: none;"></div>
+          </div>
+        </section>
+
+        <!-- View 3: Bulk Merge Image (N-Image Puzzle Solver) -->
+        <section id="view-bulk-merge" class="view-panel">
+          <div class="panel-card">
+            <div class="panel-header">
+              <div>
+                <h2>Bulk Merge Image — Multi-Image Puzzle Solver</h2>
+                <p class="muted">
+                  Drop any number of images. The solver determines matching seams &amp; orientations within <span id="bulk-merge-tol-label" class="mono">3%</span> error tolerance, builds puzzle groups, and lists what can or cannot merge.
+                </p>
+              </div>
+              <div class="header-btns">
+                <button type="button" id="btn-bulk-browse" class="btn-secondary pywebview-only" style="display: none;">Browse Disk Files</button>
+                <button type="button" id="btn-bulk-solve" class="btn-primary" style="display: none;">Solve &amp; Merge Puzzle</button>
+                <button type="button" id="btn-bulk-export-all" class="btn-primary" style="display: none;">Export &amp; Clean-Up All</button>
+                <button type="button" id="btn-bulk-discard" class="btn-secondary" style="display: none;">Discard</button>
+              </div>
+            </div>
+
+            <div class="input-group" style="margin-bottom: 12px;">
+              <input type="text" id="bulk-path-input" placeholder="Optional: enter local image path(s) separated by comma or semicolon" />
+              <button type="button" id="btn-bulk-add-path" class="btn-secondary">Add Path(s)</button>
+            </div>
+
+            <div id="bulk-dropzone" class="dropzone" tabindex="0">
+              <input type="file" id="bulk-file-input" class="all-image-accept" multiple hidden />
+              <div class="dropzone-title">Drop as many images here as needed or click to select</div>
+              <div class="dropzone-sub">Drop 2+ images together to solve immediately, or queue individual images and click Solve &amp; Merge Puzzle.</div>
+            </div>
+
+            <div id="bulk-progress-container" class="bulk-progress-card" style="display: none;">
+              <div class="bulk-progress-top">
+                <span id="bulk-progress-label" class="bulk-progress-label">Solving puzzle seams...</span>
+                <span id="bulk-progress-pct" class="mono cobalt">0%</span>
+              </div>
+              <div class="bulk-progress-track">
+                <div id="bulk-progress-bar" class="bulk-progress-fill" style="width: 0%;"></div>
+              </div>
+            </div>
+
+            <div id="bulk-queue-area" class="tool-queue-grid" style="display: none;"></div>
+            <div id="bulk-summary-banner" class="summary-banner" style="display: none;"></div>
+            <div id="bulk-results-wrapper" class="bulk-results-wrapper" style="display: none;">
+              <div id="bulk-results-area"></div>
+              <footer id="bulk-pagination-panel" class="pagination-panel">
+                <div class="pagination-controls">
+                  <button type="button" id="btn-bulk-page-prev10" class="btn-page" title="Jump back 10 pages">&lt;&lt;</button>
+                  <button type="button" id="btn-bulk-page-prev1" class="btn-page" title="Previous page">&lt;</button>
+                  <span class="page-indicator">
+                    Page
+                    <input type="number" id="bulk-current-page-input" value="1" min="1" aria-label="Bulk merge current page" />
+                    of <span id="bulk-total-pages-display" class="mono">1</span>
+                  </span>
+                  <button type="button" id="btn-bulk-page-next1" class="btn-page" title="Next page">&gt;</button>
+                  <button type="button" id="btn-bulk-page-next10" class="btn-page" title="Jump forward 10 pages">&gt;&gt;</button>
+                </div>
+              </footer>
+            </div>
+          </div>
+        </section>
+
+        <!-- View 4: Flexible Auto-Color Border Trimmer -->
+        <section id="view-trimmer" class="view-panel">
+          <div class="panel-card">
+            <div class="panel-header">
+              <div>
+                <h2>Border Trimmer (Auto Color Detection)</h2>
+                <p class="muted">
+                  Automatically detects uniform border color on any side (&ge;1 side, e.g., single maroon left strip or 4-sided frame). Color tolerance: <span id="trim-thresh-label" class="mono">&plusmn;10</span>.
+                </p>
+              </div>
+              <div class="header-btns">
+                <button type="button" id="btn-trim-browse" class="btn-secondary pywebview-only" style="display: none;">Browse Disk Files</button>
+                <button type="button" id="btn-trim-start" class="btn-primary" style="display: none;">Start Trimming</button>
+                <button type="button" id="btn-trim-discard" class="btn-secondary" style="display: none;">Discard</button>
+                <button type="button" id="btn-trim-keep" class="btn-primary" style="display: none;">Keep &amp; Overwrite</button>
+              </div>
+            </div>
+
+            <div class="input-group" style="margin-bottom: 12px;">
+              <input type="text" id="trim-path-input" placeholder="Optional: enter local image path to trim and overwrite directly on disk" />
+              <button type="button" id="btn-trim-add-path" class="btn-secondary">Load Path</button>
+            </div>
+
+            <div id="trim-dropzone" class="dropzone" tabindex="0">
+              <input type="file" id="trim-file-input" class="all-image-accept" multiple hidden />
+              <div class="dropzone-title">Drop image(s) here or click to add</div>
+              <div class="dropzone-sub">Single image trims automatically; multi-image drop lets you queue more before trimming.</div>
+            </div>
+
+            <div id="trim-queue-area" class="tool-queue-grid" style="display: none;"></div>
+            <div id="trim-results-area" class="tool-results-grid" style="display: none;"></div>
+          </div>
+        </section>
+
+        <!-- View 5: To JPG (80% High Quality / Low Size) -->
+        <section id="view-to-jpg" class="view-panel">
+          <div class="panel-card">
+            <div class="panel-header">
+              <div>
+                <h2>To JPG (<span id="jpg-quality-label" class="mono">80%</span> Quality · Small Size)</h2>
+                <p class="muted">
+                  Drop any supported image (PNG, WebP, TIFF, BMP, AVIF, HEIF, RAW, etc.) to convert to optimized <span class="mono">.jpg</span> in the original directory and move the original file to Trash.
+                </p>
+              </div>
+              <div class="header-btns">
+                <button type="button" id="btn-jpg-browse" class="btn-secondary pywebview-only" style="display: none;">Browse Disk Files</button>
+                <button type="button" id="btn-jpg-clear" class="btn-secondary">Clear Results</button>
+              </div>
+            </div>
+
+            <div class="input-group" style="margin-bottom: 12px;">
+              <input type="text" id="jpg-path-input" placeholder="Optional: enter local image path to convert to JPG in place" />
+              <button type="button" id="btn-jpg-convert-path" class="btn-primary">Convert Path to JPG</button>
+            </div>
+
+            <div id="jpg-dropzone" class="dropzone" tabindex="0">
+              <input type="file" id="jpg-file-input" class="all-image-accept" multiple hidden />
+              <div class="dropzone-title">Drop image(s) here to automatically convert to JPG</div>
+              <div class="dropzone-sub">High-quality progressive JPEG encoding (configurable in Settings). Originals move safely to Trash.</div>
+            </div>
+
+            <div id="jpg-results-area" class="mp4-results-list" style="display: none;"></div>
+          </div>
+        </section>
+
+        <!-- View 6: Video Rotator (FFmpeg Lossless + Visual Preview Buttons) -->
+        <section id="view-video-rotator" class="view-panel">
+          <div class="panel-card">
+            <div class="panel-header">
+              <div>
+                <h2>Video Rotator (FFmpeg Lossless)</h2>
+                <p class="muted">
+                  Rotates video orientation via FFmpeg stream copy (<span class="mono">-c copy</span>) metadata without re-encoding whenever supported by the container.
+                </p>
+              </div>
+              <div class="header-btns">
+                <button type="button" id="btn-vrot-browse" class="btn-secondary pywebview-only" style="display: none;">Browse Disk Video</button>
+                <button type="button" id="btn-vrot-discard" class="btn-secondary" style="display: none;">Discard</button>
+                <button type="button" id="btn-vrot-save" class="btn-primary" style="display: none;">Save Overwrite</button>
+              </div>
+            </div>
+
+            <div class="input-group" style="margin-bottom: 12px;">
+              <input type="text" id="vrot-path-input" placeholder="Optional: enter local video path (e.g. /path/to/clip.mp4)" />
+              <button type="button" id="btn-vrot-load-path" class="btn-secondary">Load Path</button>
+            </div>
+
+            <div id="vrot-dropzone" class="dropzone" tabindex="0">
+              <input type="file" id="vrot-file-input" accept="video/*,.mp4,.mov,.mkv,.avi,.webm,.m4v,.flv,.wmv,.ts,.mts,.m2ts,.3gp,.ogv,.mpg,.mpeg" hidden />
+              <div class="dropzone-title">Drop a video file here or click to select</div>
+              <div class="dropzone-sub">Extracts live rotated frame previews for 90° CW and 90° CCW buttons before saving.</div>
+            </div>
+
+            <div id="vrot-workspace" class="vrot-workspace" style="display: none;">
+              <div class="vrot-main-preview">
+                <div class="vrot-meta-bar">
+                  <div>
+                    <div id="vrot-file-name" class="file-title" style="font-size: 13px;"></div>
+                    <div id="vrot-file-specs" class="mono muted" style="font-size: 11px; margin-top: 2px;"></div>
+                  </div>
+                  <div id="vrot-angle-badge" class="mono emerald" style="font-size: 13px; font-weight: 700;">0° Delta</div>
+                </div>
+                <div class="vrot-stage-box">
+                  <img id="vrot-current-img" src="" alt="Current video frame orientation" />
+                </div>
+              </div>
+
+              <div class="vrot-controls-pane">
+                <div class="meta-caption" style="margin-bottom: 8px;">Visual Orientation Preview Buttons (Click to Rotate)</div>
+                <div class="vrot-preview-btns">
+                  <button type="button" id="btn-vrot-ccw" class="vrot-img-btn">
+                    <div class="vrot-img-thumb">
+                      <img id="vrot-ccw-img" src="" alt="Preview rotated 90 degrees counter-clockwise" />
+                    </div>
+                    <div class="vrot-img-label">
+                      <span class="vrot-arrow">&#8634;</span>
+                      <span>Rotate 90° CCW</span>
+                    </div>
+                  </button>
+
+                  <button type="button" id="btn-vrot-cw" class="vrot-img-btn">
+                    <div class="vrot-img-thumb">
+                      <img id="vrot-cw-img" src="" alt="Preview rotated 90 degrees clockwise" />
+                    </div>
+                    <div class="vrot-img-label">
+                      <span class="vrot-arrow">&#8635;</span>
+                      <span>Rotate 90° CW</span>
+                    </div>
+                  </button>
+                </div>
+
+                <div class="vrot-note mono muted" id="vrot-status-note">
+                  Mode: Lossless display matrix (-c copy, zero re-encode)
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- View 7: To MP4 (Strictly Without Re-Encode) -->
+        <section id="view-video-mp4" class="view-panel">
+          <div class="panel-card">
+            <div class="panel-header">
+              <div>
+                <h2>To MP4 (Strictly Without Re-Encode)</h2>
+                <p class="muted">
+                  Drop any video (<span class="mono">.mkv, .mov, .ts, .m4v, .avi</span>) to automatically remux to <span class="mono">.mp4</span> using <span class="mono">-c copy</span>, move original to Trash, and save <span class="mono">.mp4</span> in the original location.
+                </p>
+              </div>
+              <div class="header-btns">
+                <button type="button" id="btn-mp4-browse" class="btn-secondary pywebview-only" style="display: none;">Browse Disk Videos</button>
+                <button type="button" id="btn-mp4-clear" class="btn-secondary">Clear Results</button>
+              </div>
+            </div>
+
+            <div class="input-group" style="margin-bottom: 12px;">
+              <input type="text" id="mp4-path-input" placeholder="Optional: enter local video path to remux in place" />
+              <button type="button" id="btn-mp4-convert-path" class="btn-primary">Convert Path to MP4</button>
+            </div>
+
+            <div id="mp4-dropzone" class="dropzone" tabindex="0">
+              <input type="file" id="mp4-file-input" accept="video/*,.mp4,.mov,.mkv,.avi,.webm,.m4v,.flv,.wmv,.ts,.mts,.m2ts,.3gp,.ogv,.mpg,.mpeg" multiple hidden />
+              <div class="dropzone-title">Drop video(s) here to automatically convert to MP4</div>
+              <div class="dropzone-sub">Strictly lossless stream copy (-c copy). Originals are safely moved to Trash upon success.</div>
+            </div>
+
+            <div id="mp4-results-area" class="mp4-results-list" style="display: none;"></div>
+          </div>
+        </section>
+
+        <!-- View 8: Smart Video Compressor (HEVC libx265 CRF 28 Slow -tune ssim) -->
+        <section id="view-video-compress" class="view-panel">
+          <div class="panel-card">
+            <div class="panel-header">
+              <div>
+                <h2>Smart Video Compressor (H.265 / <span class="mono">-tune ssim</span>)</h2>
+                <p class="muted">
+                  Drop a video to inspect resolution, FPS, and duration via <span class="mono">ffprobe</span>, pick a smart downscale preset with live size estimation, and encode using <span class="mono">libx265 -crf 28 -preset slow -tune ssim</span>.
+                </p>
+              </div>
+              <div class="header-btns">
+                <button type="button" id="btn-vcomp-browse" class="btn-secondary pywebview-only" style="display: none;">Browse Disk Video</button>
+                <button type="button" id="btn-vcomp-reset" class="btn-secondary" style="display: none;">Change Video</button>
+              </div>
+            </div>
+
+            <!-- Stage 0: Clean Drag & Drop Screen -->
+            <div id="vcomp-input-stage">
+              <div class="input-group" style="margin-bottom: 12px;">
+                <input type="text" id="vcomp-path-input" placeholder="Optional: enter local video path (e.g. /path/to/recording.mp4)" />
+                <button type="button" id="btn-vcomp-load-path" class="btn-secondary">Inspect Video</button>
+              </div>
+
+              <div id="vcomp-dropzone" class="dropzone" tabindex="0">
+                <input type="file" id="vcomp-file-input" accept="video/*,.mp4,.mov,.mkv,.avi,.webm,.m4v,.flv,.wmv,.ts,.mts,.m2ts,.3gp,.ogv,.mpg,.mpeg" hidden />
+                <div class="dropzone-title">Drop a video file here or click to select</div>
+                <div class="dropzone-sub">Immediately analyzes resolution, FPS, duration, and file size to suggest optimal HEVC downscale presets.</div>
+              </div>
+            </div>
+
+            <!-- Stage 1: Probed Metadata + Dynamic Downscale Presets + Live Estimation -->
+            <div id="vcomp-config-stage" style="display: none;">
+              <div class="vcomp-source-card">
+                <div class="vcomp-source-head">
+                  <div style="min-width:0;">
+                    <div id="vcomp-file-name" class="file-title" style="font-size:14px;"></div>
+                    <div id="vcomp-file-path" class="path-row mono"></div>
+                  </div>
+                  <span id="vcomp-tier-badge" class="vcomp-tier-badge mono"></span>
+                </div>
+                <div class="vcomp-metrics-grid mono">
+                  <div class="vcomp-metric">
+                    <span class="vcomp-metric-label">Original Size</span>
+                    <strong id="vcomp-meta-size">—</strong>
+                  </div>
+                  <div class="vcomp-metric">
+                    <span class="vcomp-metric-label">Resolution</span>
+                    <strong id="vcomp-meta-res">—</strong>
+                  </div>
+                  <div class="vcomp-metric">
+                    <span class="vcomp-metric-label">Frame Rate</span>
+                    <strong id="vcomp-meta-fps">—</strong>
+                  </div>
+                  <div class="vcomp-metric">
+                    <span class="vcomp-metric-label">Duration</span>
+                    <strong id="vcomp-meta-dur">—</strong>
+                  </div>
+                </div>
+              </div>
+
+              <div class="vcomp-section-label">Smart Downscale Suggestions (No Upscaling)</div>
+              <div id="vcomp-presets-grid" class="vcomp-presets-grid"></div>
+
+              <div id="vcomp-estimate-bar" class="vcomp-estimate-bar">
+                <div class="vcomp-est-col">
+                  <span class="vcomp-metric-label">Estimated Output Size</span>
+                  <strong id="vcomp-est-size" class="mono cobalt">—</strong>
+                </div>
+                <div class="vcomp-est-col">
+                  <span class="vcomp-metric-label">Estimated Space Saved</span>
+                  <strong id="vcomp-est-saved" class="mono emerald">—</strong>
+                </div>
+                <div class="vcomp-est-col">
+                  <span class="vcomp-metric-label">Encoder Profile</span>
+                  <span id="vcomp-est-profile" class="mono muted" style="font-size:11px;">libx265 · CRF 28 · slow · -tune ssim · AAC 96k</span>
+                </div>
+                <div class="header-btns">
+                  <button type="button" id="btn-vcomp-start" class="btn-primary">Start Compression</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Stage 2: Real-Time FFmpeg Encoding Progress -->
+            <div id="vcomp-progress-stage" class="bulk-progress-card" style="display: none;">
+              <div class="bulk-progress-top">
+                <span id="vcomp-progress-label" class="bulk-progress-label">Encoding with libx265 (-tune ssim)...</span>
+                <span id="vcomp-progress-pct" class="mono cobalt">0%</span>
+              </div>
+              <div class="bulk-progress-track">
+                <div id="vcomp-progress-bar" class="bulk-progress-fill"></div>
+              </div>
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-top:4px;">
+                <span id="vcomp-progress-detail" class="mono muted" style="font-size:11px;">Preparing FFmpeg pipeline...</span>
+                <button type="button" id="btn-vcomp-cancel" class="btn-danger" style="padding:5px 10px;font-size:11px;">Cancel</button>
+              </div>
+            </div>
+
+            <!-- Stage 3: Post-Compression Review & File Action -->
+            <div id="vcomp-review-stage" class="vcomp-review-card" style="display: none;">
+              <div class="vcomp-review-header">
+                <div>
+                  <div class="file-title emerald" style="font-size:14px;">Compression Complete — Review Output</div>
+                  <div id="vcomp-review-subtitle" class="mono muted" style="font-size:11px;margin-top:3px;"></div>
+                </div>
+              </div>
+              <div class="vcomp-review-stats mono">
+                <div class="vcomp-stat-box">
+                  <span class="vcomp-metric-label">Original Size</span>
+                  <strong id="vcomp-rev-orig">—</strong>
+                </div>
+                <div class="vcomp-stat-box">
+                  <span class="vcomp-metric-label">Actual Compressed Size</span>
+                  <strong id="vcomp-rev-comp" class="cobalt">—</strong>
+                </div>
+                <div class="vcomp-stat-box">
+                  <span class="vcomp-metric-label">Exact Space Saved</span>
+                  <strong id="vcomp-rev-saved" class="emerald">—</strong>
+                </div>
+              </div>
+              <div class="vcomp-review-actions">
+                <button type="button" id="btn-vcomp-keep-both" class="btn-primary">Keep Both (_compress.mp4)</button>
+                <button type="button" id="btn-vcomp-replace" class="btn-secondary">Replace Original (Trash Old)</button>
+                <button type="button" id="btn-vcomp-discard" class="btn-danger">Discard</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- View 9: PDF to PNG (300 DPI Page Extractor) -->
+        <section id="view-pdf-png" class="view-panel">
+          <div class="panel-card">
+            <div class="panel-header">
+              <div>
+                <h2>PDF to PNG (300 DPI)</h2>
+                <p class="muted">
+                  Drop PDF file(s) or enter PDF path(s). Outputs <span class="mono">&lt;page_number&gt;.png</span> into a folder matching the PDF filename inside its parent directory (e.g. <span class="mono">/parent/notes.pdf</span> &rarr; <span class="mono">/parent/notes/1.png</span>).
+                </p>
+              </div>
+              <div class="header-btns">
+                <button type="button" id="btn-pdf-browse" class="btn-secondary pywebview-only" style="display: none;">Browse PDF(s)</button>
+                <button type="button" id="btn-pdf-clear" class="btn-secondary">Clear Results</button>
+              </div>
+            </div>
+
+            <div class="input-group" style="margin-bottom: 12px;">
+              <input type="text" id="pdf-path-input" placeholder="Enter local PDF path(s) (e.g. /parent/notes.pdf)" />
+              <button type="button" id="btn-pdf-convert-path" class="btn-primary">Convert Path to PNG</button>
+            </div>
+
+            <div id="pdf-dropzone" class="dropzone" tabindex="0">
+              <input type="file" id="pdf-file-input" accept=".pdf,application/pdf" multiple hidden />
+              <div class="dropzone-title">Drop PDF file(s) here or click to convert to PNG</div>
+              <div class="dropzone-sub">Renders each page at 300 DPI to &lt;parent&gt;/&lt;pdf_name&gt;/&lt;page_number&gt;.png</div>
+            </div>
+
+            <div id="pdf-results-area" class="mp4-results-list" style="display: none;"></div>
+          </div>
+        </section>
+
+        <!-- View 10: QR Code (Split 2-Pane: Text -> QR & QR -> Text) -->
+        <section id="view-qr-tools" class="view-panel">
+          <div class="qr-split-grid">
+            <!-- Left Half: Text to QR -->
+            <div class="panel-card qr-pane">
+              <div class="panel-header" style="margin-bottom:12px;">
+                <div>
+                  <h2>Text to QR</h2>
+                  <p class="muted">Generate a crisp QR PNG and copy it directly to your clipboard for Discord, MS Paint, or any app.</p>
+                </div>
+              </div>
+
+              <div class="qr-form-row">
+                <textarea id="qr-text-input" class="qr-textarea mono" rows="4" placeholder="Type or paste URL, Wi-Fi string, or any text here..."></textarea>
+              </div>
+
+              <div class="qr-controls-bar">
+                <div class="qr-ecc-wrap">
+                  <label for="qr-ecc-select" class="muted" style="font-size:11px;">Error Correction:</label>
+                  <select id="qr-ecc-select" class="qr-select">
+                    <option value="L">L (7%)</option>
+                    <option value="M" selected>M (15%)</option>
+                    <option value="Q">Q (25%)</option>
+                    <option value="H">H (30%)</option>
+                  </select>
+                </div>
+                <div class="header-btns">
+                  <button type="button" id="btn-qr-generate" class="btn-primary">Generate QR</button>
+                  <button type="button" id="btn-qr-clear-gen" class="btn-secondary">Clear</button>
+                </div>
+              </div>
+
+              <div id="qr-preview-stage" class="qr-preview-stage">
+                <div id="qr-preview-empty" class="muted" style="font-size:12px;text-align:center;">
+                  Enter text above to generate a QR code
+                </div>
+                <img id="qr-preview-img" src="" alt="Generated QR code" style="display:none;" />
+              </div>
+
+              <div id="qr-gen-meta" class="mono muted" style="font-size:11px;min-height:16px;"></div>
+
+              <div class="header-btns" style="margin-top:4px;">
+                <button type="button" id="btn-qr-copy-img" class="btn-primary" disabled>Copy QR Image to Clipboard</button>
+                <a id="btn-qr-download-img" class="btn-secondary" style="text-decoration:none;display:none;" download="qrcode.png">Download PNG</a>
+              </div>
+            </div>
+
+            <!-- Right Half: QR to Text (Drop Image / Open Camera) -->
+            <div class="panel-card qr-pane">
+              <div class="panel-header" style="margin-bottom:12px;">
+                <div>
+                  <h2>QR to Text</h2>
+                  <p class="muted">Drop or paste a QR image, or open your camera to scan QR codes live.</p>
+                </div>
+                <div class="header-btns">
+                  <button type="button" id="btn-qr-browse-img" class="btn-secondary pywebview-only" style="display:none;">Browse Image</button>
+                  <button type="button" id="btn-qr-camera-toggle" class="btn-primary">Open Camera</button>
+                </div>
+              </div>
+
+              <div id="qr-decode-dropzone" class="dropzone qr-dropzone" tabindex="0">
+                <input type="file" id="qr-decode-file-input" class="all-image-accept" hidden />
+                <div class="dropzone-title">Drop QR image here, click to browse, or press Ctrl+V</div>
+                <div class="dropzone-sub">Decodes QR codes from PNG, JPG, WebP, screenshots, or camera frames.</div>
+              </div>
+
+              <div id="qr-camera-wrap" class="qr-camera-wrap" style="display:none;">
+                <div class="qr-video-box">
+                  <video id="qr-camera-video" autoplay playsinline muted></video>
+                  <div class="qr-reticle" aria-hidden="true"></div>
+                </div>
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                  <span id="qr-camera-status" class="mono muted" style="font-size:11px;">Point camera at a QR code...</span>
+                  <button type="button" id="btn-qr-camera-stop" class="btn-danger" style="padding:5px 10px;font-size:11px;">Stop Camera</button>
+                </div>
+                <canvas id="qr-scan-canvas" hidden></canvas>
+              </div>
+
+              <div class="qr-decoded-block">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+                  <span class="meta-caption" style="margin:0;">Decoded Result</span>
+                  <span id="qr-decode-status" class="mono muted" style="font-size:11px;">Waiting for QR input</span>
+                </div>
+                <textarea id="qr-decoded-output" class="qr-textarea mono" rows="4" readonly placeholder="Decoded QR text will appear here..."></textarea>
+                <div class="header-btns" style="margin-top:8px;">
+                  <button type="button" id="btn-qr-copy-text" class="btn-primary" disabled>Copy Decoded Text</button>
+                  <button type="button" id="btn-qr-clear-dec" class="btn-secondary">Clear</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- View 8: Trash Manager (Opened via Header Trash Button) -->
+        <section id="view-trash" class="view-panel">
+          <div class="panel-card">
+            <div class="panel-header">
+              <div>
+                <h2>Trash Manager</h2>
+                <p id="trash-page-subtitle" class="muted">0 trashed assets stored safely in ./trash/</p>
+              </div>
+              <div class="header-btns">
+                <button type="button" id="btn-trash-restore-all" class="btn-primary">Restore All</button>
+                <button type="button" id="btn-trash-delete-all" class="btn-danger">Delete All (Permanent)</button>
+              </div>
+            </div>
+
+            <div id="trash-confirm-banner" class="confirm-banner" style="display: none;">
+              <span id="trash-confirm-text">Permanently delete all trashed files from disk? This cannot be undone.</span>
+              <div class="header-btns">
+                <button type="button" id="btn-trash-confirm-yes" class="btn-danger">Confirm Permanent Delete</button>
+                <button type="button" id="btn-trash-confirm-no" class="btn-secondary">Cancel</button>
+              </div>
+            </div>
+
+            <div id="trash-main-list" class="trash-main-list"></div>
+          </div>
+        </section>
+
+        <!-- View 9: Settings (Last Tab) -->
+        <section id="view-settings" class="view-panel">
+          <div class="panel-card">
+            <div class="panel-header">
+              <div>
+                <h2>Application Settings</h2>
+                <p class="muted">Persisted in human-readable <span class="mono">settings.json</span>.</p>
+              </div>
+              <div class="header-btns">
+                <button type="button" id="btn-settings-reset" class="btn-secondary">Reset Defaults</button>
+                <button type="button" id="btn-settings-save" class="btn-primary">Save Settings</button>
+              </div>
+            </div>
+
+            <div class="settings-grid">
+              <div class="setting-field">
+                <label for="set-min-similarity">Minimum Similarity Percentage (%)</label>
+                <input type="number" id="set-min-similarity" min="50" max="100" step="1" />
+                <span class="setting-hint">Controls orientation-aware Duplicate Cleaner matching threshold (50–100%, default 85%).</span>
+              </div>
+
+              <div class="setting-field">
+                <label for="set-merge-tolerance">Merge &amp; Bulk Merge Seam Error Tolerance (%)</label>
+                <input type="number" id="set-merge-tolerance" min="1" max="100" step="1" />
+                <span class="setting-hint">Maximum allowed pixel mismatch % when matching Merge Image &amp; Bulk Merge seams (default 3%).</span>
+              </div>
+
+              <div class="setting-field">
+                <label for="set-border-tolerance">Auto Border Color Tolerance (0–80)</label>
+                <input type="number" id="set-border-tolerance" min="0" max="80" step="1" />
+                <span class="setting-hint">Per-channel variance allowed when auto-detecting border color strips (default 10).</span>
+              </div>
+
+              <div class="setting-field">
+                <label for="set-jpg-quality">To JPG Encoding Quality (10–100%)</label>
+                <input type="number" id="set-jpg-quality" min="10" max="100" step="1" />
+                <span class="setting-hint">JPEG quality for To JPG conversion (default 80% for high quality + small file size).</span>
+              </div>
+
+              <div class="setting-field">
+                <label for="set-log-level">Session Log Level</label>
+                <select id="set-log-level">
+                  <option value="DEBUG">DEBUG (Default)</option>
+                  <option value="INFO">INFO</option>
+                  <option value="WARNING">WARNING</option>
+                  <option value="ERROR">ERROR</option>
+                </select>
+                <span class="setting-hint">Minimum severity recorded to <span class="mono">./log/YYYYMMDD_HHMM.log</span>.</span>
+              </div>
+
+              <div class="setting-field">
+                <label for="set-rows-per-page">Results Rows Per Page</label>
+                <input type="number" id="set-rows-per-page" min="5" max="200" step="1" />
+                <span class="setting-hint">Number of entries displayed per page in Duplicate Cleaner and Bulk Merge Image (default 30).</span>
+              </div>
+
+              <div class="setting-field">
+                <label for="set-trash-dir">Trash Directory Path</label>
+                <input type="text" id="set-trash-dir" />
+                <span class="setting-hint">Relative or absolute directory used for soft-deleted items.</span>
+              </div>
+            </div>
+
+            <div class="json-preview-wrap">
+              <div class="section-caption" style="padding:0 0 6px;">settings.json Preview</div>
+              <pre id="settings-json-preview" class="json-preview mono"></pre>
+            </div>
+
+            <div class="json-preview-wrap">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+                <div class="section-caption" style="padding:0;">Session Log (<span id="log-file-path" class="mono">./log/...</span>)</div>
+                <button type="button" id="btn-refresh-log" class="btn-secondary" style="padding:4px 10px;font-size:11px;">Refresh Log</button>
+              </div>
+              <pre id="session-log-preview" class="json-preview mono" style="max-height:220px;overflow-y:auto;color:#8b949e;"></pre>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Non-blocking Toast Stack (2s Delete Undo + Tool Notifications) -->
+  <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
+
+  <!-- Query & Redis Optimizer Modal (Opened from Duplicate Cleaner) -->
+  <div id="optimizer-modal" class="modal-backdrop" style="display: none;" role="dialog" aria-modal="true">
+    <div class="modal-card modal-xl">
+      <div class="modal-header">
+        <div>
+          <div class="modal-title">Query &amp; Redis Cache Optimizer</div>
+          <div id="redis-mode-label" class="modal-subtitle">Inspecting live SQLite and Redis performance...</div>
+        </div>
+        <div class="header-btns">
+          <button type="button" id="btn-run-benchmark" class="btn-primary">Run Benchmark</button>
+          <button type="button" id="btn-flush-cache" class="btn-secondary">Flush Redis Cache</button>
+          <button type="button" id="optimizer-close" class="btn-icon" aria-label="Close optimizer">&times;</button>
+        </div>
+      </div>
+      <div class="modal-body optimizer-body">
+        <div id="benchmark-output" class="benchmark-grid"></div>
+        <div id="redis-stats-grid" class="stats-grid" style="margin-top: 16px;"></div>
+        <div id="redis-keys-table-wrap" class="table-scroll" style="margin-top: 14px;"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Image Lightbox Modal -->
+  <div id="lightbox-modal" class="modal-backdrop" style="display: none;" role="dialog" aria-modal="true">
+    <div class="modal-card modal-lg">
+      <div class="modal-header">
+        <div>
+          <div id="lightbox-title" class="modal-title">Image Inspector</div>
+          <div id="lightbox-path" class="modal-subtitle mono"></div>
+        </div>
+        <button type="button" id="lightbox-close" class="btn-icon" aria-label="Close modal">&times;</button>
+      </div>
+      <div class="lightbox-body">
+        <div class="lightbox-image-pane">
+          <img id="lightbox-img" src="" alt="Full resolution preview" />
+        </div>
+        <div class="lightbox-meta-pane">
+          <div>
+            <div class="meta-caption">Asset Specifications</div>
+            <div id="lightbox-meta" class="mono meta-value"></div>
+          </div>
+          <div id="lightbox-sim-wrap">
+            <div class="meta-caption">Pair Match Score</div>
+            <div id="lightbox-sim" class="mono meta-value"></div>
+          </div>
+          <div id="lightbox-dhash-wrap">
+            <div class="meta-caption">64-Bit Perceptual dHash Matrix</div>
+            <div id="lightbox-dhash-grid" class="dhash-grid"></div>
+            <div id="lightbox-dhash-hex" class="mono muted" style="font-size: 11px; margin-top: 8px;"></div>
+          </div>
+          <div class="lightbox-actions">
+            <button type="button" id="lightbox-delete" class="btn-danger" style="flex: 1;">Move to Trash</button>
+            <button type="button" id="lightbox-close-btn" class="btn-secondary">Close</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Directory Inspector Modal -->
+  <div id="dir-modal" class="modal-backdrop" style="display: none;" role="dialog" aria-modal="true">
+    <div class="modal-card modal-sm">
+      <div class="modal-header">
+        <div class="modal-title">Directory Location</div>
+        <button type="button" id="dir-close" class="btn-icon" aria-label="Close modal">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div id="dir-tree" class="dir-tree mono"></div>
+        <div class="dir-footer">
+          <button type="button" id="dir-close-btn" class="btn-secondary">Close</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="js/jsQR.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>

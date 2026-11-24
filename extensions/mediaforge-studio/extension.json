@@ -1,0 +1,122 @@
+{
+    "id": "mediaforge_studio",
+    "name": "MediaForge Studio",
+    "version": "1.0.0",
+    "author": "Zigatronz",
+    "type": "utility",
+    "persist_chat": true,
+    "description": "Local-first media workstation for duplicate image cleaning, seamless image merging, auto border trimming, smart HEVC video compression, lossless MP4/JPG conversion, PDF to PNG extraction, and QR code generation or decoding.",
+    "tools": [
+        {
+            "type": "function",
+            "function": {
+                "name": "open_mediaforge_studio",
+                "description": "Launch the MediaForge Studio desktop application (app.py) or open a specific media tool tab such as duplicate image cleaner, merge image, bulk merge, border trimmer, image to JPG, video rotator, video to MP4, smart video compressor, PDF to PNG converter, QR code generator/scanner, trash manager, or settings.",
+                "requires_ui_thread": false,
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "tab": {
+                            "type": "string",
+                            "enum": [
+                                "cleaner",
+                                "merge",
+                                "bulk-merge",
+                                "trimmer",
+                                "to-jpg",
+                                "video-rotator",
+                                "video-mp4",
+                                "video-compress",
+                                "pdf-png",
+                                "qr-tools",
+                                "trash",
+                                "settings"
+                            ],
+                            "description": "Optional MediaForge Studio view tab to open immediately on launch."
+                        },
+                        "launch_mode": {
+                            "type": "string",
+                            "enum": [
+                                "desktop",
+                                "web"
+                            ],
+                            "description": "Launch mode: 'desktop' for native pywebview window (default) or 'web' for headless HTTP server."
+                        },
+                        "port": {
+                            "type": "integer",
+                            "description": "Optional TCP port number when launch_mode is 'web' (default 3000)."
+                        }
+                    },
+                    "required": []
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "mediaforge_media_action",
+                "description": "Run a direct headless MediaForge Studio media operation without opening the GUI: generate QR code PNG (and optionally copy to clipboard), decode QR code from an image file, convert PDF pages to 300 DPI PNG images, convert image to 80% quality JPG, remux video to MP4 without re-encoding, probe a video for smart downscale compression presets, or compress a video with HEVC libx265 CRF 28 -tune ssim.",
+                "requires_ui_thread": false,
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "action": {
+                            "type": "string",
+                            "enum": [
+                                "generate_qr",
+                                "decode_qr",
+                                "pdf_to_png",
+                                "image_to_jpg",
+                                "video_to_mp4",
+                                "probe_video_compress",
+                                "compress_video"
+                            ],
+                            "description": "The headless MediaForge Studio operation to execute."
+                        },
+                        "input_path": {
+                            "type": "string",
+                            "description": "Absolute local file path to the input image, PDF, or video file."
+                        },
+                        "text": {
+                            "type": "string",
+                            "description": "Text or URL payload to encode when action is 'generate_qr'."
+                        },
+                        "ecc": {
+                            "type": "string",
+                            "enum": [
+                                "L",
+                                "M",
+                                "Q",
+                                "H"
+                            ],
+                            "description": "QR error correction level for 'generate_qr' (default 'M')."
+                        },
+                        "copy_to_clipboard": {
+                            "type": "boolean",
+                            "description": "When true with 'generate_qr', also copy the generated QR PNG image to the system clipboard."
+                        },
+                        "preset": {
+                            "type": "string",
+                            "enum": [
+                                "fhd",
+                                "hd",
+                                "sd",
+                                "fhd_25",
+                                "hd_25",
+                                "sd_25"
+                            ],
+                            "description": "Downscale preset ID when action is 'compress_video' (never upscales)."
+                        },
+                        "replace_original": {
+                            "type": "boolean",
+                            "description": "When true with 'compress_video', move original video to Trash and replace it; when false (default), keep both as '<name>_compress.mp4' in the same folder."
+                        }
+                    },
+                    "required": [
+                        "action"
+                    ]
+                }
+            }
+        }
+    ]
+}

@@ -1,5 +1,6 @@
 from __future__ import annotations
 import json
+import re
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
@@ -124,6 +125,7 @@ class ChatOverlayWindow(QWidget):
         self.setAcceptDrops(True)
 
         self._is_processing: bool = False
+        self._user_stop_requested: bool = False
         self._is_restoring_geometry: bool = False
         self._tools_dirty: bool = False
         self._current_slm_worker: Optional[SLMFilterWorker] = None
@@ -171,6 +173,7 @@ class ChatOverlayWindow(QWidget):
         self._tool_call_depth: int = 0
         self._executed_tools_in_turn: Set[str] = set()
         self._executed_call_signatures: Set[str] = set()
+        self._react_nudge_count: int = 0
 
         # Remote Mesh machine control state ("local" or paired peer node_id)
         self._target_machine_id: str = "local"
@@ -611,59 +614,42 @@ class ChatOverlayWindow(QWidget):
         self.btn_plus_menu.setToolTip("Attach image, attach PDF, or toggle Deep Research mode")
         self._apply_plus_button_style()
         self.btn_plus_menu.clicked.connect(self._open_plus_menu)
-        input_box.addWidget(self.btn_plus_menu)
+        input_box.addWidget(self.btn_plus_menu, 0, Qt.AlignmentFlag.AlignBottom)
 
         self.input_field: ChatPromptInput = ChatPromptInput()
         self.input_field.setMinimumWidth(0)
         self.input_field.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self.input_field.setPlaceholderText("Ask AI, paste/drop an image or PDF, or type a command...")
+        self.input_field.setPlaceholderText("Ask AI, paste/drop an image or PDF (Shift+Enter for new line)...")
         self.input_field.setStyleSheet(
-            """
-            QLineEdit {
+            f"""
+            QPlainTextEdit#chatPromptInput {{
                 background-color: #0b0d14;
                 border: 1px solid rgba(255, 255, 255, 0.18);
                 border-radius: 10px;
-                padding: 12px 16px;
+                padding: 10px 14px;
                 color: #f8fafc;
                 font-size: 14px;
-            }
-            QLineEdit:focus {
+            }}
+            QPlainTextEdit#chatPromptInput:focus {{
                 border: 1px solid #38bdf8;
                 background-color: #0f121d;
-            }
+            }}
+            {MODERN_SCROLLBAR_QSS}
             """
         )
-        self.input_field.textChanged.connect(self._on_input_text_changed)
+        self.input_field.textChanged.connect(lambda: self._on_input_text_changed(self.input_field.text()))
         self.input_field.returnPressed.connect(self._on_user_submit)
         self.input_field.image_pasted.connect(self._on_clipboard_image_pasted)
         self.input_field.image_files_pasted.connect(self._add_image_files)
         self.input_field.pdf_files_pasted.connect(self._add_pdf_files)
-        input_box.addWidget(self.input_field, 1)
+        input_box.addWidget(self.input_field, 1, Qt.AlignmentFlag.AlignBottom)
 
         self.btn_send: QPushButton = QPushButton("Run")
+        self.btn_send.setFixedHeight(44)
         self.btn_send.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_send.setStyleSheet(
-            """
-            QPushButton {
-                background-color: #0284c7;
-                color: #ffffff;
-                border-radius: 10px;
-                padding: 12px 20px;
-                font-size: 14px;
-                font-weight: 600;
-                border: none;
-            }
-            QPushButton:hover {
-                background-color: #0369a1;
-            }
-            QPushButton:disabled {
-                background-color: #334155;
-                color: #94a3b8;
-            }
-            """
-        )
-        self.btn_send.clicked.connect(self._on_user_submit)
-        input_box.addWidget(self.btn_send)
+        self._set_send_button_running(False)
+        self.btn_send.clicked.connect(self._on_send_or_stop_clicked)
+        input_box.addWidget(self.btn_send, 0, Qt.AlignmentFlag.AlignBottom)
 
         layout.addLayout(input_box)
 
@@ -2249,13 +2235,15 @@ class ChatOverlayWindow(QWidget):
         self._apply_plus_button_style()
         if can_enable:
             self.input_field.setPlaceholderText("Deep Research topic (SearXNG multi-step planner & web synthesis)...")
-            self.btn_send.setText("Research")
+            if not self._is_processing:
+                self.btn_send.setText("Research")
         else:
             if self._is_remote_mode():
                 self.input_field.setPlaceholderText(f"Remote command for {self._target_machine_name}...")
             else:
-                self.input_field.setPlaceholderText("Ask AI, paste/drop an image or PDF, or type a command...")
-            self.btn_send.setText("Run")
+                self.input_field.setPlaceholderText("Ask AI, paste/drop an image or PDF (Shift+Enter for new line)...")
+            if not self._is_processing:
+                self.btn_send.setText("Run")
         self._refresh_pending_attachments_bar()
 
     def _ensure_vlm_configured(self) -> Optional[str]:
@@ -2655,6 +2643,8 @@ class ChatOverlayWindow(QWidget):
 
     def _on_slm_filter_completed(self, prompt_snapshot: str, tool_names: List[str]) -> None:
         # Handles (prompt_snapshot, selected_tool_names) from the speculative Tool Filtering worker
+        if self._user_stop_requested:
+            return
         self.lbl_slm_status.setText("Tool Filtering: Ready")
         self.slm_status_dot.setStyleSheet("color: #10b981; font-size: 10px;")
 
@@ -2679,6 +2669,8 @@ class ChatOverlayWindow(QWidget):
 
     def _on_slm_filter_failed(self, error_msg: str) -> None:
         # Recovers cleanly when speculative Tool Filtering fails or times out
+        if self._user_stop_requested:
+            return
         logger.warning(f"SLM tool filtering failed: {error_msg}")
         self.lbl_slm_status.setText("Tool Filtering: Ready")
         self.slm_status_dot.setStyleSheet("color: #f59e0b; font-size: 10px;")
@@ -3079,10 +3071,145 @@ class ChatOverlayWindow(QWidget):
                 self.tools_widget.show()
             self.tools_widget.setUpdatesEnabled(True)
 
+    def _set_send_button_running(self, running: bool) -> None:
+        # Switches the action button between Run/Research (blue) and Stop (red) while generation is active
+        self.btn_send.setEnabled(True)
+        if running:
+            self.btn_send.setText("Stop")
+            self.btn_send.setToolTip("Stop current generation")
+            self.btn_send.setStyleSheet(
+                """
+                QPushButton {
+                    background-color: #dc2626;
+                    color: #ffffff;
+                    border-radius: 10px;
+                    padding: 0px 20px;
+                    font-size: 14px;
+                    font-weight: 600;
+                    border: none;
+                }
+                QPushButton:hover {
+                    background-color: #b91c1c;
+                }
+                """
+            )
+        else:
+            self.btn_send.setText("Research" if self._deep_research_mode else "Run")
+            self.btn_send.setToolTip("Run prompt (Enter to submit, Shift+Enter for new line)")
+            self.btn_send.setStyleSheet(
+                """
+                QPushButton {
+                    background-color: #0284c7;
+                    color: #ffffff;
+                    border-radius: 10px;
+                    padding: 0px 20px;
+                    font-size: 14px;
+                    font-weight: 600;
+                    border: none;
+                }
+                QPushButton:hover {
+                    background-color: #0369a1;
+                }
+                QPushButton:disabled {
+                    background-color: #334155;
+                    color: #94a3b8;
+                }
+                """
+            )
+
+    def _on_send_or_stop_clicked(self) -> None:
+        if self._is_processing:
+            self._on_stop_generation()
+        else:
+            self._on_user_submit()
+
+    def _on_stop_generation(self) -> None:
+        # Halts active SLM routing, LLM streaming, tool loops, or Deep Research immediately on user Stop click
+        if not self._is_processing:
+            return
+        logger.info("User clicked Stop button; halting active generation pipeline.")
+        self._user_stop_requested = True
+        self._is_processing = False
+        self._pending_user_prompt = None
+        self._react_nudge_count = 99
+        self._set_send_button_running(False)
+        self._set_inline_processing_status("")
+        self.lbl_slm_status.setText("Tool Filtering: Ready")
+        self.slm_status_dot.setStyleSheet("color: #10b981; font-size: 10px;")
+
+        if self._current_slm_worker is not None:
+            try:
+                self._current_slm_worker.abort()
+                self._current_slm_worker.filter_completed.disconnect(self._on_slm_filter_completed)
+                self._current_slm_worker.filter_failed.disconnect(self._on_slm_filter_failed)
+            except Exception:
+                pass
+            self._current_slm_worker = None
+
+        if self._current_chat_worker is not None:
+            try:
+                self._current_chat_worker.abort()
+                self._current_chat_worker.token_streamed.disconnect(self._on_llm_token_streamed)
+                self._current_chat_worker.thinking_extracted.disconnect(self._on_llm_thinking_extracted)
+                self._current_chat_worker.memory_injected.disconnect(self._on_llm_memory_injected)
+                self._current_chat_worker.response_ready.disconnect(self._on_llm_response)
+                self._current_chat_worker.tool_call_requested.disconnect(self._on_tool_call_requested)
+                self._current_chat_worker.request_failed.disconnect(self._on_chat_failed)
+            except Exception:
+                pass
+            self._current_chat_worker = None
+
+        if self._current_research_worker is not None:
+            for cancel_name in ("abort", "cancel", "stop"):
+                cancel_fn = getattr(self._current_research_worker, cancel_name, None)
+                if callable(cancel_fn):
+                    try:
+                        cancel_fn()
+                    except Exception:
+                        pass
+            try:
+                self._current_research_worker.progress_updated.disconnect(self._on_deep_research_progress)
+                self._current_research_worker.research_completed.disconnect(self._on_deep_research_finished)
+                self._current_research_worker.research_failed.disconnect(self._on_deep_research_failed)
+            except Exception:
+                pass
+            self._current_research_worker = None
+
+        steps_snapshot: List[Dict[str, str]] = self._finalize_active_ai_steps(auto_collapse=True)
+        partial_text: str = str(self._streaming_text_buffer or "").strip()
+        self._clear_streaming_bubble()
+        self._turn_collected_image_paths = []
+
+        req_sid: str = self._active_request_session_id
+        viewing_same: bool = self._is_viewing_request_session()
+        self._active_request_session_id = ""
+
+        if partial_text and not self._is_remote_mode():
+            used_model: str = self._active_request_model or get_configured_main_model()
+            target_session = self._load_target_session_without_switching_view(req_sid)
+            assistant_record: Dict[str, Any] = {
+                "role": "assistant",
+                "model": used_model,
+                "content": partial_text,
+            }
+            if steps_snapshot:
+                assistant_record["ai_steps"] = steps_snapshot
+            target_session["messages"].append(assistant_record)
+            saved_idx: int = len(target_session["messages"]) - 1
+            chat_session_manager.save_session(target_session)
+            if viewing_same:
+                self._add_message_bubble(
+                    "assistant",
+                    partial_text,
+                    model_name=used_model,
+                    msg_index=saved_idx,
+                )
+
     def _on_user_submit(self) -> None:
         # Handles user command submission: always passes user prompts to Main LLM first (VLM/PDF act as LLM tools)
         if self._is_processing:
             return
+        self._user_stop_requested = False
 
         user_text: str = self.input_field.text().strip()
         has_images: bool = len(self._pending_images) > 0
@@ -3150,7 +3277,7 @@ class ChatOverlayWindow(QWidget):
 
         if self._is_remote_mode():
             self._is_processing = True
-            self.btn_send.setEnabled(False)
+            self._set_send_button_running(True)
             self._set_inline_processing_status(f"Running command on {self._target_machine_name} (encrypted RPC)...")
             remote_sess_id: str = ""
             if self._remote_state is not None:
@@ -3237,7 +3364,7 @@ class ChatOverlayWindow(QWidget):
                     break
 
         self._is_processing = True
-        self.btn_send.setEnabled(False)
+        self._set_send_button_running(True)
         self.lbl_slm_status.setText("Tier-1 SLM: Routing...")
         self.slm_status_dot.setStyleSheet("color: #f59e0b; font-size: 10px;")
         self._set_inline_processing_status(f"Tier-1 SLM routing ambiguous prompt ({router_model})...")
@@ -3266,7 +3393,7 @@ class ChatOverlayWindow(QWidget):
 
     def _execute_deep_research(self, topic: str) -> None:
         self._is_processing = True
-        self.btn_send.setEnabled(False)
+        self._set_send_button_running(True)
         if not self._active_request_session_id:
             self._active_request_session_id = str(
                 chat_session_manager.get_or_create_active_session().get("id", "")
@@ -3286,15 +3413,19 @@ class ChatOverlayWindow(QWidget):
         r_worker.start()
 
     def _on_deep_research_failed(self, err_msg: str) -> None:
+        if self._user_stop_requested:
+            return
         self._is_processing = False
-        self.btn_send.setEnabled(True)
+        self._set_send_button_running(False)
         self._set_inline_processing_status("")
         self._finalize_active_ai_steps(auto_collapse=True)
         self._on_chat_failed(err_msg or "Deep Research failed.")
 
     def _on_deep_research_finished(self, result: Dict[str, Any]) -> None:
+        if self._user_stop_requested:
+            return
         self._is_processing = False
-        self.btn_send.setEnabled(True)
+        self._set_send_button_running(False)
         self._set_inline_processing_status("")
 
         if str(result.get("status", "")).lower() != "success":
@@ -3350,10 +3481,11 @@ class ChatOverlayWindow(QWidget):
 
     def _execute_main_llm_with_filtered_tools(self, prompt: str, tool_names: List[str]) -> None:
         self._is_processing = True
-        self.btn_send.setEnabled(False)
+        self._set_send_button_running(True)
         self._tool_call_depth = 0
         self._executed_tools_in_turn = set()
         self._executed_call_signatures = set()
+        self._react_nudge_count = 0
         self._pending_turn_saved_memories = []
 
         if not self._active_request_session_id:
@@ -3500,7 +3632,7 @@ class ChatOverlayWindow(QWidget):
                 pass
 
     def _on_llm_token_streamed(self, delta: str) -> None:
-        if not delta:
+        if self._user_stop_requested or not delta:
             return
         self._streaming_text_buffer += str(delta)
         if not self._is_viewing_request_session():
@@ -3552,10 +3684,126 @@ class ChatOverlayWindow(QWidget):
 
         self._scroll_transcript_to_bottom(force=False)
 
+    def _maybe_continue_incomplete_react_turn(self, _draft_reply: str) -> bool:
+        # Forces unfulfilled multi-step tool requirements (e.g. analyze_image -> web_search) using isolated tool schemas & user-turn nudge
+        if self._react_nudge_count >= 1:
+            return False
+
+        settings: Dict[str, Any] = load_settings()
+        max_react_steps: int = max(1, min(25, int(settings.get("react_max_steps", 6) or 6)))
+        if self._tool_call_depth >= max_react_steps:
+            return False
+
+        active_session = self._load_target_session_without_switching_view(self._active_request_session_id)
+        session_msgs: List[Dict[str, Any]] = list(active_session.get("messages", []) or [])
+        has_any_image: bool = any(bool(m.get("image_paths")) for m in session_msgs)
+        prompt_low: str = str(self._last_submitted_user_prompt or "").strip().lower()
+        if not prompt_low:
+            return False
+
+        available_schemas: List[Dict[str, Any]] = tool_extractor.filter_schemas_by_names(
+            list(self._turn_tool_names)
+        )
+        available_names: Set[str] = {
+            str(s.get("function", {}).get("name", "")).strip()
+            for s in available_schemas
+            if isinstance(s, dict)
+        }
+
+        missing_tool: str = ""
+        nudge_user_msg: str = ""
+        step_detail: str = ""
+
+        # Case 1: Image is attached in session, but model tried to answer without calling analyze_image
+        if (
+            has_any_image
+            and "analyze_image" in available_names
+            and "analyze_image" not in self._executed_tools_in_turn
+        ):
+            missing_tool = "analyze_image"
+            step_detail = "Attached image was not inspected yet; forcing 'analyze_image' first."
+            nudge_user_msg = (
+                "You have not inspected the attached image yet. Call the 'analyze_image' tool right now on the "
+                "attached image path and ask for ALL visible text, account usernames/handles, names, and visual details."
+            )
+        # Case 2: Model ran analyze_image (or another step) and stopped without running requested web_search
+        elif (
+            "web_search" in available_names
+            and "web_search" not in self._executed_tools_in_turn
+            and (
+                bool(
+                    re.search(
+                        r"\b(?:online\s+search|web\s+search|search\s+online|look\s+up|google|find\s+online|check\s+online|search\s+for|search\s+about|based\s+on\s+the\s+account)\b",
+                        prompt_low,
+                    )
+                )
+                or ("analyze_image" in self._executed_tools_in_turn and bool(re.search(r"\bsearch\b", prompt_low)))
+            )
+        ):
+            missing_tool = "web_search"
+            step_detail = "User prompt requested an online search ('web_search'); forcing 'web_search' on the discovered account/subject."
+            nudge_user_msg = (
+                "Do not answer yet — you still need to perform the online search requested in the prompt. "
+                "Call the 'web_search' tool now using the account name, handle, or subject identified in the image "
+                "(for example, searching the handle/username and keywords from the user's question)."
+            )
+
+        if not missing_tool:
+            return False
+
+        focused_schemas: List[Dict[str, Any]] = tool_extractor.filter_schemas_by_names([missing_tool])
+        if not focused_schemas:
+            return False
+
+        self._react_nudge_count += 1
+        self._set_inline_processing_status(
+            f"ReAct Completeness Check: Running required '{missing_tool}' step..."
+        )
+        self._ensure_active_ai_steps_card(
+            f"🔎 ReAct Completeness Check ({missing_tool})",
+            step_detail,
+        )
+
+        # Do NOT append the premature draft answer so the model isn't anchored to repeating it
+        next_messages: List[Dict[str, Any]] = [
+            m
+            for m in session_msgs
+            if str(m.get("role", "")) not in ("memory_injection", "memory_saved")
+        ]
+        next_messages.append({"role": "user", "content": nudge_user_msg})
+
+        selected_model: str = self._active_request_model or get_configured_main_model(settings)
+        self._active_request_model = selected_model
+        worker = OllamaChatWorker(
+            messages=next_messages,
+            tools=focused_schemas,
+            host=str(settings.get("ollama_host", "127.0.0.1")),
+            port=int(settings.get("ollama_port", 11434)),
+            model_name=selected_model,
+            strict_tools_only=True,
+            parent=None,
+        )
+        self._register_worker(worker)
+        self._current_chat_worker = worker
+        worker.token_streamed.connect(self._on_llm_token_streamed)
+        worker.thinking_extracted.connect(self._on_llm_thinking_extracted)
+        worker.memory_injected.connect(self._on_llm_memory_injected)
+        worker.response_ready.connect(self._on_llm_response)
+        worker.tool_call_requested.connect(self._on_tool_call_requested)
+        worker.request_failed.connect(self._on_chat_failed)
+        worker.start()
+        return True
+
     def _on_llm_response(self, text: str) -> None:
         # Receives conversational reply, attaches web images, collapses AI Steps, and triggers SLM auto-rename
+        if self._user_stop_requested:
+            return
+        self._clear_streaming_bubble()
+        if self._maybe_continue_incomplete_react_turn(text):
+            return
+
         self._is_processing = False
-        self.btn_send.setEnabled(True)
+        self._set_send_button_running(False)
         self._set_inline_processing_status("")
 
         steps_snapshot: List[Dict[str, str]] = self._finalize_active_ai_steps(auto_collapse=True)
@@ -3618,6 +3866,8 @@ class ChatOverlayWindow(QWidget):
             )
 
     def _on_tool_call_requested(self, tool_name: str, arguments: Dict[str, Any]) -> None:
+        if self._user_stop_requested:
+            return
         self._clear_streaming_bubble()
         # Handles single or chained multi-step tool calls emitted by main LLM
         logger.info(f"LLM tool call requested: {tool_name} with arguments {arguments}")
@@ -3711,7 +3961,7 @@ class ChatOverlayWindow(QWidget):
 
             if current_tool_name == "exit_app" or result_data.get("action") == "exit_app":
                 self._is_processing = False
-                self.btn_send.setEnabled(True)
+                self._set_send_button_running(False)
                 self._set_inline_processing_status("")
                 self._finalize_active_ai_steps(auto_collapse=True)
                 self.app_exit_requested.emit()
@@ -3719,7 +3969,7 @@ class ChatOverlayWindow(QWidget):
 
             if current_tool_name == "restart_app" or result_data.get("action") == "restart_app":
                 self._is_processing = False
-                self.btn_send.setEnabled(True)
+                self._set_send_button_running(False)
                 self._set_inline_processing_status("")
                 self._finalize_active_ai_steps(auto_collapse=True)
                 self.app_restart_requested.emit()
@@ -3774,7 +4024,7 @@ class ChatOverlayWindow(QWidget):
         if not should_keep_overlay:
             logger.info(f"Tool '{tool_name}' has persist_chat=False. Hiding chat window.")
             self._is_processing = False
-            self.btn_send.setEnabled(True)
+            self._set_send_button_running(False)
             self._set_inline_processing_status("")
             self._finalize_active_ai_steps(auto_collapse=True)
             self.hide()
@@ -3826,8 +4076,10 @@ class ChatOverlayWindow(QWidget):
         worker.start()
 
     def _on_remote_chat_completed(self, ok: bool, resp: Dict[str, Any], error: str) -> None:
+        if self._user_stop_requested:
+            return
         self._is_processing = False
-        self.btn_send.setEnabled(True)
+        self._set_send_button_running(False)
         self._set_inline_processing_status("")
 
         if not ok or resp.get("status") != "success":
@@ -3972,9 +4224,11 @@ class ChatOverlayWindow(QWidget):
                 )
 
     def _on_chat_failed(self, error_msg: str) -> None:
+        if self._user_stop_requested:
+            return
         self._clear_streaming_bubble()
         self._is_processing = False
-        self.btn_send.setEnabled(True)
+        self._set_send_button_running(False)
         self._set_inline_processing_status("")
         self._finalize_active_ai_steps(auto_collapse=True)
         self._turn_collected_image_paths = []

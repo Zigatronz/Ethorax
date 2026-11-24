@@ -24,8 +24,8 @@
     "notification_sound_enabled": true,
     "chat_win_width": 1322,
     "chat_win_height": 892,
-    "chat_win_offset_x": 335,
-    "chat_win_offset_y": 67,
+    "chat_win_offset_x": 359,
+    "chat_win_offset_y": 46,
     "enabled_extensions": [
         "datetime",
         "discord_bot",

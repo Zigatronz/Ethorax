@@ -46,7 +46,8 @@ def build_contextual_system_prompt(
 
     if "analyze_image" in active_names:
         hints.append(
-            "When image paths are attached or referenced, call 'analyze_image' to inspect them."
+            "When image paths are attached or referenced, call 'analyze_image' FIRST. It automatically extracts BOTH "
+            "visual/illustration descriptions AND visible on-screen text/OCR (usernames, handles, captions, labels) so you can reason over both."
         )
     if "read_pdf" in active_names:
         hints.append(
@@ -80,8 +81,11 @@ def build_contextual_system_prompt(
         )
     if active_names - {"save_memory"}:
         hints.append(
-            "ReAct Loop Directive: Reason step-by-step and chain tool calls (for example, 'web_search' first, then 'fetch_webpage' on a discovered URL) until the user's request is fully answered. "
-            "If a tool returns an error or insufficient data, do NOT give up or ask the user to look it up manually—immediately recover by calling 'web_search' or trying an alternative query/tool."
+            "ReAct Loop & Requirement Completeness Directive: Before writing a final answer, break the user's prompt down into every distinct sub-requirement "
+            "(for example: [1] inspect an attached image/PDF for usernames, handles, names, or facts, THEN [2] run 'web_search' on the discovered account/entity, "
+            "THEN [3] call 'fetch_webpage' on a verified URL if deeper details are needed). Do NOT stop after a single tool call if another requested action "
+            "(such as an online search after inspecting an image) has not been executed yet. Verify that ALL parts of the user's request are satisfied before answering. "
+            "If a tool returns an error or insufficient data, immediately recover by calling 'web_search' or trying an alternative query/tool."
         )
     if "save_memory" in active_names:
         hints.append(
@@ -429,24 +433,36 @@ class OllamaChatWorker(QThread):
         port: int,
         model_name: str,
         keep_alive: str = "10m",
+        strict_tools_only: bool = False,
         parent: Optional[QObject] = None,
     ) -> None:
         super().__init__(parent)
         from core.tool_registry import ensure_save_memory_schema
 
         self.messages: List[Dict[str, Any]] = messages
-        self.tools: List[Dict[str, Any]] = ensure_save_memory_schema(list(tools) if tools else [])
+        raw_tools_list: List[Dict[str, Any]] = list(tools) if tools else []
+        self.tools: List[Dict[str, Any]] = (
+            raw_tools_list if strict_tools_only else ensure_save_memory_schema(raw_tools_list)
+        )
         self.host: str = host
         self.port: int = port
         self.model_name: str = model_name
         self.keep_alive: str = keep_alive
         self._is_aborted: bool = False
+        self._active_http_response: Any = None
         self.extra_tool_calls: List[Dict[str, Any]] = []
         self.committed_memory_result: Optional[Dict[str, Any]] = None
 
     def abort(self) -> None:
-        # Aborts the current network request
+        # Aborts the current network request and closes any active Ollama HTTP stream immediately
         self._is_aborted = True
+        resp_ref: Any = self._active_http_response
+        self._active_http_response = None
+        if resp_ref is not None:
+            try:
+                resp_ref.close()
+            except Exception:
+                pass
 
     def _consume_stream_or_json(self, response: Any, stream_mode: bool) -> Dict[str, Any]:
         if not stream_mode:
@@ -514,7 +530,11 @@ class OllamaChatWorker(QThread):
         )
         try:
             with urllib.request.urlopen(req, timeout=120.0) as response:
-                return self._consume_stream_or_json(response, stream_mode=stream_mode)
+                self._active_http_response = response
+                try:
+                    return self._consume_stream_or_json(response, stream_mode=stream_mode)
+                finally:
+                    self._active_http_response = None
         except urllib.error.HTTPError as http_err:
             if http_err.code == 400 and "think" in payload:
                 fallback_payload: Dict[str, Any] = dict(payload)
@@ -527,7 +547,11 @@ class OllamaChatWorker(QThread):
                     method="POST",
                 )
                 with urllib.request.urlopen(retry_req, timeout=120.0) as retry_resp:
-                    return self._consume_stream_or_json(retry_resp, stream_mode=stream_mode)
+                    self._active_http_response = retry_resp
+                    try:
+                        return self._consume_stream_or_json(retry_resp, stream_mode=stream_mode)
+                    finally:
+                        self._active_http_response = None
             raise
 
     def run(self) -> None:
@@ -731,14 +755,16 @@ class OllamaChatWorker(QThread):
                 if len(tool_calls) > 1:
                     self.extra_tool_calls = tool_calls[1:]
 
-                logger.info(f"LLM decided to call tool: '{func_name}' with args {func_args}")
-                self.tool_call_requested.emit(func_name, func_args)
+                if not self._is_aborted:
+                    logger.info(f"LLM decided to call tool: '{func_name}' with args {func_args}")
+                    self.tool_call_requested.emit(func_name, func_args)
             else:
                 if "<think>" in content and "</think>" in content:
                     think_end: int = content.rfind("</think>")
                     content = content[think_end + len("</think>"):].strip()
-                logger.debug(f"LLM generated textual response ({len(content)} chars): {content[:80]}...")
-                self.response_ready.emit(content)
+                if not self._is_aborted:
+                    logger.debug(f"LLM generated textual response ({len(content)} chars): {content[:80]}...")
+                    self.response_ready.emit(content)
 
         except urllib.error.URLError as url_err:
             logger.error(f"Ollama network error during chat request: {url_err}")
