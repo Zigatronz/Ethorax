@@ -74,10 +74,21 @@ class SingleInstanceGuard:
             logger.warning(f"Could not bind single-instance lock '{self.key}': {self.server.errorString()}")
 
     def release(self) -> None:
-        # Closes local socket server on clean application exit
+        # Closes local socket server and destroys pipe handle immediately on exit/restart
         if self.server is not None:
-            self.server.close()
-            QLocalServer.removeServer(self.key)
+            try:
+                self.server.close()
+            except Exception:
+                pass
+            try:
+                QLocalServer.removeServer(self.key)
+            except Exception:
+                pass
+            try:
+                self.server.deleteLater()
+            except Exception:
+                pass
+            self.server = None
 
 
 class SplashSpinnerWidget(QWidget):

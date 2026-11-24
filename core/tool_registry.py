@@ -53,6 +53,66 @@ def _resolve_io_path(raw_path: str) -> Path:
     return (BASE_DIR / expanded).resolve()
 
 
+ALWAYS_ACTIVE_HIDDEN_TOOLS: Tuple[str, ...] = ("save_memory",)
+
+SAVE_MEMORY_TOOL_SCHEMA: Dict[str, Any] = {
+    "type": "function",
+    "function": {
+        "name": "save_memory",
+        "description": (
+            "Save or update a durable personal fact, correction, specialization, preference, project/creation detail, "
+            "or anything the user asks you to remember (including 'remember that...' / 'make sure you remember...' "
+            "referring to earlier conversation turns). Always call this even if related background info already exists, "
+            "because MemoryEngine automatically merges updates."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "summary": {
+                    "type": "string",
+                    "description": "Concise third-person title under 90 characters starting with 'User' (e.g. 'User specializes in Data Science and AI').",
+                },
+                "content": {
+                    "type": "string",
+                    "description": "Complete self-contained third-person fact(s) starting with 'User'.",
+                },
+                "tags": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "1 to 4 lowercase category tags (e.g. ['education', 'ai', 'ethorax']).",
+                },
+            },
+            "required": ["summary", "content"],
+        },
+    },
+}
+
+
+def is_hidden_always_active_tool(tool_name: str) -> bool:
+    return str(tool_name or "").strip() in ALWAYS_ACTIVE_HIDDEN_TOOLS
+
+
+def filter_visible_tool_names(tool_names: List[str]) -> List[str]:
+    return [
+        str(name).strip()
+        for name in (tool_names or [])
+        if str(name).strip() and str(name).strip() not in ALWAYS_ACTIVE_HIDDEN_TOOLS
+    ]
+
+
+def ensure_save_memory_schema(schemas: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    # Places save_memory first so it receives primary tool-selection attention
+    others: List[Dict[str, Any]] = []
+    for item in (schemas or []):
+        if not isinstance(item, dict):
+            continue
+        fn_name: str = str((item.get("function") or {}).get("name", "")).strip()
+        if fn_name == "save_memory":
+            continue
+        others.append(item)
+    return [SAVE_MEMORY_TOOL_SCHEMA] + others
+
+
 class ToolRegistry:
     # Unified metadata-driven registry for core tools and dynamically loaded extension tools
     def __init__(self) -> None:
@@ -135,34 +195,31 @@ class ToolRegistry:
         return results
 
     def get_all_tool_metadata(self, force_refresh: bool = False) -> List[Dict[str, Any]]:
-        # Aggregates core tool definitions and enabled extension tool definitions with group metadata intact
-        if not force_refresh and self._cached_metadata is not None:
-            return [dict(item) for item in self._cached_metadata]
+        # Aggregates core + enabled extension tool metadata and filters dynamic runtime requirements live
+        if force_refresh or self._cached_metadata is None:
+            raw_combined: List[Dict[str, Any]] = []
+            for raw_core in self._load_raw_core_tools():
+                item: Dict[str, Any] = dict(raw_core)
+                t_name: str = str(item.get("function", {}).get("name", "")).strip()
+                if not str(item.get("group", "")).strip() and t_name:
+                    item["group"] = f"core:{t_name}"
+                raw_combined.append(item)
 
-        combined: List[Dict[str, Any]] = []
-        for raw_core in self.get_core_tool_schemas(include_metadata=True):
-            item: Dict[str, Any] = dict(raw_core)
-            t_name: str = str(item.get("function", {}).get("name", "")).strip()
-            if not str(item.get("group", "")).strip() and t_name:
-                item["group"] = f"core:{t_name}"
-            combined.append(item)
+            enabled_exts: Dict[str, Dict[str, Any]] = extension_manager.get_enabled_extensions()
+            for ext_id, manifest in enabled_exts.items():
+                ext_group: str = f"ext:{ext_id}"
+                for raw_tool in list(manifest.get("tools", []) or []):
+                    if not isinstance(raw_tool, dict):
+                        continue
+                    if "function" in raw_tool and "name" in raw_tool["function"]:
+                        ext_item: Dict[str, Any] = dict(raw_tool)
+                        if not str(ext_item.get("group", "")).strip():
+                            ext_item["group"] = ext_group
+                        raw_combined.append(ext_item)
 
-        enabled_exts: Dict[str, Dict[str, Any]] = extension_manager.get_enabled_extensions()
-        for ext_id, manifest in enabled_exts.items():
-            ext_group: str = f"ext:{ext_id}"
-            for raw_tool in list(manifest.get("tools", []) or []):
-                if not isinstance(raw_tool, dict):
-                    continue
-                if not self._requirements_satisfied(raw_tool):
-                    continue
-                if "function" in raw_tool and "name" in raw_tool["function"]:
-                    ext_item: Dict[str, Any] = dict(raw_tool)
-                    if not str(ext_item.get("group", "")).strip():
-                        ext_item["group"] = ext_group
-                    combined.append(ext_item)
+            self._cached_metadata = [dict(item) for item in raw_combined]
 
-        self._cached_metadata = [dict(item) for item in combined]
-        return combined
+        return [dict(item) for item in self._cached_metadata if self._requirements_satisfied(item)]
 
     def get_all_tool_schemas(self) -> List[Dict[str, Any]]:
         # Aggregates clean Ollama-ready schemas across core tools and enabled extensions

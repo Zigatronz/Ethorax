@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPushButton,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -90,6 +91,8 @@ class ActiveToolsBar(QFrame):
         self._last_layout_width: int = -1
 
         self.setObjectName("activeToolsBar")
+        self.setMinimumWidth(0)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         self.setStyleSheet(
             """
             QFrame#activeToolsBar {
@@ -105,6 +108,8 @@ class ActiveToolsBar(QFrame):
         outer.setSpacing(6)
 
         self.btn_toggle: QPushButton = QPushButton()
+        self.btn_toggle.setMinimumWidth(0)
+        self.btn_toggle.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.btn_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_toggle.setStyleSheet(
             """

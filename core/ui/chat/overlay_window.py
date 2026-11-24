@@ -72,6 +72,13 @@ from core.settings import (
     settings_notifier,
     update_setting,
 )
+from core.memory import (
+    MemoryExtractWorker,
+    collect_injection_for_prompt,
+    get_all_memory_entries,
+    match_memory_candidates,
+    should_attempt_memory_extraction,
+)
 from core.tool_registry import tool_registry
 from core.toolextractor import SLMFilterWorker, ToolPruneWorker, tool_extractor
 from core.ui.chat.input_bar import (
@@ -126,10 +133,17 @@ class ChatOverlayWindow(QWidget):
         self._running_workers: Set[QThread] = set()
         self._candidate_tool_names: List[str] = []
         self._last_preview_tools: List[str] = []
+        self._memory_candidates: List[Dict[str, Any]] = []
+        self._session_injected_memories: Dict[str, str] = {}
         self._session_active_tools: List[str] = []
         self._turn_tool_names: List[str] = []
+        self._pending_turn_saved_memories: List[Dict[str, Any]] = []
         self._current_prune_worker: Optional[ToolPruneWorker] = None
+        self._current_mem_extract_worker: Optional[MemoryExtractWorker] = None
+        self._last_submitted_user_prompt: str = ""
         self._latest_user_widget: Optional[QWidget] = None
+        self._assistant_bubbles: List[MarkdownBubbleView] = []
+        self._user_bubbles: List[Tuple[QWidget, QLabel]] = []
 
         self._scroll_timer: QTimer = QTimer(self)
         self._scroll_timer.setSingleShot(True)
@@ -153,8 +167,10 @@ class ChatOverlayWindow(QWidget):
         self._streaming_wrapper: Optional[QWidget] = None
         self._streaming_text_buffer: str = ""
         self._active_request_model: str = ""
+        self._active_request_session_id: str = ""
         self._tool_call_depth: int = 0
         self._executed_tools_in_turn: Set[str] = set()
+        self._executed_call_signatures: Set[str] = set()
 
         # Remote Mesh machine control state ("local" or paired peer node_id)
         self._target_machine_id: str = "local"
@@ -176,6 +192,7 @@ class ChatOverlayWindow(QWidget):
         self._init_ui()
         self.installEventFilter(self)
         self.input_field.installEventFilter(self)
+        self.transcript_scroll.viewport().installEventFilter(self)
 
         # Window-wide Escape shortcut hides the Chat UI cleanly from any focused child widget
         self._esc_shortcut: QShortcut = QShortcut(QKeySequence(Qt.Key.Key_Escape), self)
@@ -194,6 +211,24 @@ class ChatOverlayWindow(QWidget):
         settings_notifier.all_settings_reloaded.connect(self._on_settings_saved)
         mesh_manager.peers_updated.connect(self._refresh_machine_dropdown)
         mesh_manager.remote_sessions_changed.connect(self._on_remote_sessions_changed)
+
+    def _is_viewing_request_session(self) -> bool:
+        req_sid: str = str(self._active_request_session_id or "").strip()
+        if not req_sid:
+            return True
+        cur_sid: str = str(chat_session_manager.active_session_id or "").strip()
+        return cur_sid == req_sid
+
+    def _load_target_session_without_switching_view(self, target_session_id: str) -> Dict[str, Any]:
+        clean_target: str = str(target_session_id or "").strip()
+        prev_active_id: Optional[str] = chat_session_manager.active_session_id
+        if clean_target:
+            loaded: Optional[Dict[str, Any]] = chat_session_manager.load_session(clean_target)
+            if prev_active_id and prev_active_id != clean_target:
+                chat_session_manager.active_session_id = prev_active_id
+            if loaded is not None:
+                return loaded
+        return chat_session_manager.get_or_create_active_session()
 
     def _is_worker_running(self, worker: Optional[QThread]) -> bool:
         # Safely checks if a QThread wrapper still points to a live C++ object that is currently running
@@ -217,6 +252,8 @@ class ChatOverlayWindow(QWidget):
                 self._current_research_worker = None
             if self._current_prune_worker is worker:
                 self._current_prune_worker = None
+            if self._current_mem_extract_worker is worker:
+                self._current_mem_extract_worker = None
             self._running_workers.discard(worker)
             try:
                 worker.deleteLater()
@@ -270,6 +307,13 @@ class ChatOverlayWindow(QWidget):
 
         outer_layout.addWidget(self.card_container)
 
+
+        # ETHORAX_INITIAL_FILTER_SEED
+        try:
+            self._update_tool_pills(list(getattr(self, "_session_active_tools", []) or []))
+            self._refresh_memory_candidates_ui()
+        except Exception:
+            pass
     def _restore_window_geometry(self) -> None:
         # Restores remembered size and screen-relative position onto the monitor containing the cursor
         settings: Dict[str, Any] = load_settings()
@@ -473,9 +517,10 @@ class ChatOverlayWindow(QWidget):
         header_box.setSpacing(8)
 
         self.lbl_session_title: QLabel = QLabel("Active Session")
+        self.lbl_session_title.setMinimumWidth(0)
+        self.lbl_session_title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.lbl_session_title.setStyleSheet("font-size: 15px; font-weight: 700; color: #f8fafc;")
-        header_box.addWidget(self.lbl_session_title)
-        header_box.addStretch()
+        header_box.addWidget(self.lbl_session_title, 1)
 
         model_tag_lbl: QLabel = QLabel("Model:")
         model_tag_lbl.setStyleSheet("color: #94a3b8; font-size: 11px; font-weight: 600;")
@@ -484,7 +529,8 @@ class ChatOverlayWindow(QWidget):
         self.combo_main_model: QComboBox = QComboBox()
         self.combo_main_model.setCursor(Qt.CursorShape.PointingHandCursor)
         self.combo_main_model.setToolTip("Quick-pick active Ollama model (populated dynamically from Ollama)")
-        self.combo_main_model.setMinimumWidth(155)
+        self.combo_main_model.setMinimumWidth(115)
+        self.combo_main_model.setMaximumWidth(230)
         self.combo_main_model.setStyleSheet(
             """
             QComboBox {
@@ -568,6 +614,8 @@ class ChatOverlayWindow(QWidget):
         input_box.addWidget(self.btn_plus_menu)
 
         self.input_field: ChatPromptInput = ChatPromptInput()
+        self.input_field.setMinimumWidth(0)
+        self.input_field.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.input_field.setPlaceholderText("Ask AI, paste/drop an image or PDF, or type a command...")
         self.input_field.setStyleSheet(
             """
@@ -671,34 +719,86 @@ class ChatOverlayWindow(QWidget):
         self.tools_scroll.setWidget(self.tools_widget)
         layout.addWidget(self.tools_scroll, 1)
 
-        slm_footer_box: QFrame = QFrame()
-        slm_footer_box.setObjectName("slmFooterBox")
-        slm_footer_box.setStyleSheet(
-            "QFrame#slmFooterBox { border-top: 1px solid rgba(255, 255, 255, 0.08); padding-top: 8px; background: transparent; }"
-        )
-        slm_footer_layout: QVBoxLayout = QVBoxLayout(slm_footer_box)
-        slm_footer_layout.setContentsMargins(2, 4, 2, 2)
-        slm_footer_layout.setSpacing(3)
-
-        status_row: QHBoxLayout = QHBoxLayout()
-        status_row.setSpacing(6)
-
+        # Tool Filtering Status Block (positioned directly above Memory Candidates)
+        tool_status_row: QHBoxLayout = QHBoxLayout()
+        tool_status_row.setContentsMargins(0, 4, 0, 0)
+        tool_status_row.setSpacing(6)
         self.slm_status_dot: QLabel = QLabel("●")
-        self.slm_status_dot.setStyleSheet("color: #10b981; font-size: 10px;")
-        status_row.addWidget(self.slm_status_dot)
-
+        self.slm_status_dot.setStyleSheet("color: #10b981; font-size: 10px; background: transparent;")
+        tool_status_row.addWidget(self.slm_status_dot)
         self.lbl_slm_status: QLabel = QLabel("Tool Filtering: Ready")
-        self.lbl_slm_status.setStyleSheet("color: #cbd5e1; font-size: 11px; font-weight: 600;")
-        status_row.addWidget(self.lbl_slm_status)
-        status_row.addStretch()
-
-        slm_footer_layout.addLayout(status_row)
+        self.lbl_slm_status.setStyleSheet(
+            "color: #cbd5e1; font-size: 11px; font-weight: 600; background: transparent;"
+        )
+        tool_status_row.addWidget(self.lbl_slm_status)
+        tool_status_row.addStretch()
+        layout.addLayout(tool_status_row)
 
         self.lbl_slm_keepalive: QLabel = QLabel(self._format_routing_status_summary())
         self.lbl_slm_keepalive.setStyleSheet("color: #64748b; font-size: 10px; font-family: monospace;")
-        slm_footer_layout.addWidget(self.lbl_slm_keepalive)
+        layout.addWidget(self.lbl_slm_keepalive)
 
-        layout.addWidget(slm_footer_box)
+        tool_mem_divider: QFrame = QFrame()
+        tool_mem_divider.setFrameShape(QFrame.Shape.HLine)
+        tool_mem_divider.setFixedHeight(1)
+        tool_mem_divider.setStyleSheet("background-color: rgba(255, 255, 255, 0.08); border: none;")
+        layout.addWidget(tool_mem_divider)
+
+        # Memory Candidates Section (mirrors Tool Filtering Candidates layout & status)
+        mem_hdr_row: QHBoxLayout = QHBoxLayout()
+        mem_hdr_row.setContentsMargins(0, 2, 0, 0)
+        self.lbl_mem_candidates_title: QLabel = QLabel("Memory Candidates")
+        self.lbl_mem_candidates_title.setStyleSheet(
+            "font-size: 13px; font-weight: 700; color: #94a3b8; background: transparent;"
+        )
+        mem_hdr_row.addWidget(self.lbl_mem_candidates_title)
+        mem_hdr_row.addStretch()
+        self.lbl_mem_count: QLabel = QLabel("0/0")
+        self.lbl_mem_count.setStyleSheet(
+            "color: #38bdf8; font-size: 10px; font-family: monospace; font-weight: 700; background: transparent;"
+        )
+        mem_hdr_row.addWidget(self.lbl_mem_count)
+        layout.addLayout(mem_hdr_row)
+
+        self.lbl_mem_filter_info: QLabel = QLabel("Memory Filter: Dynamic Index")
+        self.lbl_mem_filter_info.setStyleSheet("font-size: 10px; color: #64748b; font-family: monospace;")
+        layout.addWidget(self.lbl_mem_filter_info)
+
+        self.mem_scroll: QScrollArea = QScrollArea()
+        self._configure_transparent_scroll_area(self.mem_scroll)
+
+        self.mem_container: QWidget = QWidget()
+        self.mem_container.setObjectName("memContainer")
+        self.mem_container.setAutoFillBackground(False)
+        self.mem_container.setStyleSheet("background: transparent; background-color: transparent;")
+        self.mem_layout: QVBoxLayout = QVBoxLayout(self.mem_container)
+        self.mem_layout.setContentsMargins(0, 0, 2, 0)
+        self.mem_layout.setSpacing(4)
+        self.mem_layout.addStretch()
+
+        self.mem_scroll.setWidget(self.mem_container)
+        layout.addWidget(self.mem_scroll, 1)
+
+        # Memory Filtering Status Block (mirrors Tool Filtering status block)
+        mem_status_row: QHBoxLayout = QHBoxLayout()
+        mem_status_row.setContentsMargins(0, 4, 0, 0)
+        mem_status_row.setSpacing(6)
+        self.mem_status_dot: QLabel = QLabel("●")
+        self.mem_status_dot.setStyleSheet("color: #38bdf8; font-size: 10px; background: transparent;")
+        mem_status_row.addWidget(self.mem_status_dot)
+        self.lbl_mem_status: QLabel = QLabel("Memory Filter: Ready")
+        self.lbl_mem_status.setStyleSheet(
+            "color: #cbd5e1; font-size: 11px; font-weight: 600; background: transparent;"
+        )
+        mem_status_row.addWidget(self.lbl_mem_status)
+        mem_status_row.addStretch()
+        layout.addLayout(mem_status_row)
+
+        self.lbl_mem_substatus: QLabel = QLabel("Dynamic Memory Injection · Session Deduplicated")
+        self.lbl_mem_substatus.setStyleSheet(
+            "color: #64748b; font-size: 10px; font-family: monospace; background: transparent;"
+        )
+        layout.addWidget(self.lbl_mem_substatus)
 
         mesh_divider: QFrame = QFrame()
         mesh_divider.setFrameShape(QFrame.Shape.HLine)
@@ -808,7 +908,6 @@ class ChatOverlayWindow(QWidget):
         layout.addWidget(self.mesh_ctrl_box)
 
         return pane
-
     def _resolve_active_display_model(self) -> str:
         # Resolves the currently active model name dynamically for Local or Remote mode
         if self._is_remote_mode() and self._remote_state is not None:
@@ -889,6 +988,7 @@ class ChatOverlayWindow(QWidget):
         self._render_transcript(session_data)
 
         self._refresh_session_list()
+        self._refresh_memory_candidates_ui()
 
     def refresh_active_view(self) -> None:
         # Refreshes both the Center Pane transcript and Left Pane sessions list from disk or remote peer
@@ -1134,6 +1234,7 @@ class ChatOverlayWindow(QWidget):
             self._target_machine_name = mesh_manager.get_node_identity()[1]
             self._remote_state = None
             self.combo_main_model.setEnabled(True)
+            self._memory_candidates = []
             self._update_machine_status_label()
             self._load_initial_session()
             self.on_searxng_status_changed(searxng_manager.is_available(), searxng_manager.get_active_url())
@@ -1188,9 +1289,12 @@ class ChatOverlayWindow(QWidget):
         self.lbl_slm_model_info.setText(f"Remote Filter: {remote_filter}")
 
         active_sess: Dict[str, Any] = dict(resp.get("active_session", {}))
+        self._session_injected_memories = dict(active_sess.get('injected_memories') or {})
+        self._memory_candidates = []
         self._render_transcript(active_sess)
         self._refresh_session_list()
         self._update_tool_pills([])
+        self._refresh_memory_candidates_ui()
 
     def _refresh_session_list(self) -> None:
         # Clears and re-populates the Left Pane session list with full width matching '+ New Chat'
@@ -1477,9 +1581,12 @@ class ChatOverlayWindow(QWidget):
                 list(session_data.get("active_tools", []) or [])
             )
             self._candidate_tool_names = []
+            self._session_injected_memories = dict(session_data.get('injected_memories') or {})
+            self._memory_candidates = []
             self._render_transcript(session_data)
             self._refresh_session_list()
             self._update_tool_pills([])
+            self._refresh_memory_candidates_ui()
 
     def _create_new_session(self) -> None:
         # Creates a new conversation on Local or Remote machine and renders it
@@ -1508,18 +1615,60 @@ class ChatOverlayWindow(QWidget):
             return
 
         new_data: Dict[str, Any] = chat_session_manager.create_new_session()
+        self._session_injected_memories = {}
+        self._memory_candidates = []
         self._session_active_tools = []
         self._candidate_tool_names = []
         self._render_transcript(new_data)
         self._refresh_session_list()
         self._update_tool_pills([])
+        self._refresh_memory_candidates_ui()
         self.input_field.clear()
         self.input_field.setFocus()
 
+    def _get_transcript_usable_width(self) -> int:
+        if hasattr(self, "transcript_scroll") and self.transcript_scroll.viewport() is not None:
+            vp_w: int = int(self.transcript_scroll.viewport().width())
+            if vp_w > 60:
+                return max(220, vp_w - 16)
+        pane_w: int = int(self.center_pane.width()) if hasattr(self, "center_pane") else 640
+        return max(220, pane_w - 56)
+
     def _compute_assistant_bubble_max_width(self) -> int:
-        # Computes responsive Markdown bubble max-width based on current center pane width
-        pane_w: int = self.center_pane.width() if hasattr(self, "center_pane") else 640
-        return max(420, min(860, int(pane_w * 0.84)))
+        # Computes responsive Markdown bubble max-width fitted strictly inside the transcript viewport
+        usable_w: int = self._get_transcript_usable_width()
+        return max(200, int(usable_w * 0.94))
+
+    def _compute_user_bubble_max_width(self) -> int:
+        # Computes responsive user bubble max-width fitted strictly inside the transcript viewport
+        usable_w: int = self._get_transcript_usable_width()
+        return max(180, int(usable_w * 0.82))
+
+    def _reflow_transcript_bubbles(self) -> None:
+        # Dynamically updates all existing user and assistant bubbles when the chat window is resized
+        a_max: int = self._compute_assistant_bubble_max_width()
+        u_max: int = self._compute_user_bubble_max_width()
+
+        alive_assistant: List[MarkdownBubbleView] = []
+        for md_b in self._assistant_bubbles:
+            try:
+                md_b.set_max_bubble_width(a_max)
+                alive_assistant.append(md_b)
+            except RuntimeError:
+                continue
+        self._assistant_bubbles = alive_assistant
+
+        alive_user: List[Tuple[QWidget, QLabel]] = []
+        for wrapper, lbl in self._user_bubbles:
+            try:
+                wrapper.setMaximumWidth(u_max)
+                lbl.setMaximumWidth(u_max)
+                lbl.updateGeometry()
+                wrapper.updateGeometry()
+                alive_user.append((wrapper, lbl))
+            except RuntimeError:
+                continue
+        self._user_bubbles = alive_user
 
     def _render_transcript(self, session_data: Dict[str, Any]) -> None:
         # Recursively clears previous widgets and renders clean messages in the Center Pane
@@ -1528,9 +1677,12 @@ class ChatOverlayWindow(QWidget):
         self._active_ai_steps_card = None
         self._active_tools_bar = None
         self._latest_user_widget = None
+        self._assistant_bubbles.clear()
+        self._user_bubbles.clear()
         self._streaming_bubble = None
         self._streaming_wrapper = None
-        self._streaming_text_buffer = ""
+        if not self._is_processing:
+            self._streaming_text_buffer = ""
 
         clear_layout(self.transcript_layout)
         self.transcript_layout.addStretch()
@@ -1563,7 +1715,7 @@ class ChatOverlayWindow(QWidget):
 
             if role == "assistant" and not content.strip() and msg.get("tool_calls"):
                 continue
-            if role == "tool" and idx in covered_tool_indices:
+            if role == "tool" and (idx in covered_tool_indices or tool_name == "save_memory"):
                 continue
 
             if role == "assistant" and msg_ai_steps:
@@ -1575,6 +1727,22 @@ class ChatOverlayWindow(QWidget):
                     initially_expanded=False,
                 )
                 self.transcript_layout.insertWidget(insert_idx, steps_card)
+
+            if role == "memory_injection":
+                self._append_collapsed_memory_card(
+                    titles=list(msg.get("titles", []) or []),
+                    formatted_block=content,
+                    persist=False,
+                )
+                continue
+
+            if role == "memory_saved":
+                saved_title: str = str(msg.get("title") or f"Memory Saved: {msg.get('summary', 'Memory')}").strip()
+                self._append_saved_memory_feedback_card(
+                    title=saved_title,
+                    formatted_block=content,
+                )
+                continue
 
             if role in ("user", "assistant", "system", "tool"):
                 self._add_message_bubble(
@@ -1629,15 +1797,19 @@ class ChatOverlayWindow(QWidget):
 
     def _insert_active_tools_bar(self, tool_names: List[str]) -> ActiveToolsBar:
         # Inserts a default-collapsed horizontal ActiveToolsBar right below the user message
+        from core.tool_registry import filter_visible_tool_names
+
         tail_offset: int = 2 if self._inline_status_widget is not None else 1
         insert_idx: int = max(0, self.transcript_layout.count() - tail_offset)
-        bar: ActiveToolsBar = ActiveToolsBar(tool_names)
+        bar: ActiveToolsBar = ActiveToolsBar(filter_visible_tool_names(tool_names))
         self.transcript_layout.insertWidget(insert_idx, bar)
         self._scroll_transcript_to_bottom()
         return bar
 
-    def _ensure_active_ai_steps_card(self, title: str = "", detail: str = "") -> AIStepsCard:
+    def _ensure_active_ai_steps_card(self, title: str = "", detail: str = "") -> Optional[AIStepsCard]:
         # Creates or appends to the live auto-expanded AIStepsCard for the current AI turn
+        if not self._is_viewing_request_session():
+            return None
         if self._active_ai_steps_card is None:
             tail_offset: int = 2 if self._inline_status_widget is not None else 1
             insert_idx: int = max(0, self.transcript_layout.count() - tail_offset)
@@ -1694,6 +1866,10 @@ class ChatOverlayWindow(QWidget):
             )
             return
 
+        if isinstance(self._session_injected_memories, dict) and self._session_injected_memories:
+            branched["injected_memories"] = dict(self._session_injected_memories)
+            chat_session_manager.save_session(branched)
+
         self._session_active_tools = tool_extractor.expand_tool_groups(
             list(branched.get("active_tools", []) or [])
         )
@@ -1716,6 +1892,9 @@ class ChatOverlayWindow(QWidget):
                 self._inline_status_widget.setParent(None)
                 self._inline_status_widget.deleteLater()
                 self._inline_status_widget = None
+            return
+
+        if not self._is_viewing_request_session():
             return
 
         model_label: str = self._resolve_active_display_model()
@@ -1750,6 +1929,9 @@ class ChatOverlayWindow(QWidget):
 
             text_lbl: QLabel = QLabel(status_text)
             text_lbl.setObjectName("inlineStatusText")
+            text_lbl.setMinimumWidth(0)
+            text_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+            text_lbl.setWordWrap(True)
             text_lbl.setStyleSheet("color: #e2e8f0; font-size: 12px; font-style: italic;")
             card_layout.addWidget(text_lbl, 1)
 
@@ -1865,23 +2047,30 @@ class ChatOverlayWindow(QWidget):
                     pdf_row.addWidget(pdf_badge)
                 msg_vbox.addLayout(pdf_row)
 
+            u_max_w: int = self._compute_user_bubble_max_width()
+            msg_wrapper.setMaximumWidth(u_max_w)
             bubble: QLabel = QLabel(content)
             bubble.setWordWrap(True)
+            bubble.setMinimumWidth(0)
+            bubble.setMaximumWidth(u_max_w)
+            bubble.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
             bubble.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
             bubble.setStyleSheet(
                 "background-color: #0284c7; color: #ffffff; border: none; "
-                "border-radius: 12px; padding: 10px 14px; font-size: 13px; max-width: 520px;"
+                "border-radius: 12px; padding: 10px 14px; font-size: 13px;"
             )
             msg_vbox.addWidget(bubble)
             row_layout.addStretch()
             row_layout.addWidget(msg_wrapper)
             self._latest_user_widget = msg_wrapper
+            self._user_bubbles.append((msg_wrapper, bubble))
         else:
             md_bubble: MarkdownBubbleView = MarkdownBubbleView(
                 content,
                 max_width=self._compute_assistant_bubble_max_width(),
             )
             msg_vbox.addWidget(md_bubble)
+            self._assistant_bubbles.append(md_bubble)
 
             # Render Deep Research, search_web_images, or Markdown-fetched images as clickable thumbnails
             if image_paths:
@@ -2335,9 +2524,11 @@ class ChatOverlayWindow(QWidget):
         if not clean_text:
             self._candidate_tool_names = []
             self._last_preview_tools = []
-            self.lbl_slm_status.setText("Tiered Routing: Ready")
+            self._memory_candidates = []
+            self.lbl_slm_status.setText("Tool Filtering: Ready")
             self.slm_status_dot.setStyleSheet("color: #10b981; font-size: 10px;")
             self._update_tool_pills([])
+            self._refresh_memory_candidates_ui()
             return
 
         settings: Dict[str, Any] = load_settings()
@@ -2352,6 +2543,13 @@ class ChatOverlayWindow(QWidget):
             return
         if self._is_remote_mode():
             self._trigger_slm_filter()
+            rem_cands: List[Dict[str, Any]] = match_memory_candidates(
+                clean_text,
+                limit=6,
+                entries_override=self._get_active_machine_memory_entries(),
+            )
+            self._memory_candidates = rem_cands
+            self._refresh_memory_candidates_ui(rem_cands)
             return
 
         tier0: Dict[str, Any] = tool_extractor.evaluate_tier0_routing(clean_text)
@@ -2373,12 +2571,22 @@ class ChatOverlayWindow(QWidget):
             self._last_preview_tools = list(preview_tools)
             self._update_tool_pills(preview_tools)
 
+        mem_cands: List[Dict[str, Any]] = match_memory_candidates(
+            clean_text,
+            limit=6,
+            entries_override=self._get_active_machine_memory_entries(),
+        )
+        self._memory_candidates = mem_cands
+        self._refresh_memory_candidates_ui(mem_cands)
+
     def _on_debounce_timer_timeout(self) -> None:
         clean_text: str = self.input_field.text().strip()
         if not clean_text:
             self._candidate_tool_names = []
             self._last_preview_tools = []
+            self._memory_candidates = []
             self._update_tool_pills([])
+            self._refresh_memory_candidates_ui([])
             return
         self._run_tier0_preview(clean_text)
 
@@ -2480,15 +2688,278 @@ class ChatOverlayWindow(QWidget):
             self._pending_user_prompt = None
             self._execute_main_llm_with_filtered_tools(prompt, [])
 
-    def _update_tool_pills(self, active_tool_names: List[str]) -> None:
-        # Renders compact tool items in the Right Pane without transient HWND flashes
-        if not self.isVisible():
-            self._tools_dirty = True
+    def _get_active_machine_memory_entries(self) -> List[Dict[str, Any]]:
+        if self._is_remote_mode() and self._remote_state is not None:
+            return list(self._remote_state.get("memories", []) or [])
+        return get_all_memory_entries()
+
+    def _refresh_memory_candidates_ui(self, candidates: Optional[List[Dict[str, Any]]] = None) -> None:
+        if not hasattr(self, "mem_layout"):
             return
+        all_entries: List[Dict[str, Any]] = self._get_active_machine_memory_entries()
+        is_querying: bool = bool(self.input_field.text().strip()) if hasattr(self, "input_field") else False
+
+        matched_ids: Set[str] = set()
+        if candidates is not None:
+            for c in candidates:
+                c_id = str(c.get("_mem_id") or c.get("id") or "").strip()
+                if c_id:
+                    matched_ids.add(c_id)
+        elif self._memory_candidates:
+            for c in self._memory_candidates:
+                c_id = str(c.get("_mem_id") or c.get("id") or "").strip()
+                if c_id:
+                    matched_ids.add(c_id)
+
+        items: List[Dict[str, Any]] = []
+        for idx, mem in enumerate(all_entries):
+            mid: str = str(mem.get("_mem_id") or mem.get("id") or f"mem_{idx}").strip()
+            tier1_title: str = str(
+                mem.get("summary")
+                or mem.get("_mem_title")
+                or mem.get("title")
+                or "Untitled Memory"
+            ).strip()
+            body: str = str(mem.get("_mem_content") or mem.get("content") or "").strip()
+            tags_list: List[str] = [str(t).strip() for t in list(mem.get("tags", []) or []) if str(t).strip()]
+            desc_text: str = body if body and body != tier1_title else (", ".join(f"#{t}" for t in tags_list) or tier1_title)
+
+            item_copy: Dict[str, Any] = dict(mem)
+            item_copy["_mem_id"] = mid
+            item_copy["_mem_title"] = tier1_title
+            item_copy["_mem_content"] = desc_text
+            item_copy["_mem_sig"] = str(mem.get("_mem_sig", ""))
+            items.append(item_copy)
+
+        # Sort injected first, then matched candidates, then passive/idle memories (matching tool list order)
+        def _sort_key(m: Dict[str, Any]) -> Tuple[int, str]:
+            m_id = str(m.get("_mem_id", ""))
+            m_sig = str(m.get("_mem_sig", ""))
+            is_inj = bool(m_id and m_id in self._session_injected_memories and (not m_sig or self._session_injected_memories.get(m_id) == m_sig))
+            is_cand = m_id in matched_ids
+            rank = 0 if (is_inj or is_cand) else 1
+            return (rank, str(m.get("_mem_title", "")).lower())
+
+        items.sort(key=_sort_key)
+
+        self.mem_container.setUpdatesEnabled(False)
+        try:
+            clear_layout(self.mem_layout)
+
+            active_mem_count: int = 0
+            for item in items:
+                mid = str(item.get("_mem_id", ""))
+                sig = str(item.get("_mem_sig", ""))
+                is_injected: bool = bool(
+                    mid
+                    and mid in self._session_injected_memories
+                    and (not sig or self._session_injected_memories.get(mid) == sig)
+                )
+                is_candidate: bool = is_querying and (mid in matched_ids)
+                is_highlighted: bool = is_injected or is_candidate
+                if is_highlighted:
+                    active_mem_count += 1
+
+                title_text: str = str(item.get("_mem_title", "Memory")).strip()
+                desc_text = str(item.get("_mem_content", "")).strip()
+
+                pill_card: QFrame = QFrame(self.mem_container)
+                pill_card.setObjectName("memPillCard")
+                pill_card.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+                pill_card.setToolTip(f"{title_text}: {desc_text}")
+
+                if is_highlighted:
+                    pill_card.setStyleSheet(
+                        "QFrame#memPillCard { background-color: rgba(56, 189, 248, 0.16); "
+                        "border: 1px solid #38bdf8; border-radius: 6px; }"
+                    )
+                else:
+                    pill_card.setStyleSheet(
+                        "QFrame#memPillCard { background-color: rgba(30, 41, 59, 0.45); "
+                        "border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 6px; }"
+                    )
+
+                p_layout: QVBoxLayout = QVBoxLayout(pill_card)
+                p_layout.setContentsMargins(7, 4, 7, 4)
+                p_layout.setSpacing(2)
+
+                title_row: QHBoxLayout = QHBoxLayout()
+                title_row.setContentsMargins(0, 0, 0, 0)
+                title_row.setSpacing(4)
+
+                name_lbl: QLabel = QLabel(title_text, pill_card)
+                name_lbl.setMinimumWidth(0)
+                name_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+                if is_highlighted:
+                    name_lbl.setStyleSheet(
+                        "color: #38bdf8; font-weight: 700; font-size: 11px; background: transparent; border: none;"
+                    )
+                else:
+                    name_lbl.setStyleSheet(
+                        "color: #cbd5e1; font-weight: 600; font-size: 11px; background: transparent; border: none;"
+                    )
+                title_row.addWidget(name_lbl, 1)
+
+                if is_candidate:
+                    badge_text: str = "ACTIVE"
+                elif is_injected:
+                    badge_text = "INJECTED"
+                else:
+                    badge_text = "PASSIVE" if not is_querying else "IDLE"
+
+                badge_lbl: QLabel = QLabel(badge_text, pill_card)
+                badge_lbl.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+                if is_highlighted:
+                    badge_lbl.setStyleSheet(
+                        "background-color: #0284c7; color: #ffffff; border-radius: 3px; "
+                        "padding: 1px 4px; font-size: 8px; font-weight: 700; border: none;"
+                    )
+                else:
+                    badge_lbl.setStyleSheet(
+                        "background-color: rgba(255, 255, 255, 0.06); color: #64748b; border-radius: 3px; "
+                        "padding: 1px 4px; font-size: 8px; border: none;"
+                    )
+                title_row.addWidget(badge_lbl)
+                p_layout.addLayout(title_row)
+
+                if desc_text:
+                    compact_desc: str = desc_text if len(desc_text) <= 44 else desc_text[:41] + "..."
+                    desc_lbl: QLabel = QLabel(compact_desc, pill_card)
+                    desc_lbl.setWordWrap(True)
+                    desc_lbl.setMinimumWidth(0)
+                    desc_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+                    desc_lbl.setStyleSheet("color: #64748b; font-size: 9px; background: transparent; border: none;")
+                    p_layout.addWidget(desc_lbl)
+
+                self.mem_layout.addWidget(pill_card)
+
+            self.mem_layout.addStretch()
+        finally:
+            self.mem_container.setUpdatesEnabled(True)
+
+        total_shown: int = len(items)
+        self.lbl_mem_count.setText(f"{active_mem_count}/{total_shown} active")
+        if hasattr(self, "lbl_mem_status") and hasattr(self, "mem_status_dot"):
+            scope_prefix: str = f"Memory Filter ({self._target_machine_name})" if self._is_remote_mode() else "Memory Filter"
+            if is_querying:
+                if matched_ids:
+                    self.lbl_mem_status.setText(f"{scope_prefix}: {len(matched_ids)} matched")
+                    self.mem_status_dot.setStyleSheet("color: #10b981; font-size: 10px; background: transparent;")
+                else:
+                    self.lbl_mem_status.setText(f"{scope_prefix}: No match")
+                    self.mem_status_dot.setStyleSheet("color: #94a3b8; font-size: 10px; background: transparent;")
+            elif active_mem_count > 0:
+                self.lbl_mem_status.setText(f"{scope_prefix}: {active_mem_count} injected")
+                self.mem_status_dot.setStyleSheet("color: #10b981; font-size: 10px; background: transparent;")
+            else:
+                self.lbl_mem_status.setText(f"{scope_prefix}: Ready")
+                self.mem_status_dot.setStyleSheet("color: #38bdf8; font-size: 10px; background: transparent;")
+
+    def _append_saved_memory_feedback_card(self, title: str, formatted_block: str) -> None:
+        if not title or not formatted_block:
+            return
+        card: CollapsibleMessageCard = CollapsibleMessageCard(
+            role_tag="MEMORY",
+            summary_title=title,
+            full_content=formatted_block,
+            accent_color="#10b981",
+        )
+        tail_offset: int = 2 if self._inline_status_widget is not None else 1
+        insert_idx: int = max(0, self.transcript_layout.count() - tail_offset)
+        self.transcript_layout.insertWidget(insert_idx, card)
+        self._scroll_transcript_to_bottom(force=False)
+
+    def _maybe_schedule_memory_extraction(
+        self,
+        session_id: str,
+        user_prompt: str,
+        assistant_reply: str = "",
+    ) -> None:
+        if self._is_remote_mode():
+            return
+        clean_sid: str = str(session_id or "").strip()
+        clean_prompt: str = str(user_prompt or "").strip()
+        if not clean_sid or not clean_prompt or not should_attempt_memory_extraction(clean_prompt):
+            return
+
+        m_worker: MemoryExtractWorker = MemoryExtractWorker(
+            session_id=clean_sid,
+            user_prompt=clean_prompt,
+            assistant_reply=assistant_reply,
+            parent=None,
+        )
+        self._register_worker(m_worker)
+        self._current_mem_extract_worker = m_worker
+        m_worker.memory_saved.connect(self._on_auto_memory_saved)
+        m_worker.start()
+
+    def _on_auto_memory_saved(self, session_id: str, result: Dict[str, Any]) -> None:
+        mem_obj: Dict[str, Any] = dict(result.get("memory") or {})
+        action_str: str = str(result.get("action", "created")).strip().lower()
+        formatted_block: str = str(result.get("formatted_block", "")).strip()
+        summary_txt: str = str(mem_obj.get("summary", "Memory")).strip()
+        if not formatted_block:
+            return
+
+        badge_word: str = "Merged" if action_str == "merged" else "Saved"
+        card_title: str = f"Memory {badge_word}: {summary_txt}"
+
+        target_session = self._load_target_session_without_switching_view(session_id)
+        target_session.setdefault("messages", []).append(
+            {
+                "role": "memory_saved",
+                "title": card_title,
+                "summary": summary_txt,
+                "action": action_str,
+                "content": formatted_block,
+            }
+        )
+        chat_session_manager.save_session(target_session)
+
+        cur_sid: str = str(chat_session_manager.active_session_id or "").strip()
+        if not self._is_remote_mode() and cur_sid == session_id:
+            self._append_saved_memory_feedback_card(card_title, formatted_block)
+            self._refresh_memory_candidates_ui()
+
+    def _append_collapsed_memory_card(self, titles: List[str], formatted_block: str, persist: bool = True) -> None:
+        if not titles or not formatted_block:
+            return
+        summary_str: str = f"Injected Memories ({len(titles)}): " + ", ".join(titles[:4])
+        if len(titles) > 4:
+            summary_str += "..."
+        card: CollapsibleMessageCard = CollapsibleMessageCard(
+            role_tag="MEMORY",
+            summary_title=summary_str,
+            full_content=formatted_block,
+            accent_color="#38bdf8",
+        )
+        if not persist or self._is_viewing_request_session():
+            tail_offset: int = 2 if self._inline_status_widget is not None else 1
+            insert_idx: int = max(0, self.transcript_layout.count() - tail_offset)
+            self.transcript_layout.insertWidget(insert_idx, card)
+            self._scroll_transcript_to_bottom(force=False)
+        else:
+            card.deleteLater()
+        if persist:
+            target_session = self._load_target_session_without_switching_view(self._active_request_session_id)
+            target_session.setdefault("messages", []).append(
+                {
+                    "role": "memory_injection",
+                    "titles": list(titles),
+                    "content": formatted_block,
+                }
+            )
+            target_session["injected_memories"] = dict(target_session.get("injected_memories") or self._session_injected_memories)
+            chat_session_manager.save_session(target_session)
+
+    def _update_tool_pills(self, active_tool_names: List[str]) -> None:
+        # Renders compact tool items in the Right Pane (populates immediately even on fresh startup)
+        was_visible: bool = self.isVisible()
         self._tools_dirty = False
 
         self.tools_widget.setUpdatesEnabled(False)
-        self.tools_widget.hide()
+        if was_visible:
+            self.tools_widget.hide()
         try:
             clear_layout(self.tools_layout)
 
@@ -2604,7 +3075,8 @@ class ChatOverlayWindow(QWidget):
 
             self.tools_layout.addStretch()
         finally:
-            self.tools_widget.show()
+            if was_visible:
+                self.tools_widget.show()
             self.tools_widget.setUpdatesEnabled(True)
 
     def _on_user_submit(self) -> None:
@@ -2697,6 +3169,8 @@ class ChatOverlayWindow(QWidget):
             return
 
         active_session = chat_session_manager.get_or_create_active_session()
+        self._active_request_session_id = str(active_session.get("id", "")).strip()
+        self._last_submitted_user_prompt = user_text
         if len(active_session.get("messages", [])) <= 1:
             active_session["title"] = user_text[:28] + ("..." if len(user_text) > 28 else "")
             self.lbl_session_title.setText(active_session["title"])
@@ -2793,6 +3267,10 @@ class ChatOverlayWindow(QWidget):
     def _execute_deep_research(self, topic: str) -> None:
         self._is_processing = True
         self.btn_send.setEnabled(False)
+        if not self._active_request_session_id:
+            self._active_request_session_id = str(
+                chat_session_manager.get_or_create_active_session().get("id", "")
+            ).strip()
         main_model: str = get_configured_main_model()
         self._active_request_model = f"{main_model or 'SLM'} · Deep Research"
         init_status: str = "Deep Research: Planning initial search queries..."
@@ -2835,7 +3313,9 @@ class ChatOverlayWindow(QWidget):
         ]
         used_model: str = self._active_request_model or get_configured_main_model()
 
-        active_session = chat_session_manager.get_or_create_active_session()
+        req_sid: str = self._active_request_session_id
+        viewing_same: bool = self._is_viewing_request_session()
+        target_session = self._load_target_session_without_switching_view(req_sid)
         assistant_record: Dict[str, Any] = {
             "role": "assistant",
             "model": used_model,
@@ -2845,18 +3325,20 @@ class ChatOverlayWindow(QWidget):
             assistant_record["image_paths"] = res_image_paths
         if steps_snapshot:
             assistant_record["ai_steps"] = steps_snapshot
-        active_session["messages"].append(assistant_record)
-        saved_idx: int = len(active_session["messages"]) - 1
-        chat_session_manager.save_session(active_session)
+        target_session["messages"].append(assistant_record)
+        saved_idx: int = len(target_session["messages"]) - 1
+        chat_session_manager.save_session(target_session)
+        self._active_request_session_id = ""
 
-        self._add_message_bubble(
-            "assistant",
-            report_md,
-            model_name=used_model,
-            image_paths=res_image_paths,
-            msg_index=saved_idx,
-        )
-        self._maybe_auto_rename_session_after_first_reply(active_session)
+        if viewing_same:
+            self._add_message_bubble(
+                "assistant",
+                report_md,
+                model_name=used_model,
+                image_paths=res_image_paths,
+                msg_index=saved_idx,
+            )
+        self._maybe_auto_rename_session_after_first_reply(target_session)
 
         if not self.isVisible() or not self.isActiveWindow():
             notification_manager.notify(
@@ -2871,15 +3353,20 @@ class ChatOverlayWindow(QWidget):
         self.btn_send.setEnabled(False)
         self._tool_call_depth = 0
         self._executed_tools_in_turn = set()
+        self._executed_call_signatures = set()
+        self._pending_turn_saved_memories = []
 
-        active_session = chat_session_manager.get_or_create_active_session()
+        if not self._active_request_session_id:
+            self._active_request_session_id = str(
+                chat_session_manager.get_or_create_active_session().get("id", "")
+            ).strip()
+        active_session = self._load_target_session_without_switching_view(self._active_request_session_id)
+        viewing_same: bool = self._is_viewing_request_session()
         history_messages: List[Dict[str, Any]] = active_session.get("messages", [])
         session_has_images: bool = any(bool(m.get("image_paths")) for m in history_messages)
         session_has_pdfs: bool = any(bool(m.get("pdf_paths")) for m in history_messages)
 
-        persisted_tools: List[str] = list(
-            self._session_active_tools or active_session.get("active_tools", []) or []
-        )
+        persisted_tools: List[str] = list(active_session.get("active_tools", []) or [])
         merged_raw_tools: List[str] = list(persisted_tools)
         for t_name in tool_names:
             if t_name not in merged_raw_tools:
@@ -2890,11 +3377,9 @@ class ChatOverlayWindow(QWidget):
             merged_raw_tools.append("read_pdf")
 
         effective_tools: List[str] = tool_extractor.expand_tool_groups(merged_raw_tools)
-        self._session_active_tools = list(effective_tools)
         active_session["active_tools"] = list(effective_tools)
 
         self._turn_tool_names = list(effective_tools)
-        self._active_tools_bar = self._insert_active_tools_bar(effective_tools)
         if (
             self._pending_user_msg_index is not None
             and 0 <= self._pending_user_msg_index < len(history_messages)
@@ -2902,7 +3387,34 @@ class ChatOverlayWindow(QWidget):
         ):
             history_messages[self._pending_user_msg_index]["active_tools"] = list(effective_tools)
         chat_session_manager.save_session(active_session)
-        self._update_tool_pills([])
+
+        if viewing_same:
+            self._session_active_tools = list(effective_tools)
+            self._active_tools_bar = self._insert_active_tools_bar(effective_tools)
+            self._update_tool_pills([])
+
+        prev_injected: Dict[str, str] = dict(active_session.get("injected_memories") or {})
+        mem_pack: Dict[str, Any] = collect_injection_for_prompt(
+            prompt=prompt,
+            already_injected=prev_injected,
+            max_items=4,
+        )
+        injected_list: List[Dict[str, Any]] = list(mem_pack.get("injected", []))
+        injected_block: str = str(mem_pack.get("formatted_block", ""))
+        if injected_list and injected_block:
+            updated_inj_map: Dict[str, str] = dict(mem_pack.get("injected_map", {}))
+            active_session["injected_memories"] = updated_inj_map
+            if viewing_same:
+                self._session_injected_memories = updated_inj_map
+                self._memory_candidates = list(mem_pack.get("candidates", []))
+                self._refresh_memory_candidates_ui(self._memory_candidates)
+            self._append_collapsed_memory_card(
+                titles=list(mem_pack.get("titles", [])),
+                formatted_block=injected_block,
+                persist=True,
+            )
+            active_session = self._load_target_session_without_switching_view(self._active_request_session_id)
+            history_messages = active_session.get("messages", [])
 
         settings: Dict[str, Any] = load_settings()
         selected_model: str = get_configured_main_model(settings)
@@ -2911,11 +3423,26 @@ class ChatOverlayWindow(QWidget):
             f"Generating response ({len(effective_tools)} filtered tools injected)..."
         )
         filtered_schemas: List[Dict[str, Any]] = tool_extractor.filter_schemas_by_names(effective_tools)
+        injected_schema_names: Set[str] = {
+            str(s.get("function", {}).get("name", "")).strip()
+            for s in filtered_schemas
+            if isinstance(s, dict)
+        }
+        if "web_search" in effective_tools and "web_search" not in injected_schema_names:
+            self._ensure_active_ai_steps_card(
+                "⚠ Web Search Unavailable (SearXNG Offline)",
+                "Enable or connect a SearXNG instance in Settings -> AI & Ollama to use web_search.",
+            )
 
         active_session["model"] = selected_model
+        worker_messages: List[Dict[str, Any]] = [
+            m for m in history_messages if str(m.get("role", "")) not in ("memory_injection", "memory_saved")
+        ]
+        if injected_block:
+            worker_messages.append({"role": "system", "content": injected_block})
 
         worker = OllamaChatWorker(
-            messages=history_messages,
+            messages=worker_messages,
             tools=filtered_schemas,
             host=str(settings.get("ollama_host", "127.0.0.1")),
             port=int(settings.get("ollama_port", 11434)),
@@ -2976,6 +3503,8 @@ class ChatOverlayWindow(QWidget):
         if not delta:
             return
         self._streaming_text_buffer += str(delta)
+        if not self._is_viewing_request_session():
+            return
         # Avoid showing raw JSON tool call payloads mid-stream if the model emits JSON text tool calls
         stripped_buf: str = self._streaming_text_buffer.lstrip()
         if stripped_buf.startswith("{") or stripped_buf.startswith("["):
@@ -3012,6 +3541,7 @@ class ChatOverlayWindow(QWidget):
             self.transcript_layout.insertLayout(insert_idx, row_layout)
             self._streaming_bubble = md_bubble
             self._streaming_wrapper = msg_wrapper
+            self._assistant_bubbles.append(md_bubble)
         else:
             try:
                 self._streaming_bubble.set_markdown(self._streaming_text_buffer)
@@ -3033,49 +3563,19 @@ class ChatOverlayWindow(QWidget):
         self._turn_collected_image_paths = []
         had_stream_bubble: bool = self._streaming_bubble is not None
         self._clear_streaming_bubble()
-        if had_stream_bubble:
-            settings: Dict[str, Any] = load_settings()
-            used_model: str = self._active_request_model or get_configured_main_model(settings)
-            active_session = chat_session_manager.get_or_create_active_session()
-            active_session["model"] = used_model
-            assistant_record: Dict[str, Any] = {
-                "role": "assistant",
-                "model": used_model,
-                "content": text,
-            }
-            if assistant_image_paths:
-                assistant_record["image_paths"] = assistant_image_paths
-            if steps_snapshot:
-                assistant_record["ai_steps"] = steps_snapshot
-            active_session["messages"].append(assistant_record)
-            saved_idx: int = len(active_session["messages"]) - 1
-            chat_session_manager.save_session(active_session)
-            self._add_message_bubble(
-                "assistant",
-                text,
-                model_name=used_model,
-                image_paths=assistant_image_paths,
-                msg_index=saved_idx,
-            )
-            self._maybe_auto_rename_session_after_first_reply(active_session)
-            self._maybe_schedule_tool_pruning(active_session)
-            if not self.isVisible() or not self.isActiveWindow():
-                preview: str = text.strip()
-                if len(preview) > 120:
-                    preview = preview[:117] + "..."
-                notification_manager.notify(
-                    title=f"{used_model} finished generating",
-                    message=preview,
-                    level="notify",
-                    callback=self.bring_to_front,
-                )
+        req_sid: str = self._active_request_session_id
+        viewing_same: bool = self._is_viewing_request_session()
+        if not str(text or "").strip():
+            self._active_request_session_id = ""
+            if viewing_same:
+                self._set_inline_processing_status("Model returned an empty response; try again or rephrase.")
             return
 
         settings: Dict[str, Any] = load_settings()
         used_model: str = self._active_request_model or get_configured_main_model(settings)
 
-        active_session = chat_session_manager.get_or_create_active_session()
-        active_session["model"] = used_model
+        target_session = self._load_target_session_without_switching_view(req_sid)
+        target_session["model"] = used_model
         assistant_record: Dict[str, Any] = {
             "role": "assistant",
             "model": used_model,
@@ -3085,19 +3585,26 @@ class ChatOverlayWindow(QWidget):
             assistant_record["image_paths"] = assistant_image_paths
         if steps_snapshot:
             assistant_record["ai_steps"] = steps_snapshot
-        active_session["messages"].append(assistant_record)
-        saved_idx: int = len(active_session["messages"]) - 1
-        chat_session_manager.save_session(active_session)
+        target_session["messages"].append(assistant_record)
+        saved_idx: int = len(target_session["messages"]) - 1
+        chat_session_manager.save_session(target_session)
+        self._active_request_session_id = ""
 
-        self._add_message_bubble(
-            "assistant",
-            text,
-            model_name=used_model,
-            image_paths=assistant_image_paths,
-            msg_index=saved_idx,
-        )
-        self._maybe_auto_rename_session_after_first_reply(active_session)
-        self._maybe_schedule_tool_pruning(active_session)
+        if viewing_same:
+            self._add_message_bubble(
+                "assistant",
+                text,
+                model_name=used_model,
+                image_paths=assistant_image_paths,
+                msg_index=saved_idx,
+            )
+        self._maybe_auto_rename_session_after_first_reply(target_session)
+        self._maybe_schedule_tool_pruning(target_session)
+
+        queued_memories: List[Dict[str, Any]] = list(self._pending_turn_saved_memories)
+        self._pending_turn_saved_memories.clear()
+        for saved_mem_item in queued_memories:
+            self._on_auto_memory_saved(req_sid, saved_mem_item)
 
         if not self.isVisible() or not self.isActiveWindow():
             preview: str = text.strip()
@@ -3131,21 +3638,67 @@ class ChatOverlayWindow(QWidget):
                 calls_to_run.append((e_name, e_args))
 
         settings: Dict[str, Any] = load_settings()
+        max_react_steps: int = max(1, min(25, int(settings.get("react_max_steps", 6) or 6)))
         selected_model: str = self._active_request_model or get_configured_main_model(settings)
-        active_session = chat_session_manager.get_or_create_active_session()
+        active_session = self._load_target_session_without_switching_view(self._active_request_session_id)
         should_keep_overlay: bool = True
+        any_tool_error: bool = False
+        last_error_msg: str = ""
 
         for current_tool_name, current_args in calls_to_run:
-            self._set_inline_processing_status(f"Executing tool '{current_tool_name}'...")
-            args_preview: str = json.dumps(current_args, ensure_ascii=False)
-            self._ensure_active_ai_steps_card(
-                f"⚙ Tool Call: {current_tool_name}",
-                f"Arguments: {args_preview}",
-            )
+            if self._tool_call_depth >= max_react_steps:
+                logger.info(f"[ReAct Loop] Reached configured react_max_steps={max_react_steps}; stopping further tool calls.")
+                break
+
+            call_sig: str = f"{current_tool_name}:{json.dumps(current_args, sort_keys=True, ensure_ascii=False)}"
+            if call_sig in self._executed_call_signatures:
+                logger.info(f"[ReAct Loop] Skipping identical duplicate tool call: {call_sig}")
+                any_tool_error = True
+                last_error_msg = f"Duplicate call to '{current_tool_name}' with identical arguments skipped; choose a different tool or query."
+                continue
+
+            step_num: int = self._tool_call_depth + 1
+            is_hidden_mem_tool: bool = current_tool_name == "save_memory"
+            if is_hidden_mem_tool:
+                self._set_inline_processing_status("Saving memory...")
+            else:
+                self._set_inline_processing_status(
+                    f"ReAct Step {step_num}/{max_react_steps}: Executing '{current_tool_name}'..."
+                )
+                args_preview: str = json.dumps(current_args, ensure_ascii=False)
+                self._ensure_active_ai_steps_card(
+                    f"⚙ Tool Call: {current_tool_name}",
+                    f"Arguments: {args_preview}",
+                )
 
             result_data, persist_chat = tool_extractor.execute_tool(current_tool_name, current_args)
             self._executed_tools_in_turn.add(current_tool_name)
+            self._executed_call_signatures.add(call_sig)
             self._tool_call_depth += 1
+
+            if is_hidden_mem_tool and isinstance(result_data, dict) and result_data.get("status") == "success":
+                mem_obj = dict(result_data.get("memory") or {})
+                act_str = str(result_data.get("action", "created")).strip().lower()
+                tags_joined = ", ".join(mem_obj.get("tags", [])) or "general"
+                formatted_block = (
+                    "<saved_memory>\n"
+                    f"- Action: {act_str}\n"
+                    f"- Summary: {mem_obj.get('summary', '')}\n"
+                    f"- Details: {mem_obj.get('content', '')}\n"
+                    f"- Tags: {tags_joined}\n"
+                    "</saved_memory>"
+                )
+                self._pending_turn_saved_memories.append(
+                    {
+                        "action": act_str,
+                        "memory": mem_obj,
+                        "formatted_block": formatted_block,
+                    }
+                )
+
+            if isinstance(result_data, dict) and str(result_data.get("status", "")).lower() == "error":
+                any_tool_error = True
+                last_error_msg = str(result_data.get("message", "Tool execution failed.")).strip()
 
             # Capture any downloaded web image paths returned by search_web_images or extension tools
             if isinstance(result_data, dict):
@@ -3183,12 +3736,14 @@ class ChatOverlayWindow(QWidget):
             elif action == "clear_chat_history":
                 self._create_new_session()
                 active_session = chat_session_manager.get_or_create_active_session()
+                self._active_request_session_id = str(active_session.get("id", "")).strip()
 
             formatted_result: str = json.dumps(result_data, indent=4, ensure_ascii=False)
-            self._ensure_active_ai_steps_card(
-                f"✓ Tool Output: {current_tool_name}",
-                formatted_result,
-            )
+            if current_tool_name != "save_memory":
+                self._ensure_active_ai_steps_card(
+                    f"✓ Tool Output: {current_tool_name}",
+                    formatted_result,
+                )
 
             active_session["messages"].append({
                 "role": "assistant",
@@ -3213,7 +3768,8 @@ class ChatOverlayWindow(QWidget):
                 should_keep_overlay = False
 
         chat_session_manager.save_session(active_session)
-        self._update_tool_pills(self._candidate_tool_names)
+        if self._is_viewing_request_session():
+            self._update_tool_pills(self._candidate_tool_names)
 
         if not should_keep_overlay:
             logger.info(f"Tool '{tool_name}' has persist_chat=False. Hiding chat window.")
@@ -3225,20 +3781,34 @@ class ChatOverlayWindow(QWidget):
             return
 
         remaining_tool_names: List[str] = []
-        if self._tool_call_depth < 4:
-            remaining_tool_names = [
-                t_name
-                for t_name in self._turn_tool_names
-                if t_name not in self._executed_tools_in_turn or t_name in ("change_setting", "manage_extension")
-            ]
+        if self._tool_call_depth < max_react_steps:
+            remaining_tool_names = list(self._turn_tool_names)
         remaining_schemas: List[Dict[str, Any]] = tool_extractor.filter_schemas_by_names(remaining_tool_names)
 
         selected_model = get_configured_main_model(settings)
         self._active_request_model = selected_model
-        self._set_inline_processing_status(f"Synthesizing '{tool_name}' output with Main LLM...")
+        if remaining_schemas:
+            self._set_inline_processing_status(
+                f"ReAct Step {self._tool_call_depth}/{max_react_steps}: Evaluating '{tool_name}' output..."
+            )
+        else:
+            self._set_inline_processing_status(
+                f"Reached ReAct step limit ({max_react_steps}); synthesizing final response..."
+            )
+
+        next_messages: List[Dict[str, Any]] = [
+            m for m in active_session["messages"] if str(m.get("role", "")) not in ("memory_injection", "memory_saved")
+        ]
+        if any_tool_error and remaining_schemas:
+            recovery_hint: str = (
+                f"[ReAct Observation Notice] The previous tool call returned an error ({last_error_msg}). "
+                "Do NOT give up or ask the user to search manually. Reason about why it failed and immediately invoke "
+                "'web_search' (with a clean search query) or another appropriate tool to fulfill the user's request."
+            )
+            next_messages.append({"role": "system", "content": recovery_hint})
 
         worker = OllamaChatWorker(
-            messages=active_session["messages"],
+            messages=next_messages,
             tools=remaining_schemas,
             host=str(settings.get("ollama_host", "127.0.0.1")),
             port=int(settings.get("ollama_port", 11434)),
@@ -3284,8 +3854,12 @@ class ChatOverlayWindow(QWidget):
 
         self._candidate_tool_names = []
         self._update_tool_pills([])
+        if resp.get("memories") is not None:
+            self._remote_state["memories"] = list(resp.get("memories") or [])
         if self._remote_state.get("active_session"):
+            self._session_injected_memories = dict(self._remote_state["active_session"].get("injected_memories") or {})
             self._render_transcript(self._remote_state["active_session"])
+        self._refresh_memory_candidates_ui()
         self._refresh_session_list()
 
         if not self.isVisible() or not self.isActiveWindow():
@@ -3405,8 +3979,11 @@ class ChatOverlayWindow(QWidget):
         self._finalize_active_ai_steps(auto_collapse=True)
         self._turn_collected_image_paths = []
 
+        viewing_same: bool = self._is_viewing_request_session()
+        self._active_request_session_id = ""
         used_model: str = self._active_request_model or get_configured_main_model()
-        self._add_message_bubble("assistant", f"Error: {error_msg}", model_name=used_model)
+        if viewing_same:
+            self._add_message_bubble("assistant", f"Error: {error_msg}", model_name=used_model)
         notification_manager.notify(
             title="LLM Request Failed",
             message=error_msg,
@@ -3520,6 +4097,13 @@ class ChatOverlayWindow(QWidget):
             self.overlay_closed.emit()
 
     def eventFilter(self, watched: Any, event: Any) -> bool:
+        if (
+            event is not None
+            and event.type() == QEvent.Type.Resize
+            and hasattr(self, "transcript_scroll")
+            and watched is self.transcript_scroll.viewport()
+        ):
+            self._reflow_transcript_bubbles()
         if event is not None and event.type() == QEvent.Type.KeyPress:
             if isinstance(event, QKeyEvent):
                 if event.key() == Qt.Key.Key_Escape:
@@ -3565,5 +4149,6 @@ class ChatOverlayWindow(QWidget):
 
     def showEvent(self, event: Any) -> None:
         super().showEvent(event)
+        QTimer.singleShot(0, self._reflow_transcript_bubbles)
         self.input_field.setFocus()
         warm_up_both_models("10m")

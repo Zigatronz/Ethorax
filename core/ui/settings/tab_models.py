@@ -109,7 +109,7 @@ def build_models_tab(dlg: Any) -> QWidget:
     vlm_hint.setStyleSheet("color: #94a3b8; font-size: 11px;")
     layout.addWidget(vlm_hint)
 
-    layout.addWidget(QLabel("Tool Filtering Debounce Interval (milliseconds):"))
+    layout.addWidget(QLabel("Tool & Memory Filtering Debounce Interval (milliseconds):"))
     dlg.spin_debounce = QSpinBox()
     dlg.spin_debounce.setRange(50, 3000)
     dlg.spin_debounce.setSingleStep(25)
@@ -125,6 +125,16 @@ def build_models_tab(dlg: Any) -> QWidget:
         "Every N user messages (2N total messages), the SLM reviews the conversation chunk and deactivates irrelevant tool groups."
     )
     layout.addWidget(dlg.spin_tool_prune_interval)
+
+    layout.addWidget(QLabel("ReAct / Tool-Call Loop Limit (max tool iterations per turn, 1–25):"))
+    dlg.spin_react_max_steps = QSpinBox()
+    dlg.spin_react_max_steps.setRange(1, 25)
+    dlg.spin_react_max_steps.setSingleStep(1)
+    dlg.spin_react_max_steps.setValue(6)
+    dlg.spin_react_max_steps.setToolTip(
+        "Maximum number of sequential ReAct tool-call steps (e.g., web_search -> fetch_webpage -> retry) allowed per user turn before synthesizing a final answer."
+    )
+    layout.addWidget(dlg.spin_react_max_steps)
 
     # SearXNG Online Search & Deep Research Section
     searx_frame: QFrame = QFrame()
@@ -156,6 +166,12 @@ def build_models_tab(dlg: Any) -> QWidget:
     dlg.edit_searxng_url = QLineEdit()
     dlg.edit_searxng_url.setPlaceholderText("Auto-discovered or manual URL, e.g. http://127.0.0.1:8080")
     sx_url_row.addWidget(dlg.edit_searxng_url, 1)
+
+    dlg.btn_ping_searxng = QPushButton("Ping / Test")
+    dlg.btn_ping_searxng.setObjectName("secondaryBtn")
+    dlg.btn_ping_searxng.setToolTip("Test live connection, latency, and SearXNG /config response for this URL")
+    dlg.btn_ping_searxng.clicked.connect(dlg._ping_searxng_now)
+    sx_url_row.addWidget(dlg.btn_ping_searxng)
 
     btn_scan_searxng: QPushButton = QPushButton("Scan Localhost & LAN")
     btn_scan_searxng.setObjectName("secondaryBtn")

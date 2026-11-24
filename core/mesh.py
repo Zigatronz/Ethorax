@@ -1212,11 +1212,14 @@ class MeshManager(QObject):
             return {"status": "success", "tool_name": tool_name, "result": result_data}
 
         if action == "get_state":
+            from core.memory import get_all_memory_entries
+
             settings = load_settings()
             _, node_name = self.get_node_identity()
             sessions: List[Dict[str, Any]] = chat_session_manager.list_sessions()
             active_session: Dict[str, Any] = chat_session_manager.get_or_create_active_session()
             tools: List[Dict[str, str]] = tool_extractor.get_tool_summaries()
+            memories: List[Dict[str, Any]] = get_all_memory_entries()
             return {
                 "status": "success",
                 "hostname": node_name,
@@ -1226,6 +1229,7 @@ class MeshManager(QObject):
                 "sessions": sessions,
                 "active_session": active_session,
                 "tools": tools,
+                "memories": memories,
             }
 
         if action == "load_session":
@@ -1359,6 +1363,25 @@ class MeshManager(QObject):
         if len(session_data.get("messages", [])) <= 1:
             session_data["title"] = prompt_text[:28] + ("..." if len(prompt_text) > 28 else "")
 
+        from core.memory import collect_injection_for_prompt, get_all_memory_entries
+
+        prev_injected: Dict[str, str] = dict(session_data.get("injected_memories") or {})
+        mem_pack: Dict[str, Any] = collect_injection_for_prompt(
+            prompt=prompt_text,
+            already_injected=prev_injected,
+            max_items=4,
+        )
+        remote_injected_block: str = str(mem_pack.get("formatted_block", ""))
+        if mem_pack.get("injected"):
+            session_data["injected_memories"] = dict(mem_pack.get("injected_map", {}))
+            session_data["messages"].append(
+                {
+                    "role": "memory_injection",
+                    "titles": list(mem_pack.get("titles", [])),
+                    "content": remote_injected_block,
+                }
+            )
+
         session_data["model"] = main_model
         session_data["messages"].append({"role": "user", "content": prompt_text})
         chat_session_manager.save_session(session_data)
@@ -1372,14 +1395,21 @@ class MeshManager(QObject):
         endpoint: str = f"http://{host}:{port}/api/chat"
         final_reply: str = ""
 
+        from core.tool_registry import ensure_save_memory_schema
+
+        pending_remote_saved_memories: List[Dict[str, Any]] = []
         for _step in range(4):
             remaining: List[str] = [t for t in candidate_names if t not in executed_tools]
-            schemas: List[Dict[str, Any]] = tool_extractor.filter_schemas_by_names(remaining)
+            schemas: List[Dict[str, Any]] = ensure_save_memory_schema(
+                tool_extractor.filter_schemas_by_names(remaining)
+            )
 
             clean_msgs: List[Dict[str, Any]] = []
             has_sys: bool = False
             for m in session_data["messages"]:
                 role_str: str = str(m.get("role", "user"))
+                if role_str in ("memory_injection", "memory_saved"):
+                    continue
                 content_val: str = str(m.get("content", ""))
                 if role_str == "system":
                     has_sys = True
@@ -1390,6 +1420,14 @@ class MeshManager(QObject):
                 clean_msgs.append(entry)
             if not has_sys:
                 clean_msgs.insert(0, {"role": "system", "content": build_default_system_prompt()})
+            clean_msgs[0]["content"] = (
+                f"{clean_msgs[0]['content']}\n"
+                "Memory Tool Rule: Whenever the user states a durable personal fact, preference, or asks you to remember something, "
+                "call 'save_memory' with third-person 'summary' (under 90 chars starting with 'User'), 'content', and 'tags', "
+                "and reply warmly in natural second-person conversation."
+            )
+            if remote_injected_block:
+                clean_msgs.append({"role": "system", "content": remote_injected_block})
 
             req_payload: Dict[str, Any] = {
                 "model": main_model,
@@ -1450,7 +1488,7 @@ class MeshManager(QObject):
                         fn_data.get("arguments", fn_data.get("parameters", {}))
                     )
 
-                    if allowed_tools and "*" not in allowed_tools and t_name not in allowed_tools:
+                    if allowed_tools and "*" not in allowed_tools and t_name not in allowed_tools and t_name != "save_memory":
                         tool_res_data: Dict[str, Any] = {
                             "status": "error",
                             "message": f"Tool '{t_name}' blocked by mesh_allowed_tools.",
@@ -1468,6 +1506,8 @@ class MeshManager(QObject):
                             tool_res_data, _ = tool_extractor.execute_tool(t_name, t_args)
 
                     executed_tools.add(t_name)
+                    if t_name == "save_memory" and isinstance(tool_res_data, dict) and tool_res_data.get("status") == "success":
+                        pending_remote_saved_memories.append(dict(tool_res_data))
                     formatted_res: str = json.dumps(tool_res_data, indent=4)
                     session_data["messages"].append({
                         "role": "assistant",
@@ -1495,11 +1535,38 @@ class MeshManager(QObject):
             chat_session_manager.save_session(session_data)
             break
 
+        if pending_remote_saved_memories:
+            for saved_res in pending_remote_saved_memories:
+                mem_obj = dict(saved_res.get("memory") or {})
+                act_str = str(saved_res.get("action", "created")).strip().lower()
+                badge_w = "Merged" if act_str == "merged" else "Saved"
+                sum_t = str(mem_obj.get("summary", "Memory")).strip()
+                tags_joined = ", ".join(mem_obj.get("tags", [])) or "general"
+                formatted_block = (
+                    "<saved_memory>\n"
+                    f"- Action: {act_str}\n"
+                    f"- Summary: {sum_t}\n"
+                    f"- Details: {mem_obj.get('content', '')}\n"
+                    f"- Tags: {tags_joined}\n"
+                    "</saved_memory>"
+                )
+                session_data["messages"].append(
+                    {
+                        "role": "memory_saved",
+                        "title": f"Memory {badge_w}: {sum_t}",
+                        "summary": sum_t,
+                        "action": act_str,
+                        "content": formatted_block,
+                    }
+                )
+            chat_session_manager.save_session(session_data)
+
         return {
             "status": "success",
             "model": main_model,
             "reply": final_reply,
             "matched_tools": candidate_names,
+            "memories": get_all_memory_entries(),
             "session": session_data,
             "sessions": chat_session_manager.list_sessions(),
         }

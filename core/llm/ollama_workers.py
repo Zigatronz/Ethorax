@@ -52,10 +52,6 @@ def build_contextual_system_prompt(
         hints.append(
             "When PDF paths are attached or referenced, call 'read_pdf' to extract their content."
         )
-    if active_names & {"search_memory", "save_memory", "update_memory"}:
-        hints.append(
-            "Check <user_memory> or use memory tools for personal facts, preferences, or 'remember...' requests."
-        )
     if "search_web_images" in active_names:
         hints.append(
             "Use 'search_web_images' when asked to find or display web images or wallpapers."
@@ -64,13 +60,37 @@ def build_contextual_system_prompt(
         hints.append(
             "Use task tools for scheduled reminders, recurring routines, or monitors."
         )
-    if "fetch_webpage" in active_names:
+    if "web_search" in active_names:
         hints.append(
-            "Call 'fetch_webpage' when a webpage URL needs to be read."
+            "Use 'web_search' FIRST to find accurate information and real URLs online. NEVER guess or fabricate website URLs."
+        )
+    elif "fetch_webpage" in active_names:
+        hints.append(
+            "Live web search ('web_search') is currently unavailable because SearXNG is offline or not enabled in Settings -> AI & Ollama. "
+            "Do NOT guess or fabricate URLs for 'fetch_webpage'. Only call 'fetch_webpage' if the user explicitly provided an exact http/https URL; "
+            "otherwise, answer directly using what you know and tell the user that SearXNG web search is currently offline or disabled."
+        )
+    if "web_search" in active_names and "fetch_webpage" in active_names:
+        hints.append(
+            "Call 'fetch_webpage' ONLY on verified URLs returned by 'web_search' or explicitly given by the user when deeper page details are needed."
         )
     if any("weather" in t_name.lower() for t_name in active_names):
         hints.append(
             "For weather tools, omit 'location' for local weather instead of using placeholder text like 'here' or 'my location'."
+        )
+    if active_names - {"save_memory"}:
+        hints.append(
+            "ReAct Loop Directive: Reason step-by-step and chain tool calls (for example, 'web_search' first, then 'fetch_webpage' on a discovered URL) until the user's request is fully answered. "
+            "If a tool returns an error or insufficient data, do NOT give up or ask the user to look it up manually—immediately recover by calling 'web_search' or trying an alternative query/tool."
+        )
+    if "save_memory" in active_names:
+        hints.append(
+            "MANDATORY Memory Tool Rule: Before writing a final reply, check if the user stated ANY new personal detail, "
+            "correction, specialization, preference, project/creator fact, or said 'remember' / 'make sure you remember' / "
+            "'keep in mind' (including referring to earlier turns). If so, you MUST call the 'save_memory' tool FIRST with "
+            "third-person 'summary' (under 90 chars starting with 'User'), complete third-person 'content', and 'tags' "
+            "(do NOT skip calling 'save_memory' just because older memories exist — it auto-merges updates). "
+            "After 'save_memory' completes, reply warmly in natural second-person conversation without echoing raw third-person text."
         )
 
     combined: str = str(base_content or "").strip()
@@ -396,6 +416,8 @@ class OllamaChatWorker(QThread):
     thinking_extracted: Signal = Signal(str)
     # Emits (recalled_count, preview_text) when targeted long-term memories are injected for the turn
     memory_injected: Signal = Signal(int, str)
+    # Emits saved/merged memory payload when <ethorax_mem_commit> tail tag is processed
+    memory_committed: Signal = Signal(dict)
     # Emits failure details on network or timeout error
     request_failed: Signal = Signal(str)
 
@@ -410,14 +432,17 @@ class OllamaChatWorker(QThread):
         parent: Optional[QObject] = None,
     ) -> None:
         super().__init__(parent)
+        from core.tool_registry import ensure_save_memory_schema
+
         self.messages: List[Dict[str, Any]] = messages
-        self.tools: List[Dict[str, Any]] = tools
+        self.tools: List[Dict[str, Any]] = ensure_save_memory_schema(list(tools) if tools else [])
         self.host: str = host
         self.port: int = port
         self.model_name: str = model_name
         self.keep_alive: str = keep_alive
         self._is_aborted: bool = False
         self.extra_tool_calls: List[Dict[str, Any]] = []
+        self.committed_memory_result: Optional[Dict[str, Any]] = None
 
     def abort(self) -> None:
         # Aborts the current network request
@@ -429,6 +454,7 @@ class OllamaChatWorker(QThread):
             return dict(json.loads(resp_bytes.decode("utf-8")))
 
         assembled_chunks: List[str] = []
+        assembled_thinking: List[str] = []
         collected_tool_calls: List[Dict[str, Any]] = []
         last_meta: Dict[str, Any] = {}
 
@@ -454,6 +480,10 @@ class OllamaChatWorker(QThread):
                 if not self._is_aborted:
                     self.token_streamed.emit(delta_content)
 
+            delta_thinking: str = str(msg_part.get("thinking", ""))
+            if delta_thinking:
+                assembled_thinking.append(delta_thinking)
+
             part_tcs: Any = msg_part.get("tool_calls")
             if isinstance(part_tcs, list) and part_tcs:
                 for tc_item in part_tcs:
@@ -465,6 +495,8 @@ class OllamaChatWorker(QThread):
 
         merged_msg: Dict[str, Any] = dict(last_meta.get("message") or {})
         merged_msg["content"] = "".join(assembled_chunks)
+        if assembled_thinking:
+            merged_msg["thinking"] = "".join(assembled_thinking)
         if collected_tool_calls:
             merged_msg["tool_calls"] = collected_tool_calls
         last_meta["message"] = merged_msg
@@ -577,8 +609,11 @@ class OllamaChatWorker(QThread):
                 },
             )
 
-        # Two-tier Memory Engine read flow: fast Tier-1 pre-filter -> SLM selection -> targeted <user_memory> injection
-        if is_initial_user_turn and last_user_prompt.strip():
+        # Two-tier Memory Engine read flow (skipped if session already injected <injected_memories>)
+        has_session_injected_mem: bool = any(
+            "<injected_memories>" in str(m.get("content", "")) for m in clean_messages
+        )
+        if is_initial_user_turn and last_user_prompt.strip() and not has_session_injected_mem:
             try:
                 from core.memory import memory_engine
 
@@ -589,6 +624,17 @@ class OllamaChatWorker(QThread):
                     self.memory_injected.emit(mem_lines_count, mem_block)
             except Exception as exc:
                 logger.debug(f"Memory recall step skipped: {exc}")
+
+        # Keep MANDATORY Memory Tool Rule at the very end of the system prompt for highest attention
+        sys_txt: str = str(clean_messages[0].get("content", ""))
+        rule_marker: str = "MANDATORY Memory Tool Rule:"
+        if rule_marker in sys_txt and not sys_txt.rstrip().endswith("echoing raw third-person text."):
+            rule_start: int = sys_txt.index(rule_marker)
+            rule_end: int = sys_txt.find("\n", rule_start)
+            if rule_end != -1:
+                extracted_rule: str = sys_txt[rule_start:rule_end].strip()
+                remainder: str = (sys_txt[:rule_start] + sys_txt[rule_end + 1 :]).strip()
+                clean_messages[0]["content"] = f"{remainder}\n\n{extracted_rule}"
 
         payload: Dict[str, Any] = {
             "model": self.model_name,
@@ -619,6 +665,27 @@ class OllamaChatWorker(QThread):
             message_obj: Dict[str, Any] = resp_json.get("message", {})
             raw_tool_calls: List[Dict[str, Any]] = list(message_obj.get("tool_calls", []) or [])
             content: str = str(message_obj.get("content", "")).strip()
+            native_thinking: str = str(message_obj.get("thinking", "")).strip()
+
+            if not raw_tool_calls and not content and not self._is_aborted:
+                logger.warning(
+                    f"Model '{self.model_name}' returned 0 content chars in stream mode; retrying once with stream=False..."
+                )
+                retry_payload: Dict[str, Any] = dict(payload)
+                retry_payload["stream"] = False
+                retry_payload["think"] = False
+                retry_opts: Dict[str, Any] = dict(retry_payload.get("options") or {})
+                retry_opts["num_predict"] = max(1024, int(retry_opts.get("num_predict", 1024) or 1024))
+                retry_payload["options"] = retry_opts
+                resp_json = self._send_chat_request(endpoint, retry_payload)
+                message_obj = resp_json.get("message", {})
+                raw_tool_calls = list(message_obj.get("tool_calls", []) or [])
+                content = str(message_obj.get("content", "")).strip()
+                if not native_thinking:
+                    native_thinking = str(message_obj.get("thinking", "")).strip()
+
+            if native_thinking and not self._is_aborted:
+                self.thinking_extracted.emit(native_thinking)
 
             tool_calls: List[Dict[str, Any]] = []
             for raw_tc in raw_tool_calls:

@@ -318,6 +318,68 @@ class SettingsDialog(QDialog):
         _populate_combo(self.combo_tool_filter_model, include_blank=True)
         _populate_combo(self.combo_vlm_model, include_blank=True)
 
+    def _ping_searxng_now(self) -> None:
+        from core.searxng import SearxngPingWorker, searxng_manager
+
+        raw_url: str = self.edit_searxng_url.text().strip() or searxng_manager.get_active_url()
+        if not raw_url:
+            notification_manager.notify(
+                title="SearXNG URL Required",
+                message="Enter a SearXNG URL (e.g. http://127.0.0.1:8080) or click Scan Localhost & LAN first.",
+                level="warning",
+            )
+            return
+
+        if hasattr(self, "btn_ping_searxng"):
+            self.btn_ping_searxng.setEnabled(False)
+            self.btn_ping_searxng.setText("Pinging...")
+        self.lbl_searxng_status.setText(f"● Pinging {raw_url}...")
+        self.lbl_searxng_status.setStyleSheet(
+            "color: #f59e0b; font-size: 11px; font-family: monospace; font-weight: 700; border: none;"
+        )
+
+        worker = SearxngPingWorker(searxng_manager, raw_url=raw_url, parent=self)
+        self._searxng_ping_worker = worker
+        worker.ping_completed.connect(self._on_searxng_ping_completed)
+        worker.start()
+
+    def _on_searxng_ping_completed(
+        self,
+        is_online: bool,
+        latency_ms: float,
+        status_msg: str,
+        candidate: Any,
+    ) -> None:
+        from core.searxng import searxng_manager
+
+        if hasattr(self, "btn_ping_searxng"):
+            self.btn_ping_searxng.setEnabled(True)
+            self.btn_ping_searxng.setText("Ping / Test")
+
+        if is_online and candidate is not None:
+            self.edit_searxng_url.setText(candidate.base_url)
+            if self.toggle_searxng_enabled.isChecked():
+                searxng_manager._activate_candidate(candidate, persist=True)
+            self.lbl_searxng_status.setText(f"● Active: {candidate.base_url} ({latency_ms:.0f}ms)")
+            self.lbl_searxng_status.setStyleSheet(
+                "color: #10b981; font-size: 11px; font-family: monospace; font-weight: 700; border: none;"
+            )
+            notification_manager.notify(
+                title="SearXNG Online",
+                message=status_msg,
+                level="notify",
+            )
+        else:
+            self.lbl_searxng_status.setText(f"✕ Offline ({latency_ms:.0f}ms)")
+            self.lbl_searxng_status.setStyleSheet(
+                "color: #ef4444; font-size: 11px; font-family: monospace; font-weight: 700; border: none;"
+            )
+            notification_manager.notify(
+                title="SearXNG Ping Failed",
+                message=status_msg,
+                level="warning",
+            )
+
     def _scan_searxng_now(self) -> None:
         from core.searxng import searxng_manager
 
@@ -926,7 +988,8 @@ class SettingsDialog(QDialog):
         self.combo_vlm_model.setCurrentText(vlm_model)
 
         self.spin_debounce.setValue(int(settings.get("slm_debounce_ms", 150)))
-        self.spin_tool_prune_interval.setValue(int(settings.get("tool_prune_interval", 5)))
+        self.spin_tool_prune_interval.setValue(int(settings.get("tool_prune_interval", 3)))
+        self.spin_react_max_steps.setValue(int(settings.get("react_max_steps", 6)))
         self.spin_ql_max.setValue(int(settings.get("quick_launch_max_suggestions", 5)))
         self.spin_splash_duration.setValue(int(settings.get("startup_splash_duration_ms", 1000)))
 
@@ -996,6 +1059,7 @@ class SettingsDialog(QDialog):
         current["vlm_model"] = self.combo_vlm_model.currentText().strip()
         current["slm_debounce_ms"] = self.spin_debounce.value()
         current["tool_prune_interval"] = self.spin_tool_prune_interval.value()
+        current["react_max_steps"] = self.spin_react_max_steps.value()
         current["quick_launch_max_suggestions"] = self.spin_ql_max.value()
 
         searx_enabled: bool = self.toggle_searxng_enabled.isChecked()

@@ -1548,7 +1548,9 @@ class DiscordBotService:
         if len(history) > max_entries:
             history = history[-max_entries:]
 
-        # Admin receives filtered Ethorax tools; Member receives analyze_image / read_pdf when media is attached
+        # Admin receives filtered Ethorax tools + always-active save_memory; Member receives media readers only
+        from core.tool_registry import ensure_save_memory_schema
+
         candidate_schemas: List[Dict[str, Any]] = []
         if role == "Admin":
             candidate_schemas = _filter_candidate_tools_for_prompt(clean_prompt, settings)
@@ -1562,6 +1564,7 @@ class DiscordBotService:
                 existing_names.add("analyze_image")
             if has_pdfs and "read_pdf" not in existing_names:
                 candidate_schemas.extend(tool_extractor.filter_schemas_by_names(["read_pdf"]))
+            candidate_schemas = ensure_save_memory_schema(candidate_schemas)
         else:
             media_tools: List[str] = []
             if has_images:
@@ -1591,7 +1594,13 @@ class DiscordBotService:
         )
         if allow_tools:
             if role == "Admin":
-                system_prompt += " You may invoke provided tools when needed to fulfill the Admin's request."
+                system_prompt += (
+                    " You may invoke provided tools when needed to fulfill the Admin's request. "
+                    "MANDATORY Memory Tool Rule: Whenever the Admin states ANY new personal detail, correction, "
+                    "specialization, preference, project/creator fact, or says 'remember' / 'make sure you remember' / "
+                    "'keep in mind', you MUST call 'save_memory' FIRST with third-person 'summary' (under 90 chars starting with 'User'), "
+                    "complete third-person 'content', and 'tags' (even if related memories already exist), then reply warmly in second person."
+                )
             else:
                 system_prompt += " You may invoke the provided attachment reader tools ('analyze_image', 'read_pdf') to inspect attached files."
 

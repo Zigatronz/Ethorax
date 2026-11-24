@@ -65,6 +65,7 @@ class EthoraxApplication:
     def __init__(self) -> None:
         # Guard against re-entrant exit or restart triggers
         self._is_exiting: bool = False
+        self._is_restarting: bool = False
         self._exiting_window: Optional[ExitingOverlayWindow] = None
 
         # Create or retrieve the QApplication instance
@@ -653,30 +654,58 @@ class EthoraxApplication:
         )
         return self.app.exec()
 
+    def _resolve_restart_executable(self) -> str:
+        exe_path: Path = Path(sys.executable)
+        if sys.platform == "win32" and exe_path.name.lower() == "python.exe":
+            pythonw_candidate: Path = exe_path.with_name("pythonw.exe")
+            if pythonw_candidate.is_file():
+                return str(pythonw_candidate)
+        return str(exe_path)
+
     def _spawn_restarted_instance(self) -> None:
-        # Spawns a fresh detached Ethorax process after hotkey and single-instance lock are released
+        # Spawns a fresh detached Ethorax process passing --wait-pid so it waits for this PID to exit before binding locks
         entry_script: Path = BASE_DIR / "Ethorax.pyw" if (BASE_DIR / "Ethorax.pyw").is_file() else (BASE_DIR / "app.pyw")
-        cmd: List[str] = [sys.executable, str(entry_script)]
+        python_bin: str = self._resolve_restart_executable()
+        current_pid: int = os.getpid()
+        cmd: List[str] = [python_bin, str(entry_script), "--wait-pid", str(current_pid)]
         try:
             if sys.platform == "win32":
-                # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB
-                creation_flags: int = 0x00000008 | 0x00000200 | 0x01000000
-                subprocess.Popen(
-                    cmd,
-                    cwd=str(BASE_DIR),
-                    close_fds=True,
-                    creationflags=creation_flags,
-                )
+                # Try detached + breakaway from parent job first; fallback to detached + new process group if job restricts breakaway
+                flags_with_breakaway: int = 0x00000008 | 0x00000200 | 0x01000000
+                flags_standard: int = 0x00000008 | 0x00000200
+                try:
+                    subprocess.Popen(
+                        cmd,
+                        cwd=str(BASE_DIR),
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        close_fds=True,
+                        creationflags=flags_with_breakaway,
+                    )
+                except OSError:
+                    subprocess.Popen(
+                        cmd,
+                        cwd=str(BASE_DIR),
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        close_fds=True,
+                        creationflags=flags_standard,
+                    )
             else:
                 subprocess.Popen(
                     cmd,
                     cwd=str(BASE_DIR),
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
                     close_fds=True,
                     start_new_session=True,
                 )
             logger.info(f"Spawned replacement Ethorax process: {cmd}")
         except Exception as e:
-            logger.error(f"Failed to respawn Ethorax during restart: {e}")
+            logger.error(f"Failed to respawn Ethorax during restart: {e}", exc_info=True)
             
     def restart_app(self) -> None:
         # Cleanly shuts down all services and launches a fresh instance of app.pyw
@@ -687,6 +716,7 @@ class EthoraxApplication:
         if self._is_exiting:
             return
         self._is_exiting = True
+        self._is_restarting = bool(restart)
 
         action_label: str = "Restarting Ethorax..." if restart else "Exiting Ethorax..."
         logger.info(action_label)
@@ -698,6 +728,17 @@ class EthoraxApplication:
         self._exiting_window = exiting_win
         exiting_win.show_exiting()
 
+        # Hard watchdog fallback so no hanging socket/thread can ever leave a zombie pythonw process
+        def _force_process_terminate() -> None:
+            try:
+                import logging
+                logging.shutdown()
+            except Exception:
+                pass
+            os._exit(0)
+
+        threading.Timer(4.0, _force_process_terminate).start()
+
         def _perform_shutdown() -> None:
             try:
                 self.hotkey_engine.stop()
@@ -705,7 +746,7 @@ class EthoraxApplication:
                     quick_launch.hide_current()
                 self.tray_manager.hide()
                 self.overlay.hide()
-                self.overlay.close()
+                self.overlay.deleteLater()
 
                 exiting_win.set_status("Stopping extension file watcher...")
                 extension_watcher.stop()
@@ -716,14 +757,25 @@ class EthoraxApplication:
                 exiting_win.set_status("Shutting down Peer-to-Peer Mesh server...")
                 mesh_manager.stop()
 
+                if hasattr(searxng_manager, "stop"):
+                    try:
+                        searxng_manager.stop()
+                    except Exception:
+                        pass
+
                 exiting_win.set_status("Deactivating active extensions...")
                 extension_manager.deactivate_all_active_extensions()
 
                 exiting_win.set_status("Releasing single-instance lock...")
-                self.instance_guard.release()
+                try:
+                    self.instance_guard.release()
+                except Exception as lock_exc:
+                    logger.warning(f"Single-instance release warning during shutdown: {lock_exc}")
 
                 if restart:
-                    exiting_win.set_status("Launching fresh Ethorax instance...")
+                    exiting_win.set_status("Reloading all scripts & launching fresh Ethorax...")
+                    import time as _restart_time
+                    _restart_time.sleep(0.25)
                     self._spawn_restarted_instance()
                 else:
                     exiting_win.set_status("Shutdown complete.")
@@ -733,15 +785,61 @@ class EthoraxApplication:
             def _finalize_exit() -> None:
                 exiting_win.close_exiting()
                 self._exiting_window = None
+                self.app.processEvents()
                 self.app.quit()
+                try:
+                    import logging
+                    logging.shutdown()
+                except Exception:
+                    pass
+                os._exit(0)
 
-            QTimer.singleShot(260, _finalize_exit)
+            QTimer.singleShot(180, _finalize_exit)
 
         QTimer.singleShot(60, _perform_shutdown)
 
 
+def _wait_for_previous_instance_exit(argv: List[str]) -> None:
+    # When launched via restart_app, waits until the old Ethorax PID exits completely so locks/ports/logs are free
+    if "--wait-pid" not in argv:
+        return
+    try:
+        idx: int = argv.index("--wait-pid")
+        old_pid: int = int(argv[idx + 1])
+    except (ValueError, IndexError):
+        return
+    if old_pid <= 0 or old_pid == os.getpid():
+        return
+
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            SYNCHRONIZE: int = 0x00100000
+            kernel32 = ctypes.windll.kernel32
+            handle = kernel32.OpenProcess(SYNCHRONIZE, False, old_pid)
+            if handle:
+                try:
+                    kernel32.WaitForSingleObject(handle, 6000)
+                finally:
+                    kernel32.CloseHandle(handle)
+        except Exception:
+            pass
+    else:
+        import time as _wait_time
+        deadline: float = _wait_time.monotonic() + 6.0
+        while _wait_time.monotonic() < deadline:
+            try:
+                os.kill(old_pid, 0)
+                _wait_time.sleep(0.05)
+            except ProcessLookupError:
+                break
+            except PermissionError:
+                _wait_time.sleep(0.05)
+
+
 def main() -> None:
     # Main entry point function
+    _wait_for_previous_instance_exit(sys.argv[1:])
     ethorax = EthoraxApplication()
     sys.exit(ethorax.start())
 

@@ -59,7 +59,8 @@
         "deep_research_num_ctx": 8192,
         "deep_research_planner_temp": 0.1,
         "deep_research_report_temp": 0.25,
-        "deep_research_model_mode": "main_llm"
+        "deep_research_model_mode": "main_llm",
+        "react_max_steps": 6
     },
     "core_tools": [
         {
@@ -105,6 +106,7 @@
                                 "vlm_model",
                                 "slm_debounce_ms",
                                 "tool_prune_interval",
+                                "react_max_steps",
                                 "global_hotkey",
                                 "shortcut_new_session",
                                 "shortcut_next_session",
@@ -184,6 +186,7 @@
                                 "vlm_model",
                                 "slm_debounce_ms",
                                 "tool_prune_interval",
+                                "react_max_steps",
                                 "global_hotkey",
                                 "shortcut_new_session",
                                 "shortcut_next_session",
@@ -499,8 +502,7 @@
                 "paired",
                 "network",
                 "lan",
-                "tailscale",
-                "online"
+                "tailscale"
             ],
             "group": "mesh",
             "function": {
@@ -634,12 +636,19 @@
                 "articles",
                 "headline",
                 "headlines",
-                "searxng"
+                "searxng",
+                "look",
+                "up",
+                "browse",
+                "check",
+                "verify",
+                "website",
+                "site"
             ],
             "group": "web",
             "function": {
                 "name": "web_search",
-                "description": "Searches the web online via the connected SearXNG instance and returns ranked results with titles, URLs, and snippets.",
+                "description": "Searches the web online via the connected SearXNG instance and returns ranked results with titles, URLs, and snippets. Always call web_search before fetch_webpage whenever you do not yet have a verified URL.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -732,7 +741,7 @@
             "group": "web",
             "function": {
                 "name": "fetch_webpage",
-                "description": "Fetches a webpage URL using curl_cffi and extracts clean readable Markdown using trafilatura.",
+                "description": "Fetches a verified webpage URL (from web_search results or provided directly by the user) using curl_cffi and extracts clean readable Markdown using trafilatura.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -804,8 +813,6 @@
                 "screenshot",
                 "attached",
                 "attachment",
-                "look",
-                "see",
                 "describe",
                 "ocr",
                 "vision",
@@ -1278,197 +1285,6 @@
                     "required": [
                         "task_id",
                         "enabled"
-                    ]
-                }
-            }
-        },
-        {
-            "type": "function",
-            "ui_bound": false,
-            "requires": [],
-            "keywords": [
-                "remember",
-                "memory",
-                "memories",
-                "save",
-                "store",
-                "note",
-                "fact",
-                "preference",
-                "prefer",
-                "like",
-                "love",
-                "hate",
-                "name",
-                "birthday",
-                "live",
-                "pet",
-                "family",
-                "favorite",
-                "my"
-            ],
-            "group": "memory",
-            "function": {
-                "name": "save_memory",
-                "description": "Saves a persistent long-term user fact, preference, relationship, or context into Ethorax's Memory Engine (auto-merges if an identical topic already exists).",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "summary": {
-                            "type": "string",
-                            "description": "Concise index summary of the fact (strictly <= 100 characters, e.g., 'Zigatronz has 2 cats (one black, one white)')."
-                        },
-                        "content": {
-                            "type": "string",
-                            "description": "Detailed, self-contained third-person fact body stored for targeted recall."
-                        },
-                        "tags": {
-                            "type": "array",
-                            "items": {
-                                "type": "string"
-                            },
-                            "description": "Optional list of lowercase category tags (e.g., ['pets', 'personal'])."
-                        }
-                    },
-                    "required": [
-                        "summary",
-                        "content"
-                    ]
-                }
-            }
-        },
-        {
-            "type": "function",
-            "ui_bound": false,
-            "requires": [],
-            "keywords": [
-                "memory",
-                "memories",
-                "update",
-                "edit",
-                "change",
-                "correct",
-                "fact",
-                "preference",
-                "remember"
-            ],
-            "group": "memory",
-            "function": {
-                "name": "update_memory",
-                "description": "Updates an existing long-term memory entry when facts, preferences, or details change.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "memory_id": {
-                            "type": "string",
-                            "description": "The memory ID (e.g., 'mem_a1b2c3d4') to update."
-                        },
-                        "summary": {
-                            "type": "string",
-                            "description": "Optional updated short summary (<= 100 characters)."
-                        },
-                        "content": {
-                            "type": "string",
-                            "description": "Optional updated detailed memory content."
-                        },
-                        "tags": {
-                            "type": "array",
-                            "items": {
-                                "type": "string"
-                            },
-                            "description": "Optional replacement list of tags."
-                        }
-                    },
-                    "required": [
-                        "memory_id"
-                    ]
-                }
-            }
-        },
-        {
-            "type": "function",
-            "ui_bound": false,
-            "requires": [],
-            "keywords": [
-                "memory",
-                "memories",
-                "forget",
-                "delete",
-                "remove",
-                "erase",
-                "fact"
-            ],
-            "group": "memory",
-            "function": {
-                "name": "delete_memory",
-                "description": "Deletes a stored long-term memory entry permanently by memory_id.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "memory_id": {
-                            "type": "string",
-                            "description": "The memory ID (e.g., 'mem_a1b2c3d4') to delete."
-                        }
-                    },
-                    "required": [
-                        "memory_id"
-                    ]
-                }
-            }
-        },
-        {
-            "type": "function",
-            "ui_bound": false,
-            "requires": [],
-            "keywords": [
-                "my",
-                "me",
-                "name",
-                "who",
-                "remember",
-                "recall",
-                "memory",
-                "memories",
-                "know",
-                "about",
-                "favorite",
-                "prefer",
-                "preference",
-                "live",
-                "location",
-                "address",
-                "birthday",
-                "pet",
-                "pets",
-                "family",
-                "friend",
-                "job",
-                "work",
-                "saved",
-                "profile",
-                "personal",
-                "fact",
-                "facts",
-                "tell"
-            ],
-            "group": "memory",
-            "function": {
-                "name": "search_memory",
-                "description": "Searches Ethorax's long-term memory store across summaries, tags, and detailed contents using weighted multi-word ranking.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "query": {
-                            "type": "string",
-                            "description": "Keywords or question describing what to recall from long-term memory."
-                        },
-                        "limit": {
-                            "type": "integer",
-                            "description": "Maximum number of top matching memories to return (default 5)."
-                        }
-                    },
-                    "required": [
-                        "query"
                     ]
                 }
             }

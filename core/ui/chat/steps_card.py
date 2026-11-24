@@ -6,6 +6,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -26,6 +27,8 @@ class AIStepsCard(QFrame):
         self._is_expanded: bool = initially_expanded
 
         self.setObjectName("aiStepsCard")
+        self.setMinimumWidth(0)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         self._apply_card_style()
 
         outer: QVBoxLayout = QVBoxLayout(self)
@@ -44,6 +47,8 @@ class AIStepsCard(QFrame):
         hdr_row.addWidget(self.badge_lbl)
 
         self.btn_toggle: QPushButton = QPushButton()
+        self.btn_toggle.setMinimumWidth(0)
+        self.btn_toggle.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.btn_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_toggle.setStyleSheet(
             """
@@ -90,9 +95,23 @@ class AIStepsCard(QFrame):
             """
         )
 
+    def _logical_step_count(self) -> int:
+        # Counts each Tool Call + matching Tool Output pair as 1 logical ReAct step
+        logical: int = 0
+        prev_was_tool_call: bool = False
+        for item in self._steps:
+            title: str = str(item.get("title", "")).strip()
+            if title.startswith("✓ Tool Output:"):
+                if prev_was_tool_call:
+                    prev_was_tool_call = False
+                    continue
+            logical += 1
+            prev_was_tool_call = title.startswith("⚙ Tool Call:")
+        return logical
+
     def _sync_header(self) -> None:
         arrow: str = "▾" if self._is_expanded else "▸"
-        count: int = len(self._steps)
+        count: int = self._logical_step_count()
         step_word: str = "step" if count == 1 else "steps"
         if self._working:
             self.btn_toggle.setText(f"{arrow} AI Thinking & Steps — Working... ({count} {step_word})")
@@ -115,6 +134,8 @@ class AIStepsCard(QFrame):
         r_layout.setSpacing(3)
 
         t_lbl: QLabel = QLabel(clean_title)
+        t_lbl.setMinimumWidth(0)
+        t_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         t_lbl.setWordWrap(True)
         t_lbl.setStyleSheet(
             "color: #e2e8f0; font-size: 11px; font-weight: 700; background: transparent; border: none;"
@@ -124,6 +145,8 @@ class AIStepsCard(QFrame):
         if clean_detail:
             display_detail: str = clean_detail if len(clean_detail) <= 1200 else clean_detail[:1197] + "..."
             d_lbl: QLabel = QLabel(display_detail)
+            d_lbl.setMinimumWidth(0)
+            d_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
             d_lbl.setWordWrap(True)
             d_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
             d_lbl.setStyleSheet(

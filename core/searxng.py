@@ -225,6 +225,20 @@ def _parse_html_search_results(raw_html: str, max_results: int) -> List[Dict[str
     return results
 
 
+class SearxngPingWorker(QThread):
+    # Emits (is_online, latency_ms, status_message, candidate_or_none)
+    ping_completed: Signal = Signal(bool, float, str, object)
+
+    def __init__(self, manager: "SearxngManager", raw_url: str, parent: Optional[QObject] = None) -> None:
+        super().__init__(parent)
+        self._manager: SearxngManager = manager
+        self._raw_url: str = raw_url
+
+    def run(self) -> None:
+        ok, latency_ms, msg, cand = self._manager.ping_endpoint(self._raw_url)
+        self.ping_completed.emit(ok, latency_ms, msg, cand)
+
+
 class SearxngScanWorker(QThread):
     # Emits (candidate_or_none, needs_user_prompt)
     scan_completed: Signal = Signal(object, bool)
@@ -260,6 +274,40 @@ class SearxngManager(QObject):
     def get_active_url(self) -> str:
         with self._lock:
             return self._active_url
+
+    def _notify_status_changed(self, available: bool, active_url: str) -> None:
+        try:
+            from core.tool_registry import tool_registry
+
+            tool_registry.invalidate_metadata_cache()
+        except Exception:
+            pass
+        self.status_changed.emit(available, active_url)
+
+    def ping_endpoint(self, raw_url: str, timeout: float = 3.5) -> Tuple[bool, float, str, Optional[SearxngCandidate]]:
+        # Tests live reachability & SearXNG schema on a target URL and returns (ok, latency_ms, message, candidate)
+        target_raw: str = str(raw_url or "").strip().rstrip("/") or self.get_active_url() or "http://127.0.0.1:8080"
+        parsed = urllib.parse.urlparse(target_raw if "://" in target_raw else f"http://{target_raw}")
+        host: str = str(parsed.hostname or "").strip()
+        port: int = int(parsed.port or (443 if parsed.scheme == "https" else 80))
+        if not host:
+            return False, 0.0, f"Invalid SearXNG URL: '{target_raw}'", None
+
+        t0: float = time.perf_counter()
+        cand = validate_searxng_endpoint(host, port, timeout=timeout)
+        latency_ms: float = (time.perf_counter() - t0) * 1000.0
+        if cand is None:
+            return False, latency_ms, f"Unreachable or invalid SearXNG at {host}:{port} ({latency_ms:.0f}ms)", None
+
+        peer_map: Dict[str, str] = _collect_mesh_peer_ip_map()
+        self._enrich_peer_info(cand, peer_map)
+        details: List[str] = [cand.instance_name]
+        if cand.engines_count > 0:
+            details.append(f"{cand.engines_count} engines")
+        if cand.categories_count > 0:
+            details.append(f"{cand.categories_count} categories")
+        summary: str = f"Online at {cand.base_url} ({latency_ms:.0f}ms · {', '.join(details)})"
+        return True, latency_ms, summary, cand
 
     def get_status(self) -> Dict[str, Any]:
         with self._lock:
@@ -298,7 +346,7 @@ class SearxngManager(QObject):
                     self._available = False
                     self._active_url = ""
                     self._active_candidate = None
-                self.status_changed.emit(False, "")
+                self._notify_status_changed(False, "")
                 logger.info("[SearXNG] No SearXNG instance detected on localhost or LAN; online search disabled.")
                 return
 
@@ -337,7 +385,7 @@ class SearxngManager(QObject):
             f"[SearXNG] Online search ENABLED using {candidate.base_url} "
             f"(instance='{candidate.instance_name}', {candidate.peer_summary()})"
         )
-        self.status_changed.emit(True, candidate.base_url)
+        self._notify_status_changed(True, candidate.base_url)
 
     def apply_user_decision(self, candidate: SearxngCandidate, allowed: bool) -> None:
         # Records the user's Quick Launch Yes/No decision for a discovered SearXNG instance
@@ -361,7 +409,7 @@ class SearxngManager(QObject):
         save_settings(settings)
         settings_notifier.all_settings_reloaded.emit()
         logger.info(f"[SearXNG] User denied SearXNG at {candidate.base_url}; online search remains disabled.")
-        self.status_changed.emit(False, "")
+        self._notify_status_changed(False, "")
 
     def configure_manual_url(self, raw_url: str, enabled: bool) -> Tuple[bool, str]:
         # Validates and applies a manually configured SearXNG URL from Settings
@@ -371,7 +419,7 @@ class SearxngManager(QObject):
                 self._available = False
                 self._active_url = ""
                 self._active_candidate = None
-            self.status_changed.emit(False, "")
+            self._notify_status_changed(False, "")
             return True, "SearXNG online search disabled."
 
         parsed = urllib.parse.urlparse(clean_url if "://" in clean_url else f"http://{clean_url}")
@@ -386,7 +434,7 @@ class SearxngManager(QObject):
                 self._available = False
                 self._active_url = ""
                 self._active_candidate = None
-            self.status_changed.emit(False, "")
+            self._notify_status_changed(False, "")
             return False, f"Could not validate a SearXNG instance at {host}:{port}."
 
         peer_map: Dict[str, str] = _collect_mesh_peer_ip_map()

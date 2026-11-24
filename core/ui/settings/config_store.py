@@ -77,6 +77,7 @@ def get_default_settings() -> Dict[str, Any]:
         "vlm_model": "moondream:latest",
         "slm_debounce_ms": 150,
         "tool_prune_interval": 3,
+        "react_max_steps": 6,
         "global_hotkey": "Alt+Space",
         "shortcut_new_session": "Ctrl+N",
         "shortcut_next_session": "Ctrl+Tab",
@@ -369,6 +370,7 @@ def update_setting(key: str, value: Any) -> Tuple[bool, str]:
         "vlm_model",
         "slm_debounce_ms",
         "tool_prune_interval",
+        "react_max_steps",
         "global_hotkey",
         "shortcut_new_session",
         "shortcut_next_session",
@@ -420,6 +422,7 @@ def update_setting(key: str, value: Any) -> Tuple[bool, str]:
             "ollama_port",
             "slm_debounce_ms",
             "tool_prune_interval",
+            "react_max_steps",
             "quick_launch_max_suggestions",
             "startup_splash_duration_ms",
             "chat_win_width",
@@ -435,6 +438,8 @@ def update_setting(key: str, value: Any) -> Tuple[bool, str]:
             int_val: int = max(0, int(value))
             if clean_key == "tool_prune_interval":
                 int_val = max(1, min(50, int_val))
+            elif clean_key == "react_max_steps":
+                int_val = max(1, min(25, int_val))
             elif clean_key == "chat_win_width":
                 int_val = max(860, min(3840, int_val))
             elif clean_key == "chat_win_height":

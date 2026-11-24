@@ -319,21 +319,21 @@ def render_markdown_to_html(md_text: str) -> str:
         body_html = _fallback_markdown_to_html(cleaned_md)
 
     css: str = (
-        "body { color: #f1f5f9; font-family: 'Segoe UI', system-ui, sans-serif; font-size: 13px; margin: 0; padding: 0; }"
-        "p { margin: 4px 0 6px 0; }"
+        "body { color: #f1f5f9; font-family: 'Segoe UI', system-ui, sans-serif; font-size: 13px; margin: 0; padding: 0; word-wrap: break-word; }"
+        "p { margin: 4px 0 6px 0; word-wrap: break-word; }"
         "h1 { color: #38bdf8; font-size: 17px; font-weight: 700; margin: 8px 0 4px 0; }"
         "h2 { color: #38bdf8; font-size: 15px; font-weight: 700; margin: 7px 0 4px 0; }"
         "h3, h4 { color: #7dd3fc; font-size: 13px; font-weight: 700; margin: 6px 0 3px 0; }"
-        "a { color: #38bdf8; text-decoration: underline; }"
-        "code { background-color: #0f172a; color: #7dd3fc; font-family: monospace; font-size: 12px; padding: 1px 4px; }"
+        "a { color: #38bdf8; text-decoration: underline; word-wrap: break-word; }"
+        "code { background-color: #0f172a; color: #7dd3fc; font-family: monospace; font-size: 12px; padding: 1px 4px; word-wrap: break-word; }"
         "pre { background-color: #0b0e17; color: #e2e8f0; border: 1px solid #334155; padding: 8px 10px; "
-        "font-family: monospace; font-size: 12px; white-space: pre-wrap; margin: 6px 0; }"
+        "font-family: monospace; font-size: 12px; white-space: pre-wrap; word-wrap: break-word; margin: 6px 0; }"
         "blockquote { border-left: 3px solid #38bdf8; padding-left: 8px; color: #cbd5e1; margin: 5px 0; }"
         "ul, ol { margin: 4px 0 6px 16px; padding: 0; }"
-        "li { margin: 2px 0; }"
-        "table { border-collapse: collapse; margin: 6px 0; width: 100%; }"
-        "th { background-color: #0f172a; color: #7dd3fc; font-weight: 700; border: 1px solid #334155; padding: 4px 8px; text-align: left; }"
-        "td { border: 1px solid #334155; padding: 4px 8px; }"
+        "li { margin: 2px 0; word-wrap: break-word; }"
+        "table { border-collapse: collapse; margin: 6px 0; width: 100%; table-layout: fixed; }"
+        "th { background-color: #0f172a; color: #7dd3fc; font-weight: 700; border: 1px solid #334155; padding: 4px 8px; text-align: left; word-wrap: break-word; }"
+        "td { border: 1px solid #334155; padding: 4px 8px; word-wrap: break-word; }"
         "hr { border: 0; border-top: 1px solid #334155; margin: 8px 0; }"
     )
     return f"<html><head><style>{css}</style></head><body>{body_html}</body></html>"
@@ -393,8 +393,10 @@ class MarkdownBubbleView(QFrame):
 
     def set_max_bubble_width(self, max_width: int) -> None:
         # Updates bubble wrapping width dynamically when the chat window is resized
-        self._max_bubble_width = max(260, int(max_width))
-        self._sync_height()
+        new_max: int = max(180, int(max_width))
+        if new_max != self._max_bubble_width:
+            self._max_bubble_width = new_max
+            self._sync_height()
 
     def set_markdown(self, md_text: str) -> None:
         # Updates rendered Markdown content incrementally (used during live token streaming)
@@ -403,11 +405,11 @@ class MarkdownBubbleView(QFrame):
 
     def _sync_height(self) -> None:
         # Computes exact full wrapped document height so no text is ever clipped or internally scrolled
-        inner_max: int = max(200, self._max_bubble_width - (self._pad_x * 2))
+        inner_max: int = max(140, self._max_bubble_width - (self._pad_x * 2))
         doc = self._browser.document()
         doc.setTextWidth(-1.0)
         ideal_w: float = doc.idealWidth()
-        target_text_w: int = int(min(float(inner_max), max(120.0, math.ceil(ideal_w) + 6.0)))
+        target_text_w: int = int(min(float(inner_max), max(96.0, math.ceil(ideal_w) + 6.0)))
         doc.setTextWidth(float(target_text_w))
         layout_size = doc.documentLayout().documentSize()
         content_h: int = max(22, int(math.ceil(layout_size.height())) + 8)
@@ -435,6 +437,8 @@ class CollapsibleMessageCard(QFrame):
         self._accent_color: str = accent_color
 
         self.setObjectName("collapsibleCard")
+        self.setMinimumWidth(0)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         self.setStyleSheet(
             """
             QFrame#collapsibleCard {
@@ -462,6 +466,8 @@ class CollapsibleMessageCard(QFrame):
 
         escaped_title: str = self._summary_title.replace("&", "&&")
         self.btn_toggle: QPushButton = QPushButton(f"▸ {escaped_title} (Click to expand)")
+        self.btn_toggle.setMinimumWidth(0)
+        self.btn_toggle.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.btn_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_toggle.setStyleSheet(
             """
@@ -485,6 +491,8 @@ class CollapsibleMessageCard(QFrame):
         layout.addLayout(top_row)
 
         self.body_lbl: QLabel = QLabel(full_content)
+        self.body_lbl.setMinimumWidth(0)
+        self.body_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.body_lbl.setWordWrap(True)
         self.body_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.body_lbl.setVisible(False)

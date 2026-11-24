@@ -8,7 +8,7 @@ from datetime import datetime
 from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
-from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
+from PySide6.QtCore import QObject, QRunnable, QThread, QThreadPool, Signal
 from core.logger import logger
 from core.settings import (
     get_configured_slm_model,
@@ -1047,3 +1047,574 @@ def execute_memory_tool(tool_name: str, arguments: Dict[str, Any]) -> Dict[str, 
             ],
         }
     return {"status": "error", "message": f"Unknown memory tool '{tool_name}'."}
+
+
+import hashlib as _mem_hashlib
+import re as _mem_re
+
+
+_SELF_REF_TOKENS: set[str] = {
+    "my", "mine", "i", "me", "im", "i'm", "myself", "we", "our", "ours", "us",
+}
+_TRIGGER_STOPWORDS: set[str] = {
+    "the", "and", "for", "with", "that", "this", "from", "have", "has", "had",
+    "are", "was", "were", "been", "being", "what", "when", "where", "which",
+    "who", "whom", "whose", "why", "how", "can", "could", "would", "should",
+    "will", "shall", "may", "might", "do", "does", "did", "is", "it", "its",
+    "to", "of", "in", "on", "at", "by", "or", "an", "as", "be", "into", "about",
+}
+
+
+def _tokenize_memory_text(text: str) -> set[str]:
+    return {
+        tok
+        for tok in _mem_re.findall(r"[a-z0-9_]+", str(text or "").lower())
+        if len(tok) >= 2 and tok not in _TRIGGER_STOPWORDS
+    }
+
+
+def _memory_entry_signature(entry: Dict[str, Any]) -> str:
+    payload = json.dumps(
+        {
+            "id": str(entry.get("id", "")),
+            "title": str(entry.get("title", "")),
+            "category": str(entry.get("category", "")),
+            "content": str(entry.get("content", "")),
+            "tags": list(entry.get("tags", []) or []),
+        },
+        sort_keys=True,
+        ensure_ascii=False,
+    )
+    return _mem_hashlib.sha256(payload.encode("utf-8")).hexdigest()[:12]
+
+
+def _normalize_memory_record(raw: Any, fallback_idx: int) -> Optional[Dict[str, Any]]:
+    if not isinstance(raw, dict):
+        return None
+    mid: str = str(
+        raw.get("id")
+        or raw.get("mem_id")
+        or raw.get("key")
+        or raw.get("summary")
+        or raw.get("title")
+        or f"mem_{fallback_idx}"
+    ).strip()
+    summary_title: str = str(
+        raw.get("summary")
+        or raw.get("title")
+        or raw.get("topic")
+        or raw.get("name")
+        or raw.get("key")
+        or ""
+    ).strip()
+    body: str = str(
+        raw.get("content")
+        or raw.get("value")
+        or raw.get("text")
+        or raw.get("fact")
+        or ""
+    ).strip()
+    if not summary_title and body:
+        summary_title = _clean_summary(body)
+    title: str = summary_title or "Untitled Memory" 
+    category: str = str(raw.get("category") or raw.get("type") or "memory").strip()
+    tags_raw: Any = raw.get("tags") or raw.get("keywords") or []
+    tags: List[str] = [str(t).strip() for t in (tags_raw if isinstance(tags_raw, list) else []) if str(t).strip()]
+
+    if not title and not body:
+        return None
+
+    item: Dict[str, Any] = dict(raw)
+    item["id"] = mid
+    item["title"] = title or mid
+    item["category"] = category
+    item["content"] = body
+    item["tags"] = tags
+    item["_mem_id"] = mid
+    item["_mem_title"] = title or mid
+    item["_mem_category"] = category
+    item["_mem_content"] = body
+    item["_mem_sig"] = _memory_entry_signature(item)
+    return item
+
+
+def _extract_records_from_json_payload(payload: Any) -> List[Dict[str, Any]]:
+    records: List[Dict[str, Any]] = []
+    if isinstance(payload, list):
+        for r in payload:
+            if isinstance(r, dict):
+                records.append(r)
+    elif isinstance(payload, dict):
+        for key in ("memories", "entries", "items", "records", "data"):
+            val = payload.get(key)
+            if isinstance(val, list):
+                for r in val:
+                    if isinstance(r, dict):
+                        records.append(r)
+        if not records and any(k in payload for k in ("content", "value", "text", "fact", "title")):
+            records.append(payload)
+    return records
+
+
+def get_all_memory_entries() -> List[Dict[str, Any]]:
+    # Reads stored memory entries from MemoryEngine, userdata/memory/ directory, or userdata/memory.json
+    base_dir: Path = Path(__file__).resolve().parent.parent
+    raw_records: List[Dict[str, Any]] = []
+
+    try:
+        for obj_name in ("memory_engine", "MemoryEngine"):
+            engine = globals().get(obj_name)
+            if engine is None:
+                continue
+            for method_name in ("list_all_memories", "list_memories", "get_all_memories", "get_memories", "all_memories"):
+                fn = getattr(engine, method_name, None)
+                if callable(fn):
+                    res = fn()
+                    raw_records.extend(_extract_records_from_json_payload(res))
+                    break
+            if raw_records:
+                break
+    except Exception:
+        pass
+
+    candidate_sources: List[Path] = [
+        base_dir / "userdata" / "memory.json",
+    ]
+    mem_dir: Path = base_dir / "userdata" / "memory"
+    if mem_dir.exists() and mem_dir.is_dir():
+        candidate_sources.extend(sorted(mem_dir.rglob("*.json")))
+
+    for src in candidate_sources:
+        if not src.exists() or not src.is_file():
+            continue
+        try:
+            data = json.loads(src.read_text(encoding="utf-8"))
+            raw_records.extend(_extract_records_from_json_payload(data))
+        except Exception:
+            continue
+
+    normalized: List[Dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for idx, rec in enumerate(raw_records):
+        norm = _normalize_memory_record(rec, idx)
+        if norm is None:
+            continue
+        mid = str(norm["_mem_id"])
+        if mid in seen_ids:
+            continue
+        seen_ids.add(mid)
+        normalized.append(norm)
+    return normalized
+def build_dynamic_memory_trigger_terms(entries: Optional[List[Dict[str, Any]]] = None) -> set[str]:
+    # Dynamically derives lookup trigger terms from stored memory titles, tags, categories, and key words
+    items = entries if entries is not None else get_all_memory_entries()
+    dynamic_terms: set[str] = set()
+    for mem in items:
+        for field in ("title", "category", "content"):
+            dynamic_terms.update(_tokenize_memory_text(str(mem.get(field, ""))))
+        for tag in list(mem.get("tags", []) or []):
+            dynamic_terms.update(_tokenize_memory_text(str(tag)))
+    return dynamic_terms
+
+
+def match_memory_candidates(
+    prompt: str,
+    limit: int = 6,
+    entries_override: Optional[List[Dict[str, Any]]] = None,
+) -> List[Dict[str, Any]]:
+    # Scores stored memories dynamically against prompt tokens + self-referential cues (zero hardcoded memory verbs)
+    clean_prompt: str = str(prompt or "").strip()
+    if not clean_prompt:
+        return []
+
+    if entries_override is not None:
+        entries = []
+        for idx, raw_item in enumerate(entries_override):
+            norm = _normalize_memory_record(raw_item, idx)
+            if norm is not None:
+                entries.append(norm)
+    else:
+        entries = get_all_memory_entries()
+    if not entries:
+        return []
+
+    lower_prompt: str = clean_prompt.lower()
+    prompt_tokens: set[str] = _tokenize_memory_text(lower_prompt)
+    dynamic_vocab: set[str] = build_dynamic_memory_trigger_terms(entries)
+    is_personal_recall_query: bool = bool(
+        _mem_re.search(
+            r"\b(?:who\s+am\s+i|my\s+name|my\s+matric|where\s+do\s+i|what\s+do\s+you\s+know\s+about\s+me|do\s+you\s+remember)\b",
+            lower_prompt,
+        )
+    )
+    has_dynamic_overlap: bool = bool(prompt_tokens & dynamic_vocab)
+
+    if not is_personal_recall_query and not has_dynamic_overlap:
+        return []
+
+    scored: List[tuple[int, Dict[str, Any]]] = []
+    for idx, mem in enumerate(entries):
+        mid: str = str(mem.get("id") or mem.get("title") or f"mem_{idx}").strip()
+        title: str = str(mem.get("title") or mid).strip()
+        category: str = str(mem.get("category") or "general").strip()
+        body: str = str(mem.get("content") or "").strip()
+        tags: List[str] = [str(t).strip() for t in list(mem.get("tags", []) or []) if str(t).strip()]
+
+        title_tokens: set[str] = _tokenize_memory_text(title)
+        tag_tokens: set[str] = _tokenize_memory_text(" ".join(tags))
+        cat_tokens: set[str] = _tokenize_memory_text(category)
+        body_tokens: set[str] = _tokenize_memory_text(body)
+
+        score: int = 0
+        if title.lower() and title.lower() in lower_prompt:
+            score += 10
+        score += 5 * len(prompt_tokens & title_tokens)
+        score += 4 * len(prompt_tokens & tag_tokens)
+        score += 3 * len(prompt_tokens & cat_tokens)
+        score += 2 * len(prompt_tokens & body_tokens)
+        if is_personal_recall_query and score == 0:
+            score += 1
+
+        if score > 0:
+            item_copy = dict(mem)
+            item_copy["_mem_id"] = mid
+            item_copy["_mem_title"] = title
+            item_copy["_mem_category"] = category
+            item_copy["_mem_content"] = body
+            item_copy["_mem_score"] = score
+            item_copy["_mem_sig"] = _memory_entry_signature(mem)
+            scored.append((score, item_copy))
+
+    scored.sort(key=lambda pair: (-pair[0], str(pair[1].get("_mem_title", ""))))
+    return [entry for _sc, entry in scored[: max(1, int(limit))]]
+
+
+def collect_injection_for_prompt(
+    prompt: str,
+    already_injected: Dict[str, str],
+    max_items: int = 4,
+    entries_override: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    # Selects newly matched memories not yet injected with the same signature in the active session
+    candidates: List[Dict[str, Any]] = match_memory_candidates(
+        prompt,
+        limit=max(4, max_items * 2),
+        entries_override=entries_override,
+    )
+    selected: List[Dict[str, Any]] = []
+    updated_map: Dict[str, str] = dict(already_injected or {})
+
+    for cand in candidates:
+        mid: str = str(cand.get("_mem_id", ""))
+        sig: str = str(cand.get("_mem_sig", ""))
+        if not mid:
+            continue
+        if updated_map.get(mid) == sig:
+            continue
+        updated_map[mid] = sig
+        selected.append(cand)
+        if len(selected) >= max(1, int(max_items)):
+            break
+
+    lines: List[str] = []
+    titles: List[str] = []
+    for m in selected:
+        t = str(m.get("_mem_title", "Memory")).strip()
+        c = str(m.get("_mem_content", "")).strip()
+        cat = str(m.get("_mem_category", "")).strip()
+        prefix = f"[{cat}] {t}" if cat else t
+        lines.append(f"- {prefix}: {c}")
+        titles.append(t)
+
+    formatted_block: str = ""
+    if lines:
+        formatted_block = "<injected_memories>\n" + "\n".join(lines) + "\n</injected_memories>"
+
+    return {
+        "candidates": candidates,
+        "injected": selected,
+        "injected_map": updated_map,
+        "titles": titles,
+        "formatted_block": formatted_block,
+    }
+
+
+_EXPLICIT_REMEMBER_PATTERNS: Tuple[_mem_re.Pattern[str], ...] = (
+    _mem_re.compile(r"\b(?:please\s+)?remember\s+(?:that\s+)?(?:i\b|my\b|we\b|our\b|to\b)", _mem_re.IGNORECASE),
+    _mem_re.compile(r"\b(?:keep\s+in\s+mind|don'?t\s+forget|do\s+not\s+forget|note\s+that|save\s+(?:this\s+)?to\s+memory|memorize)\b", _mem_re.IGNORECASE),
+)
+
+_DURABLE_FACT_PATTERNS: Tuple[_mem_re.Pattern[str], ...] = (
+    _mem_re.compile(r"\b(?:i\s+live\s+in|i'?m\s+living\s+in|i\s+am\s+living\s+in|i\s+moved\s+to|i\s+reside\s+in|i\s+stay\s+in|my\s+address\s+is|my\s+location\s+is|my\s+hometown\s+is)\b", _mem_re.IGNORECASE),
+    _mem_re.compile(r"\b(?:my\s+name\s+is|call\s+me|my\s+nickname\s+is|i\s+was\s+born|my\s+birthday\s+is)\b", _mem_re.IGNORECASE),
+    _mem_re.compile(r"\b(?:i\s+study\s+at|i\s+studied\s+at|i\s+graduated\s+from|my\s+major\s+is|my\s+degree\s+is|my\s+university\s+is|my\s+college\s+is|my\s+school\s+is)\b", _mem_re.IGNORECASE),
+    _mem_re.compile(r"\b(?:i\s+work\s+at|i\s+work\s+as|my\s+job\s+is|my\s+profession\s+is|my\s+role\s+is|my\s+company\s+is)\b", _mem_re.IGNORECASE),
+    _mem_re.compile(r"\b(?:i\s+prefer|my\s+favorite|my\s+favourite|i\s+always\s+use|my\s+setup\s+is|my\s+gpu\s+is|my\s+cpu\s+is|my\s+os\s+is|my\s+timezone\s+is)\b", _mem_re.IGNORECASE),
+)
+
+_RECALL_ONLY_PREFIX: _mem_re.Pattern[str] = _mem_re.compile(
+    r"^(?:do|can|could|would|will)\s+you\s+remember\b",
+    _mem_re.IGNORECASE,
+)
+
+
+def should_attempt_memory_extraction(user_prompt: str) -> bool:
+    # Fast deterministic gate deciding whether a user message may contain a durable personal fact or memory directive
+    clean: str = str(user_prompt or "").strip()
+    if not clean or len(clean) > 1200:
+        return False
+    if _RECALL_ONLY_PREFIX.match(clean):
+        return False
+    if any(pat.search(clean) for pat in _EXPLICIT_REMEMBER_PATTERNS):
+        return True
+    if any(pat.search(clean) for pat in _DURABLE_FACT_PATTERNS):
+        return True
+    return False
+
+
+def _fallback_extract_explicit_remember(user_prompt: str) -> Optional[Dict[str, Any]]:
+    # Deterministic fallback when the user explicitly wrote 'remember that ...' and SLM is unavailable
+    match = _mem_re.search(
+        r"\b(?:please\s+)?(?:remember|keep\s+in\s+mind|don'?t\s+forget|note)\s+(?:that\s+)?(.+)$",
+        user_prompt.strip(),
+        flags=_mem_re.IGNORECASE,
+    )
+    if not match:
+        return None
+    fact: str = match.group(1).strip().rstrip(".!?")
+    if len(fact) < 4:
+        return None
+    # Convert simple first-person pronouns to third-person User phrasing
+    third_person: str = _mem_re.sub(r"\bI\s+am\b", "User is", fact, flags=_mem_re.IGNORECASE)
+    third_person = _mem_re.sub(r"\bI'm\b", "User is", third_person, flags=_mem_re.IGNORECASE)
+    third_person = _mem_re.sub(r"\bI\b", "User", third_person, flags=_mem_re.IGNORECASE)
+    third_person = _mem_re.sub(r"\bmy\b", "User's", third_person, flags=_mem_re.IGNORECASE)
+    third_person = third_person[0].upper() + third_person[1:]
+    return {
+        "summary": _clean_summary(third_person),
+        "content": f"{third_person}.",
+        "tags": ["user_note"],
+    }
+
+
+def extract_and_save_memory_from_turn(
+    user_prompt: str,
+    assistant_reply: str = "",
+) -> Optional[Dict[str, Any]]:
+    # Uses SLM to extract durable personal facts/preferences from a user turn and saves via MemoryEngine
+    clean_prompt: str = str(user_prompt or "").strip()
+    if not should_attempt_memory_extraction(clean_prompt):
+        return None
+
+    sys_prompt: str = (
+        "You are Ethorax's Automatic Memory Extractor. "
+        "Analyze the user's message to determine if it states a durable personal fact, identity detail, "
+        "location, education/work info, hardware/software setup, preference, or an explicit request to remember something. "
+        "Do NOT save questions, commands, web search queries, or temporary tasks. "
+        "Write 'summary' (strictly under 90 characters) and 'content' in clear third-person starting with 'User' "
+        "(e.g. summary: 'User lives in Malaysia', content: 'User lives in Malaysia.'). "
+        "Respond ONLY with valid JSON: "
+        "{\"should_save\": true, \"summary\": \"...\", \"content\": \"...\", \"tags\": [\"tag1\", \"tag2\"]} "
+        "or {\"should_save\": false}."
+    )
+    usr_prompt: str = f"User message:\n{clean_prompt}"
+    if str(assistant_reply or "").strip():
+        usr_prompt += f"\n\nAssistant reply (context only):\n{str(assistant_reply).strip()[:300]}"
+
+    extracted: Optional[Dict[str, Any]] = None
+    ok, raw_resp = _ollama_slm_json_call(sys_prompt, usr_prompt, timeout_sec=20, temperature=0.0)
+    if ok and raw_resp:
+        parsed: Any = _extract_json_block(raw_resp)
+        if isinstance(parsed, dict):
+            if not bool(parsed.get("should_save", False)):
+                logger.debug(f"[MemoryAutoSave] SLM decided no durable memory to save for: '{clean_prompt[:60]}'")
+                return None
+            sum_txt: str = _clean_summary(str(parsed.get("summary", "")))
+            body_txt: str = str(parsed.get("content", "")).strip() or sum_txt
+            tags_list: List[str] = _normalize_tags(parsed.get("tags", []))
+            if sum_txt:
+                extracted = {
+                    "summary": sum_txt,
+                    "content": body_txt,
+                    "tags": tags_list,
+                }
+
+    if extracted is None and not ok:
+        extracted = _fallback_extract_explicit_remember(clean_prompt)
+
+    if not extracted:
+        return None
+
+    save_res: Dict[str, Any] = memory_engine.save_memory(
+        summary=extracted["summary"],
+        content=extracted["content"],
+        tags=extracted.get("tags", []),
+        allow_auto_merge=True,
+    )
+    if save_res.get("status") != "success":
+        return None
+
+    mem_obj: Dict[str, Any] = dict(save_res.get("memory") or {})
+    action_str: str = str(save_res.get("action", "created")).strip().lower()
+    tags_joined: str = ", ".join(mem_obj.get("tags", [])) or "general"
+    formatted_block: str = (
+        "<saved_memory>\n"
+        f"- Action: {action_str}\n"
+        f"- Summary: {mem_obj.get('summary', extracted['summary'])}\n"
+        f"- Details: {mem_obj.get('content', extracted['content'])}\n"
+        f"- Tags: {tags_joined}\n"
+        "</saved_memory>"
+    )
+    logger.info(
+        f"[MemoryAutoSave] Automatically {action_str} memory '{mem_obj.get('id', '')}': {mem_obj.get('summary', '')}"
+    )
+    return {
+        "action": action_str,
+        "memory": mem_obj,
+        "formatted_block": formatted_block,
+    }
+
+
+class MemoryExtractWorker(QThread):
+    # Emits (session_id, saved_result_dict) when background SLM extraction persists a memory
+    memory_saved: Signal = Signal(str, dict)
+
+    def __init__(
+        self,
+        session_id: str,
+        user_prompt: str,
+        assistant_reply: str = "",
+        parent: Optional[QObject] = None,
+    ) -> None:
+        super().__init__(parent)
+        self.session_id: str = str(session_id or "").strip()
+        self.user_prompt: str = str(user_prompt or "").strip()
+        self.assistant_reply: str = str(assistant_reply or "").strip()
+
+    def run(self) -> None:
+        if not self.session_id or not self.user_prompt:
+            return
+        try:
+            result: Optional[Dict[str, Any]] = extract_and_save_memory_from_turn(
+                user_prompt=self.user_prompt,
+                assistant_reply=self.assistant_reply,
+            )
+            if result is not None:
+                self.memory_saved.emit(self.session_id, result)
+        except Exception as exc:
+            logger.debug(f"[MemoryAutoSave] Background extraction worker error: {exc}")
+
+
+MEMORY_COMMIT_TAG: str = "ethorax_mem_commit"
+
+_MEM_TAG_COMPLETE_RE: _mem_re.Pattern[str] = _mem_re.compile(
+    r"<ethorax_mem_commit>\s*([\s\S]*?)\s*</ethorax_mem_commit>",
+    _mem_re.IGNORECASE,
+)
+_MEM_TAG_UNCLOSED_TAIL_RE: _mem_re.Pattern[str] = _mem_re.compile(
+    r"<ethorax_mem_commit>\s*([\s\S]*)$",
+    _mem_re.IGNORECASE,
+)
+
+
+def extract_and_strip_memory_commit_tag(raw_text: str) -> Tuple[str, Optional[str]]:
+    # Extracts <ethorax_mem_commit>...</ethorax_mem_commit> payload and strips the tag from visible assistant text
+    text: str = str(raw_text or "")
+    if "<ethorax_mem_commit>" not in text.lower():
+        return text.strip(), None
+
+    matches: List[str] = _MEM_TAG_COMPLETE_RE.findall(text)
+    cleaned: str = _MEM_TAG_COMPLETE_RE.sub("", text)
+
+    if not matches:
+        tail_match = _MEM_TAG_UNCLOSED_TAIL_RE.search(cleaned)
+        if tail_match is not None:
+            matches = [tail_match.group(1)]
+            cleaned = _MEM_TAG_UNCLOSED_TAIL_RE.sub("", cleaned)
+
+    cleaned = cleaned.strip()
+    payload: Optional[str] = None
+    for candidate in reversed(matches):
+        cand_clean: str = str(candidate or "").strip()
+        if cand_clean:
+            payload = cand_clean
+            break
+
+    return cleaned, payload
+
+
+def commit_tail_tag_memory(raw_payload: str) -> Optional[Dict[str, Any]]:
+    # Tolerantly parses the Main LLM's <ethorax_mem_commit> payload and saves via MemoryEngine
+    cleaned: str = str(raw_payload or "").strip()
+    if not cleaned:
+        return None
+
+    # Strip optional markdown code fences inside the tag
+    cleaned = _mem_re.sub(r"^```(?:json)?\s*|\s*```$", "", cleaned, flags=_mem_re.IGNORECASE).strip()
+    if not cleaned or cleaned in ("...", "User ...", '""', "{}", "null", "none"):
+        return None
+
+    summary_val: str = ""
+    content_val: str = ""
+    tags_val: List[str] = []
+
+    parsed: Any = _extract_json_block(cleaned)
+    if isinstance(parsed, dict):
+        raw_sum: str = str(
+            parsed.get("summary")
+            or parsed.get("what_to_remember")
+            or parsed.get("fact")
+            or parsed.get("memory")
+            or ""
+        ).strip()
+        raw_body: str = str(parsed.get("content") or parsed.get("details") or raw_sum).strip()
+        if not raw_sum or raw_sum in ("...", "User ..."):
+            return None
+        summary_val = _clean_summary(raw_sum)
+        content_val = raw_body or summary_val
+        tags_val = _normalize_tags(parsed.get("tags", []))
+    else:
+        # Fallback if model emitted plain text inside <ethorax_mem_commit>
+        plain: str = cleaned.strip().strip('"').strip("'").rstrip(".!?")
+        if len(plain) < 4 or plain.lower() in ("none", "nothing", "n/a", "user ..."):
+            return None
+        third_person: str = _mem_re.sub(r"\bI\s+am\b", "User is", plain, flags=_mem_re.IGNORECASE)
+        third_person = _mem_re.sub(r"\bI'm\b", "User is", third_person, flags=_mem_re.IGNORECASE)
+        third_person = _mem_re.sub(r"\bI\b", "User", third_person, flags=_mem_re.IGNORECASE)
+        third_person = _mem_re.sub(r"\bmy\b", "User's", third_person, flags=_mem_re.IGNORECASE)
+        third_person = third_person[0].upper() + third_person[1:]
+        summary_val = _clean_summary(third_person)
+        content_val = f"{third_person}."
+        tags_val = ["user_note"]
+
+    if not summary_val:
+        return None
+
+    save_res: Dict[str, Any] = memory_engine.save_memory(
+        summary=summary_val,
+        content=content_val,
+        tags=tags_val,
+        allow_auto_merge=True,
+    )
+    if save_res.get("status") != "success":
+        return None
+
+    mem_obj: Dict[str, Any] = dict(save_res.get("memory") or {})
+    action_str: str = str(save_res.get("action", "created")).strip().lower()
+    tags_joined: str = ", ".join(mem_obj.get("tags", [])) or "general"
+    formatted_block: str = (
+        "<saved_memory>\n"
+        f"- Action: {action_str}\n"
+        f"- Summary: {mem_obj.get('summary', summary_val)}\n"
+        f"- Details: {mem_obj.get('content', content_val)}\n"
+        f"- Tags: {tags_joined}\n"
+        "</saved_memory>"
+    )
+    logger.info(
+        f"[MemoryTailTag] Committed ({action_str}) memory '{mem_obj.get('id', '')}': {mem_obj.get('summary', '')}"
+    )
+    return {
+        "action": action_str,
+        "memory": mem_obj,
+        "formatted_block": formatted_block,
+    }
