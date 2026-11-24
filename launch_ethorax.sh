@@ -16,7 +16,7 @@ VENV_PYTHON="$VENV_DIR/bin/python"
 VENV_PIP="$VENV_DIR/bin/pip"
 REQ_FILE="$DIR/requirements.txt"
 HASH_FILE="$VENV_DIR/.req_hash"
-APP_ENTRY="$DIR/app.pyw"
+APP_ENTRY="$DIR/Ethorax.pyw"
 
 # Verify Python 3 is available on the system
 if ! command -v python3 >/dev/null 2>&1; then
@@ -61,7 +61,7 @@ else
     echo "[Ethorax] Warning: requirements.txt not found at $REQ_FILE; skipping dependency install."
 fi
 
-# 4. Run app.pyw using the virtual environment's Python interpreter
+# 4. Run Ethorax.pyw using the virtual environment's Python interpreter
 if [ ! -f "$APP_ENTRY" ]; then
     echo "[Ethorax] Error: Entrypoint not found at $APP_ENTRY" >&2
     exit 1
