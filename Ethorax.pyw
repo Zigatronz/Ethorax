@@ -51,7 +51,7 @@ from core.chat_gui import ChatOverlayWindow
 from core.chat import OllamaHealthCheckWorker, warm_up_both_models
 from core.extension_manager import extension_manager, extension_watcher
 from core.startup import SingleInstanceGuard, StartupSplashScreen, ExitingOverlayWindow
-from core.quick_launch import quick_launch
+from core.prompt_overlay import prompt_overlay
 from core.toolextractor import tool_extractor
 from core.notification import notification_manager, theme_manager, load_ethorax_icon
 from core.create_extension import CreateExtensionDialog
@@ -148,10 +148,10 @@ class EthoraxApplication:
         # Connect 3-stage global hotkey cycle
         self.hotkey_engine.hotkey_triggered.connect(self.handle_global_hotkey_cycle)
 
-        # Connect Quick Launch signals
-        quick_launch.zero_arg_tool_triggered.connect(self._on_quick_launch_zero_arg_tool)
-        quick_launch.freeform_prompt_handoff.connect(self._on_quick_launch_freeform_handoff)
-        quick_launch.switch_to_chat_requested.connect(self.summon_chat_directly)
+        # Connect Prompt Overlay signals
+        prompt_overlay.zero_arg_tool_triggered.connect(self._on_quick_launch_zero_arg_tool)
+        prompt_overlay.freeform_prompt_handoff.connect(self._on_quick_launch_freeform_handoff)
+        prompt_overlay.switch_to_chat_requested.connect(self.summon_chat_directly)
 
         # Connect low-CPU extension watcher signal
         extension_watcher.changes_detected.connect(self._on_extension_files_changed)
@@ -168,8 +168,8 @@ class EthoraxApplication:
 
     def handle_global_hotkey_cycle(self) -> None:
         # 3-stage hotkey cycle:
-        # 1st press (from desktop) -> Quick Launch + warm up both models (10m)
-        # 2nd press (while Quick Launch is open) -> Close Quick Launch & open 3-Pane Chat GUI
+        # 1st press (from desktop) -> Prompt Overlay + warm up both models (10m)
+        # 2nd press (while Prompt Overlay is open) -> Close Prompt Overlay & open 3-Pane Chat GUI
         # 3rd press (while Chat GUI is open) -> Close Chat GUI back to desktop
         if self._is_exiting:
             return
@@ -179,28 +179,28 @@ class EthoraxApplication:
             logger.debug("Hotkey 3rd stage: Chat GUI hidden back to desktop.")
             return
 
-        if quick_launch.is_visible():
-            quick_launch.hide_current()
+        if prompt_overlay.is_visible():
+            prompt_overlay.hide_current()
             self.overlay.summon_overlay()
-            logger.debug("Hotkey 2nd stage: Switched from Quick Launch to 3-Pane Chat GUI.")
+            logger.debug("Hotkey 2nd stage: Switched from Prompt Overlay to 3-Pane Chat GUI.")
             return
 
-        # 1st stage: pre-warm both SLM and Main LLM for 10m in VRAM and summon Quick Launch
+        # 1st stage: pre-warm both SLM and Main LLM for 10m in VRAM and summon Prompt Overlay
         warm_up_both_models("10m")
-        quick_launch.show_standard_launcher()
-        logger.debug("Hotkey 1st stage: Quick Launch summoned and models warmed up for 10m.")
+        prompt_overlay.show_standard_launcher()
+        logger.debug("Hotkey 1st stage: Prompt Overlay summoned and models warmed up for 10m.")
 
     def summon_chat_directly(self) -> None:
         # Summons the 3-Pane Chat GUI directly on the monitor containing the mouse cursor
         if self._is_exiting:
             return
-        if quick_launch.is_visible():
-            quick_launch.hide_current()
+        if prompt_overlay.is_visible():
+            prompt_overlay.hide_current()
         self.overlay.summon_overlay()
 
     def _on_quick_launch_zero_arg_tool(self, tool_name: str) -> None:
-        # Executes a zero-argument tool directly from Quick Launch without invoking LLM
-        logger.info(f"Quick Launch executing zero-argument tool: '{tool_name}'")
+        # Executes a zero-argument tool directly from Prompt Overlay without invoking LLM
+        logger.info(f"Prompt Overlay executing zero-argument tool: '{tool_name}'")
         result_data, _ = tool_extractor.execute_tool(tool_name, {})
 
         action: str = str(result_data.get("action", ""))
@@ -233,7 +233,7 @@ class EthoraxApplication:
         status: str = str(result_data.get("status", "success")).lower()
         if status == "error":
             err_msg: str = str(result_data.get("message", "Execution error"))
-            logger.error(f"Quick Launch tool '{tool_name}' failed: {err_msg}")
+            logger.error(f"Prompt Overlay tool '{tool_name}' failed: {err_msg}")
             notification_manager.notify(
                 title=f"Tool '{tool_name}' Failed",
                 message=err_msg,
@@ -247,7 +247,7 @@ class EthoraxApplication:
                     raw_payload = inner_res.get("message") or str(inner_res)
                 else:
                     raw_payload = inner_res
-            logger.debug(f"Quick Launch tool '{tool_name}' completed: {raw_payload}")
+            logger.debug(f"Prompt Overlay tool '{tool_name}' completed: {raw_payload}")
             notification_manager.notify(
                 title=f"Executed: {tool_name.replace('_', ' ')}",
                 message=str(raw_payload),
@@ -255,8 +255,8 @@ class EthoraxApplication:
             )
 
     def _on_quick_launch_freeform_handoff(self, prompt_text: str) -> None:
-        # Hands off unmatched freeform text from Quick Launch to Chat GUI & runs with Main LLM
-        logger.info(f"Quick Launch handing off freeform prompt to Chat GUI: '{prompt_text}'")
+        # Hands off unmatched freeform text from Prompt Overlay to Chat GUI & runs with Main LLM
+        logger.info(f"Prompt Overlay handing off freeform prompt to Chat GUI: '{prompt_text}'")
         self.overlay.summon_overlay(initial_prompt=prompt_text)
 
     def reload_extensions(self) -> None:
@@ -295,7 +295,7 @@ class EthoraxApplication:
         )
 
     def _on_searxng_approval_requested(self, candidate: Any) -> None:
-        # Prompts the user via Quick Launch Yes/No dialog when a valid SearXNG instance is discovered
+        # Prompts the user via Prompt Overlay Yes/No dialog when a valid SearXNG instance is discovered
         url: str = str(getattr(candidate, "base_url", getattr(candidate, "url", ""))).strip()
         instance_name: str = str(getattr(candidate, "instance_name", "SearXNG")).strip()
         is_local: bool = bool(getattr(candidate, "is_local", getattr(candidate, "is_localhost", False)))
@@ -327,8 +327,8 @@ class EthoraxApplication:
                     level="notify",
                 )
 
-        logger.info(f"Prompting user in Quick Launch for SearXNG approval: {url} ({peer_info})")
-        quick_launch.enqueue_dialog(
+        logger.info(f"Prompting user in Prompt Overlay for SearXNG approval: {url} ({peer_info})")
+        prompt_overlay.enqueue_dialog(
             question=question_text,
             options=["Yes", "No"],
             callback=_handle_decision,
@@ -461,7 +461,7 @@ class EthoraxApplication:
         default_model: str,
         installed_models: List[str],
     ) -> None:
-        # Prompts the user in Quick Launch to install the model headlessly, pick an installed model, or Esc for blank
+        # Prompts the user in Prompt Overlay to install the model headlessly, pick an installed model, or Esc for blank
         pull_target: str = configured_model or default_model
         install_choice: str = f"Install {pull_target}"
         options: List[str] = [install_choice]
@@ -517,10 +517,10 @@ class EthoraxApplication:
             )
 
         logger.info(
-            f"[OllamaCheck] Queueing Quick Launch prompt for {role_label} "
+            f"[OllamaCheck] Queueing Prompt Overlay dialog for {role_label} "
             f"(configured='{configured_model}', default='{default_model}', available={len(installed_models)})"
         )
-        quick_launch.enqueue_dialog(
+        prompt_overlay.enqueue_dialog(
             question=question_text,
             options=options,
             callback=_handle_selection,
@@ -650,7 +650,7 @@ class EthoraxApplication:
 
         logger.info(
             f"Ethorax is running. Press {self.settings.get('global_hotkey', 'Alt+Space')} "
-            "once for Quick Launch, twice for AI Chat Overlay."
+            "once for Prompt Overlay, twice for AI Chat Overlay."
         )
         return self.app.exec()
 
@@ -742,8 +742,8 @@ class EthoraxApplication:
         def _perform_shutdown() -> None:
             try:
                 self.hotkey_engine.stop()
-                if quick_launch.is_visible():
-                    quick_launch.hide_current()
+                if prompt_overlay.is_visible():
+                    prompt_overlay.hide_current()
                 self.tray_manager.hide()
                 self.overlay.hide()
                 self.overlay.deleteLater()

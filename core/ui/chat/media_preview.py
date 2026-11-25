@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 from core.notification import fit_overlay_to_cursor_screen
+from core.theme import color_with_alpha, get_colors
 
 
 class ImagePreviewDialog(QDialog):
@@ -35,15 +36,16 @@ class ImagePreviewDialog(QDialog):
         outer.setContentsMargins(36, 36, 36, 36)
         outer.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
+        c = get_colors()
         self._backdrop: QFrame = QFrame(self)
         self._backdrop.setObjectName("imagePreviewCard")
         self._backdrop.setStyleSheet(
-            """
-            QFrame#imagePreviewCard {
-                background-color: rgba(11, 14, 23, 0.96);
-                border: 1px solid rgba(56, 189, 248, 0.45);
+            f"""
+            QFrame#imagePreviewCard {{
+                background-color: {color_with_alpha(c['bg_surface'], 0.96)};
+                border: 1px solid {color_with_alpha(c['accent'], 0.45)};
                 border-radius: 14px;
-            }
+            }}
             """
         )
         card_layout: QVBoxLayout = QVBoxLayout(self._backdrop)
@@ -58,17 +60,17 @@ class ImagePreviewDialog(QDialog):
 
         lbl_title: QLabel = QLabel(f"Image  {image_path.name}  ({dim_text})")
         lbl_title.setStyleSheet(
-            "color: #e2e8f0; font-size: 12px; font-weight: 700; font-family: monospace; background: transparent;"
+            f"color: {c['text_primary']}; font-size: 12px; font-weight: 700; font-family: monospace; background: transparent; border: none;"
         )
         hdr_row.addWidget(lbl_title, 1)
 
         btn_close: QPushButton = QPushButton("Close (Esc)")
         btn_close.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_close.setStyleSheet(
-            "QPushButton { background-color: rgba(255, 255, 255, 0.10); color: #f8fafc; "
-            "border: 1px solid rgba(255, 255, 255, 0.18); border-radius: 6px; padding: 4px 10px; "
+            f"QPushButton {{ background-color: {c['bg_elevated']}; color: {c['text_primary']}; "
+            f"border: 1px solid {c['border']}; border-radius: 6px; padding: 4px 10px; "
             "font-size: 11px; font-weight: 600; }"
-            "QPushButton:hover { background-color: rgba(239, 68, 68, 0.30); border-color: #ef4444; }"
+            f"QPushButton:hover {{ background-color: {c['error_fill']}; color: {c['on_error']}; border-color: {c['error_border']}; }}"
         )
         btn_close.clicked.connect(self.accept)
         hdr_row.addWidget(btn_close)
@@ -76,7 +78,7 @@ class ImagePreviewDialog(QDialog):
 
         img_lbl: QLabel = QLabel()
         img_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        img_lbl.setStyleSheet("background-color: #020617; border-radius: 8px; padding: 6px;")
+        img_lbl.setStyleSheet(f"background-color: {c['bg_canvas']}; border-radius: 8px; padding: 6px;")
 
         if not pix.isNull():
             max_w: int = max(420, int(self.width() * 0.82))
@@ -94,16 +96,19 @@ class ImagePreviewDialog(QDialog):
         else:
             img_lbl.setText(f"Could not load image:\n{image_path}")
             img_lbl.setStyleSheet(
-                "color: #94a3b8; font-size: 13px; background-color: #020617; border-radius: 8px; padding: 28px;"
+                f"color: {c['text_muted']}; font-size: 13px; background-color: {c['bg_canvas']}; border-radius: 8px; padding: 28px;"
             )
 
         card_layout.addWidget(img_lbl)
         outer.addWidget(self._backdrop)
 
     def paintEvent(self, event: Any) -> None:
-        # Renders semi-transparent dark backdrop behind the centered image preview card
+        # Renders semi-transparent themed backdrop behind the centered image preview card
+        c = get_colors()
+        bg_col: QColor = QColor(c["bg_canvas"])
+        bg_col.setAlpha(210)
         painter: QPainter = QPainter(self)
-        painter.fillRect(self.rect(), QColor(2, 6, 23, 210))
+        painter.fillRect(self.rect(), bg_col)
         painter.end()
         super().paintEvent(event)
 
@@ -138,20 +143,7 @@ class ClickableImageLabel(QLabel):
         self._resolved_path: str = str(resolved_path)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setToolTip(f"Click to enlarge: {display_label or resolved_path.name}")
-        self.setStyleSheet(
-            """
-            QLabel {
-                border: 1px solid rgba(56, 189, 248, 0.45);
-                border-radius: 8px;
-                padding: 3px;
-                background-color: #0b0d14;
-            }
-            QLabel:hover {
-                border: 1.5px solid #38bdf8;
-                background-color: #131c31;
-            }
-            """
-        )
+        self.refresh_theme()
         pix: QPixmap = QPixmap(self._resolved_path)
         if not pix.isNull():
             self.setPixmap(
@@ -162,6 +154,23 @@ class ClickableImageLabel(QLabel):
                     Qt.TransformationMode.SmoothTransformation,
                 )
             )
+
+    def refresh_theme(self) -> None:
+        c = get_colors()
+        self.setStyleSheet(
+            f"""
+            QLabel {{
+                border: 1px solid {color_with_alpha(c['accent'], 0.42)};
+                border-radius: 8px;
+                padding: 3px;
+                background-color: {c['bg_canvas']};
+            }}
+            QLabel:hover {{
+                border: 1.5px solid {c['accent']};
+                background-color: {c['bg_elevated']};
+            }}
+            """
+        )
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.LeftButton:

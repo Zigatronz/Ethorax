@@ -1,0 +1,11 @@
+{
+    "id": "galena",
+    "name": "Galena",
+    "author": "Zigatronz",
+    "description": "Cool metallic silver-lead galena steel paired with muted glacial teal.",
+    "colors": {
+        "primary": "#7C90A8",
+        "secondary": "#5AA9B8",
+        "neutral": "#16181D"
+    }
+}

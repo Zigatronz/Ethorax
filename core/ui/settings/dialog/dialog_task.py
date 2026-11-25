@@ -17,16 +17,16 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 from core.notification import (
-    MODERN_SCROLLBAR_QSS,
     center_widget_on_cursor_screen,
     load_ethorax_icon,
     notification_manager,
 )
+from core.theme import build_base_qss, color_with_alpha, get_colors, theme_manager
 from core.ui.widgets import ModernToggleSwitch, style_combobox_popup
 
 
 class TaskEditorDialog(QDialog):
-    # Progressive-disclosure dark-themed dialog for creating or editing scheduled Ethorax Tasks
+    # Progressive-disclosure themed dialog for creating or editing scheduled Ethorax Tasks
     def __init__(
         self,
         existing_task: Optional[Dict[str, Any]] = None,
@@ -40,90 +40,6 @@ class TaskEditorDialog(QDialog):
         self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
         self._existing: Optional[Dict[str, Any]] = existing_task
         self.result_payload: Optional[Dict[str, Any]] = None
-
-        self.setStyleSheet(
-            f"""
-            QDialog {{
-                background-color: #10131c;
-                color: #e2e8f0;
-                font-family: 'Segoe UI', system-ui, sans-serif;
-            }}
-            QScrollArea#taskEditorScroll {{
-                background-color: #10131c;
-                border: none;
-            }}
-            QWidget#taskEditorViewport,
-            QWidget#taskScrollBody {{
-                background-color: #10131c;
-                color: #e2e8f0;
-            }}
-            QWidget#taskSubContainer {{
-                background: transparent;
-            }}
-            QFrame#taskSectionFrame {{
-                background-color: #151926;
-                border: 1px solid rgba(56, 189, 248, 0.22);
-                border-radius: 8px;
-            }}
-            QLabel {{
-                color: #cbd5e1;
-                background: transparent;
-                border: none;
-                font-size: 12px;
-            }}
-            QLabel#taskSectionHeader {{
-                color: #38bdf8;
-                background: transparent;
-                border: none;
-                font-weight: 700;
-                font-size: 13px;
-            }}
-            QLineEdit, QComboBox, QSpinBox, QTextEdit {{
-                background-color: #0b0d13;
-                border: 1px solid rgba(255, 255, 255, 0.16);
-                border-radius: 6px;
-                color: #f8fafc;
-                padding: 6px 9px;
-                font-size: 12px;
-            }}
-            QLineEdit, QComboBox, QSpinBox {{
-                min-height: 22px;
-            }}
-            QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QTextEdit:focus {{
-                border: 1px solid #38bdf8;
-            }}
-            QComboBox QAbstractItemView {{
-                background-color: #0b0d13;
-                color: #f8fafc;
-                selection-background-color: #0284c7;
-                selection-color: #ffffff;
-                border: 1px solid rgba(56, 189, 248, 0.35);
-                outline: none;
-            }}
-            QPushButton {{
-                background-color: #0284c7;
-                color: #ffffff;
-                border: none;
-                border-radius: 6px;
-                padding: 7px 14px;
-                font-weight: 600;
-                font-size: 12px;
-            }}
-            QPushButton:hover {{
-                background-color: #0369a1;
-            }}
-            QPushButton#secondaryBtn {{
-                background-color: #1e293b;
-                color: #cbd5e1;
-                border: 1px solid rgba(255, 255, 255, 0.12);
-            }}
-            QPushButton#secondaryBtn:hover {{
-                background-color: #334155;
-                color: #ffffff;
-            }}
-            {MODERN_SCROLLBAR_QSS}
-            """
-        )
 
         root: QVBoxLayout = QVBoxLayout(self)
         root.setContentsMargins(16, 16, 16, 16)
@@ -380,6 +296,56 @@ class TaskEditorDialog(QDialog):
         btn_row.addWidget(btn_ok)
         root.addLayout(btn_row)
 
+        self._apply_theme_styles()
+        theme_manager.theme_changed.connect(self._apply_theme_styles)
+
+        if existing_task:
+            self._populate(existing_task)
+        self._sync_visibility()
+
+    def _apply_theme_styles(self, _theme_payload: Optional[Dict[str, Any]] = None) -> None:
+        c: Dict[str, str] = get_colors()
+        extra_qss: str = f"""
+QScrollArea#taskEditorScroll {{
+    background-color: {c["bg_surface"]};
+    border: none;
+}}
+QWidget#taskEditorViewport,
+QWidget#taskScrollBody {{
+    background-color: {c["bg_surface"]};
+    color: {c["text_primary"]};
+}}
+QWidget#taskSubContainer {{
+    background: transparent;
+}}
+QFrame#taskSectionFrame {{
+    background-color: {c["bg_card"]};
+    border: 1px solid {color_with_alpha(c["accent"], 0.28)};
+    border-radius: 8px;
+}}
+QLabel {{
+    font-size: 12px;
+    border: none;
+}}
+QLabel#taskSectionHeader {{
+    color: {c["accent"]};
+    background: transparent;
+    border: none;
+    font-weight: 700;
+    font-size: 13px;
+}}
+QLineEdit, QComboBox, QSpinBox, QTextEdit {{
+    padding: 6px 9px;
+    font-size: 12px;
+}}
+QLineEdit, QComboBox, QSpinBox {{
+    min-height: 22px;
+}}
+QPushButton {{
+    padding: 7px 14px;
+}}
+"""
+        self.setStyleSheet(build_base_qss(colors=c, extra_qss=extra_qss))
         for combo in (
             self.combo_sched_type,
             self.combo_interval_unit,
@@ -390,10 +356,8 @@ class TaskEditorDialog(QDialog):
             self.combo_proc_mode,
         ):
             style_combobox_popup(combo)
-
-        if existing_task:
-            self._populate(existing_task)
-        self._sync_visibility()
+        for sw in self.findChildren(ModernToggleSwitch):
+            sw.update()
 
     def _populate(self, task: Dict[str, Any]) -> None:
         self.edit_name.setText(str(task.get("name", "")))

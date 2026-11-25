@@ -1,0 +1,16 @@
+{
+    "id": "ethorax",
+    "name": "Ethorax",
+    "author": "Zigatronz",
+    "description": "Default Deep Cobalt Slate theme with algorithmic OKLCH WCAG-accessible color ramps.",
+    "colors": {
+        "primary": "#2589E5",
+        "secondary": "#18A56B",
+        "neutral": "#131A26"
+    },
+    "sounds": {
+        "notify": "sounds/notify.wav",
+        "warning": "sounds/warning.wav",
+        "error": "sounds/error.wav"
+    }
+}

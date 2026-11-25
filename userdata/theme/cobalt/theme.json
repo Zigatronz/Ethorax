@@ -1,0 +1,11 @@
+{
+    "id": "cobalt",
+    "name": "Cobalt",
+    "author": "Zigatronz",
+    "description": "Electric pure cobalt blue paired with crisp ice cyan on deep sapphire navy.",
+    "colors": {
+        "primary": "#2F6BFF",
+        "secondary": "#22B8CF",
+        "neutral": "#101729"
+    }
+}

@@ -1,0 +1,11 @@
+{
+    "id": "emerald",
+    "name": "Emerald",
+    "author": "Zigatronz",
+    "description": "Lush crystalline emerald paired with crisp azure secondary on dark forest slate.",
+    "colors": {
+        "primary": "#16B378",
+        "secondary": "#289BD8",
+        "neutral": "#111E1A"
+    }
+}

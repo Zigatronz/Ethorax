@@ -1,0 +1,11 @@
+{
+    "id": "amber",
+    "name": "Amber",
+    "author": "Zigatronz",
+    "description": "Luminous honey amber balanced with mineral teal on warm espresso slate.",
+    "colors": {
+        "primary": "#E8921F",
+        "secondary": "#24A08E",
+        "neutral": "#1D1712"
+    }
+}

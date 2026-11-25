@@ -1,0 +1,11 @@
+{
+    "id": "hernimorphite",
+    "name": "Hernimorphite",
+    "author": "Zigatronz",
+    "description": "Luminous turquoise crystal primary paired with cool periwinkle on deep oceanic slate.",
+    "colors": {
+        "primary": "#27B8D4",
+        "secondary": "#6B8AF2",
+        "neutral": "#121C22"
+    }
+}

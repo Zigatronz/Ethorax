@@ -11,7 +11,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from core.extension_manager import get_userdata_path
 from core.logger import logger
 from core.notification import notification_manager
-from core.quick_launch import quick_launch, score_word_and_char_match
+from core.prompt_overlay import prompt_overlay, score_word_and_char_match
 
 
 EXT_ID: str = "app_launcher"
@@ -223,7 +223,7 @@ def on_deactive() -> None:
 
 
 def app_launch(app: Optional[str] = None) -> Dict[str, Any]:
-    # Launches an app by name, or spawns Quick Launch picker when app is null/omitted
+    # Launches an app by name, or spawns Prompt Overlay picker when app is null/omitted
     apps: Dict[str, str] = _get_all_apps()
     clean_app: str = str(app or "").strip()
 
@@ -256,7 +256,7 @@ def app_launch(app: Optional[str] = None) -> Dict[str, Any]:
                     level="error",
                 )
 
-        quick_launch.enqueue_dialog(
+        prompt_overlay.enqueue_dialog(
             title="Launch Application",
             choices=sorted_names,
             callback=_on_pick,
@@ -267,7 +267,7 @@ def app_launch(app: Optional[str] = None) -> Dict[str, Any]:
             "status": "success",
             "action": "quick_launch_picker",
             "available_count": len(sorted_names),
-            "message": f"Opened Quick Launch picker with {len(sorted_names)} applications.",
+            "message": f"Opened Prompt Overlay picker with {len(sorted_names)} applications.",
         }
 
     match = _resolve_app_match(clean_app, apps)

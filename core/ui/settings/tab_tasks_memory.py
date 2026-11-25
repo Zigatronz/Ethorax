@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
 def build_tasks_tab(dlg: Any) -> QWidget:
     # Builds the Tasks & Automation Engine management tab with double-click row editing
     widget: QWidget = QWidget()
+    widget.setObjectName("settingsTabPage")
     layout: QVBoxLayout = QVBoxLayout(widget)
     layout.setContentsMargins(6, 6, 12, 6)
     layout.setSpacing(10)
@@ -25,8 +26,8 @@ def build_tasks_tab(dlg: Any) -> QWidget:
         "Schedule zero-overhead reminders, recurring calendar routines, and rising-edge condition monitors. "
         "Double-click any row to edit."
     )
+    desc.setObjectName("mutedDescLabel")
     desc.setWordWrap(True)
-    desc.setStyleSheet("color: #94a3b8; font-size: 12px;")
     hdr_row.addWidget(desc, 1)
 
     btn_new_task: QPushButton = QPushButton("+ New Task")
@@ -48,11 +49,7 @@ def build_tasks_tab(dlg: Any) -> QWidget:
     dlg.tasks_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
     dlg.tasks_table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
     dlg.tasks_table.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
-    dlg.tasks_table.setStyleSheet(
-        "QTableWidget { background-color: #0b0d13; border: 1px solid rgba(255,255,255,0.12); border-radius: 8px; gridline-color: rgba(255,255,255,0.06); color: #f8fafc; }"
-        "QHeaderView::section { background-color: #161a29; color: #94a3b8; padding: 6px; border: none; font-weight: 600; font-size: 11px; }"
-        "QTableWidget::item:selected { background-color: rgba(2, 132, 199, 0.35); color: #ffffff; }"
-    )
+    dlg.tasks_table.setObjectName("settingsDataTable")
     dlg.tasks_table.cellDoubleClicked.connect(lambda row, _col: dlg._on_edit_task_row(row))
     layout.addWidget(dlg.tasks_table, 1)
 
@@ -86,6 +83,7 @@ def build_tasks_tab(dlg: Any) -> QWidget:
 def build_memory_tab(dlg: Any) -> QWidget:
     # Builds the Long-Term Memory Engine management tab with ranked search and async optimization
     widget: QWidget = QWidget()
+    widget.setObjectName("settingsTabPage")
     layout: QVBoxLayout = QVBoxLayout(widget)
     layout.setContentsMargins(6, 6, 12, 6)
     layout.setSpacing(10)
@@ -107,10 +105,11 @@ def build_memory_tab(dlg: Any) -> QWidget:
     layout.addLayout(top_row)
 
     dlg.lbl_memory_stats = QLabel("0 saved memories")
-    dlg.lbl_memory_stats.setStyleSheet("color: #94a3b8; font-size: 11px;")
+    dlg.lbl_memory_stats.setObjectName("hintLabel")
     layout.addWidget(dlg.lbl_memory_stats)
 
     dlg.memory_table = QTableWidget(0, 4)
+    dlg.memory_table.setObjectName("settingsDataTable")
     dlg.memory_table.setHorizontalHeaderLabels(
         ["Summary (Tier-1 Index)", "Tags", "Last Updated", "Access Count"]
     )
@@ -122,11 +121,6 @@ def build_memory_tab(dlg: Any) -> QWidget:
     dlg.memory_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
     dlg.memory_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
     dlg.memory_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
-    dlg.memory_table.setStyleSheet(
-        "QTableWidget { background-color: #0b0d13; border: 1px solid rgba(255,255,255,0.12); border-radius: 8px; gridline-color: rgba(255,255,255,0.06); color: #f8fafc; }"
-        "QHeaderView::section { background-color: #161a29; color: #94a3b8; padding: 6px; border: none; font-weight: 600; font-size: 11px; }"
-        "QTableWidget::item:selected { background-color: rgba(2, 132, 199, 0.35); color: #ffffff; }"
-    )
     dlg.memory_table.itemDoubleClicked.connect(lambda _it: dlg._on_edit_selected_memory())
     layout.addWidget(dlg.memory_table, 1)
 

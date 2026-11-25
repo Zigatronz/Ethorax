@@ -1,7 +1,7 @@
 from __future__ import annotations
 import json
 from pathlib import Path
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
@@ -15,6 +15,8 @@ from PySide6.QtWidgets import (
     QGraphicsDropShadowEffect,
 )
 from core.extension_manager import get_userdata_path
+from core.notification import center_widget_on_cursor_screen, load_ethorax_icon
+from core.theme import color_with_alpha, get_colors, theme_manager
 
 
 # Display title populated during template scaffolding
@@ -31,45 +33,27 @@ class BMICalculatorWidget(QWidget):
             | Qt.WindowType.WindowStaysOnTopHint
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setWindowIcon(load_ethorax_icon())
         self.setFixedSize(400, 340)
         self.storage_dir: Path = get_userdata_path()
         self._init_ui()
+        self._apply_theme_styles()
+        theme_manager.theme_changed.connect(self._apply_theme_styles)
         BMICalculatorWidget._active_instances.append(self)
 
     def _init_ui(self) -> None:
         outer: QVBoxLayout = QVBoxLayout(self)
         outer.setContentsMargins(14, 14, 14, 14)
 
-        card: QFrame = QFrame(self)
-        card.setStyleSheet(
-            """
-            QFrame {
-                background-color: rgba(15, 20, 30, 0.96);
-                border: 1px solid rgba(56, 189, 248, 0.35);
-                border-radius: 14px;
-            }
-            QLabel {
-                color: #e2e8f0;
-                font-size: 13px;
-                border: none;
-            }
-            QLineEdit {
-                background-color: #0b0d14;
-                border: 1px solid rgba(255, 255, 255, 0.16);
-                border-radius: 8px;
-                padding: 8px 12px;
-                color: #f8fafc;
-                font-size: 13px;
-            }
-            """
-        )
+        self.card: QFrame = QFrame(self)
+        self.card.setObjectName("bmiCard")
         shadow: QGraphicsDropShadowEffect = QGraphicsDropShadowEffect(self)
         shadow.setBlurRadius(24)
         shadow.setColor(QColor(0, 0, 0, 180))
         shadow.setOffset(0, 6)
-        card.setGraphicsEffect(shadow)
+        self.card.setGraphicsEffect(shadow)
 
-        layout: QVBoxLayout = QVBoxLayout(card)
+        layout: QVBoxLayout = QVBoxLayout(self.card)
         layout.setContentsMargins(20, 20, 20, 20)
         layout.setSpacing(12)
 
@@ -79,18 +63,16 @@ class BMICalculatorWidget(QWidget):
             if not DISPLAY_NAME.startswith("__")
             else "Simple BMI Calculator"
         )
-        title: QLabel = QLabel(title_text)
-        title.setStyleSheet("font-size: 16px; font-weight: 700; color: #38bdf8;")
-        header.addWidget(title)
+        self.title_lbl: QLabel = QLabel(title_text)
+        self.title_lbl.setObjectName("bmiTitle")
+        header.addWidget(self.title_lbl)
         header.addStretch()
 
-        btn_close: QPushButton = QPushButton("Close")
-        btn_close.setStyleSheet(
-            "background: rgba(239, 68, 68, 0.2); color: #fca5a5; "
-            "border-radius: 6px; padding: 4px 10px; font-size: 12px; border: none;"
-        )
-        btn_close.clicked.connect(self._close_window)
-        header.addWidget(btn_close)
+        self.btn_close: QPushButton = QPushButton("Close")
+        self.btn_close.setObjectName("bmiCloseBtn")
+        self.btn_close.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_close.clicked.connect(self._close_window)
+        header.addWidget(self.btn_close)
         layout.addLayout(header)
 
         layout.addWidget(QLabel("Height (cm):"))
@@ -103,24 +85,91 @@ class BMICalculatorWidget(QWidget):
         self.edit_weight.setPlaceholderText("e.g. 70")
         layout.addWidget(self.edit_weight)
 
-        btn_calc: QPushButton = QPushButton("Calculate BMI")
-        btn_calc.setStyleSheet(
-            "background-color: #0284c7; color: #ffffff; border-radius: 8px; "
-            "padding: 10px; font-weight: 700; font-size: 13px; border: none;"
-        )
-        btn_calc.clicked.connect(self._calculate_bmi)
-        layout.addWidget(btn_calc)
+        self.btn_calc: QPushButton = QPushButton("Calculate BMI")
+        self.btn_calc.setObjectName("bmiCalcBtn")
+        self.btn_calc.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_calc.clicked.connect(self._calculate_bmi)
+        layout.addWidget(self.btn_calc)
 
         # Output on footer
         self.lbl_footer: QLabel = QLabel("Enter height and weight to calculate BMI.")
+        self.lbl_footer.setObjectName("bmiFooter")
         self.lbl_footer.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.lbl_footer.setStyleSheet(
-            "background-color: rgba(56, 189, 248, 0.1); color: #38bdf8; "
-            "border-radius: 8px; padding: 8px; font-size: 12px; font-weight: 600;"
-        )
         layout.addWidget(self.lbl_footer)
 
-        outer.addWidget(card)
+        outer.addWidget(self.card)
+
+    def _apply_theme_styles(self, _theme_payload: Optional[Dict[str, Any]] = None) -> None:
+        c: Dict[str, str] = get_colors()
+        self.card.setStyleSheet(
+            f"""
+            QFrame#bmiCard {{
+                background-color: {color_with_alpha(c["bg_surface"], 0.96)};
+                border: 1px solid {color_with_alpha(c["accent"], 0.38)};
+                border-radius: 14px;
+            }}
+            QLabel {{
+                color: {c["text_secondary"]};
+                font-size: 13px;
+                background: transparent;
+                border: none;
+            }}
+            QLabel#bmiTitle {{
+                font-size: 16px;
+                font-weight: 700;
+                color: {c["accent"]};
+            }}
+            QLineEdit {{
+                background-color: {c["bg_input"]};
+                border: 1px solid {c["border"]};
+                border-radius: 8px;
+                padding: 8px 12px;
+                color: {c["text_primary"]};
+                font-size: 13px;
+            }}
+            QLineEdit:focus {{
+                background-color: {c["bg_input_focus"]};
+                border: 1px solid {c["border_focus"]};
+            }}
+            QPushButton#bmiCloseBtn {{
+                background-color: {c["error_bg"]};
+                color: {c["error"]};
+                border: 1px solid {c["error_border"]};
+                border-radius: 6px;
+                padding: 4px 10px;
+                font-size: 12px;
+                font-weight: 600;
+            }}
+            QPushButton#bmiCloseBtn:hover {{
+                background-color: {c["error_fill"]};
+                color: {c["on_error"]};
+            }}
+            QPushButton#bmiCalcBtn {{
+                background-color: {c["primary"]};
+                color: {c["on_primary"]};
+                border-radius: 8px;
+                padding: 10px;
+                font-weight: 700;
+                font-size: 13px;
+                border: none;
+            }}
+            QPushButton#bmiCalcBtn:hover {{
+                background-color: {c["primary_hover"]};
+            }}
+            QPushButton#bmiCalcBtn:pressed {{
+                background-color: {c["primary_active"]};
+            }}
+            QLabel#bmiFooter {{
+                background-color: {c["accent_muted"]};
+                color: {c["accent_bright"]};
+                border: 1px solid {color_with_alpha(c["accent"], 0.30)};
+                border-radius: 8px;
+                padding: 8px;
+                font-size: 12px;
+                font-weight: 600;
+            }}
+            """
+        )
 
     def _calculate_bmi(self) -> None:
         try:
@@ -151,7 +200,15 @@ class BMICalculatorWidget(QWidget):
         except Exception:
             self.lbl_footer.setText("Invalid input. Please enter numeric height and weight.")
 
+    def showEvent(self, event: Any) -> None:
+        super().showEvent(event)
+        center_widget_on_cursor_screen(self)
+
     def _close_window(self) -> None:
+        try:
+            theme_manager.theme_changed.disconnect(self._apply_theme_styles)
+        except Exception:
+            pass
         if self in BMICalculatorWidget._active_instances:
             BMICalculatorWidget._active_instances.remove(self)
         self.close()

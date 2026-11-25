@@ -5,7 +5,7 @@
     "author": "Zigatronz",
     "type": "productivity",
     "persist_chat": true,
-    "description": "Scans, searches, registers, and launches installed desktop applications on Windows and Linux, with a Quick Launch picker when invoked without an app name.",
+    "description": "Scans, searches, registers, and launches installed desktop applications on Windows and Linux, with a Prompt Overlay picker when invoked without an app name.",
     "tools": [
         {
             "type": "function",
@@ -22,13 +22,13 @@
             ],
             "function": {
                 "name": "app_launch",
-                "description": "Launches an installed or manually registered application by name. If 'app' is omitted or null, spawns the Quick Launch picker UI so the user can choose an app to launch.",
+                "description": "Launches an installed or manually registered application by name. If 'app' is omitted or null, spawns the Prompt Overlay picker UI so the user can choose an app to launch.",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "app": {
                             "type": "string",
-                            "description": "Optional application name to launch (exact or fuzzy match). Omit or pass null to open the Quick Launch picker UI."
+                            "description": "Optional application name to launch (exact or fuzzy match). Omit or pass null to open the Prompt Overlay picker UI."
                         }
                     },
                     "required": []

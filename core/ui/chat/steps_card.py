@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from core.theme import color_with_alpha, get_colors
 
 
 class AIStepsCard(QFrame):
@@ -29,7 +30,6 @@ class AIStepsCard(QFrame):
         self.setObjectName("aiStepsCard")
         self.setMinimumWidth(0)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        self._apply_card_style()
 
         outer: QVBoxLayout = QVBoxLayout(self)
         outer.setContentsMargins(12, 8, 12, 8)
@@ -40,32 +40,14 @@ class AIStepsCard(QFrame):
         hdr_row.setSpacing(8)
 
         self.badge_lbl: QLabel = QLabel("AI STEPS")
-        self.badge_lbl.setStyleSheet(
-            "background-color: rgba(168, 85, 247, 0.18); color: #c084fc; "
-            "border-radius: 4px; padding: 2px 6px; font-size: 9px; font-weight: 700; font-family: monospace;"
-        )
+        self.badge_lbl.setObjectName("aiStepsBadge")
         hdr_row.addWidget(self.badge_lbl)
 
         self.btn_toggle: QPushButton = QPushButton()
+        self.btn_toggle.setObjectName("aiStepsToggleBtn")
         self.btn_toggle.setMinimumWidth(0)
         self.btn_toggle.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.btn_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_toggle.setStyleSheet(
-            """
-            QPushButton {
-                text-align: left;
-                background: transparent;
-                color: #cbd5e1;
-                font-size: 11px;
-                font-weight: 600;
-                border: none;
-                padding: 0;
-            }
-            QPushButton:hover {
-                color: #f8fafc;
-            }
-            """
-        )
         self.btn_toggle.clicked.connect(self._toggle_expand)
         hdr_row.addWidget(self.btn_toggle, 1)
         outer.addLayout(hdr_row)
@@ -78,19 +60,70 @@ class AIStepsCard(QFrame):
         self.steps_container.setVisible(self._is_expanded)
         outer.addWidget(self.steps_container)
 
+        self.refresh_theme()
+
         for st in (steps or []):
             self.add_step(str(st.get("title", "Step")), str(st.get("detail", "")))
         self._sync_header()
 
     def _apply_card_style(self) -> None:
-        border_col: str = "rgba(168, 85, 247, 0.50)" if self._working else "rgba(148, 163, 184, 0.28)"
-        bg_col: str = "rgba(30, 22, 52, 0.58)" if self._working else "rgba(15, 23, 42, 0.62)"
+        self.refresh_theme()
+
+    def refresh_theme(self) -> None:
+        c = get_colors()
+        border_col: str = color_with_alpha(c["accent"], 0.55) if self._working else c["border"]
+        bg_col: str = (
+            color_with_alpha(c["accent"], 0.10)
+            if self._working
+            else color_with_alpha(c["bg_tool_bubble"], 0.78)
+        )
         self.setStyleSheet(
             f"""
             QFrame#aiStepsCard {{
                 background-color: {bg_col};
                 border: 1px solid {border_col};
                 border-radius: 10px;
+            }}
+            QLabel#aiStepsBadge {{
+                background-color: {c['accent_muted']};
+                color: {c['accent_bright']};
+                border-radius: 4px;
+                padding: 2px 6px;
+                font-size: 9px;
+                font-weight: 700;
+                font-family: monospace;
+                border: none;
+            }}
+            QPushButton#aiStepsToggleBtn {{
+                text-align: left;
+                background: transparent;
+                color: {c['text_secondary']};
+                font-size: 11px;
+                font-weight: 600;
+                border: none;
+                padding: 0;
+            }}
+            QPushButton#aiStepsToggleBtn:hover {{
+                color: {c['text_primary']};
+            }}
+            QFrame#aiStepRow {{
+                background-color: {color_with_alpha(c['bg_canvas'], 0.72)};
+                border: 1px solid {c['border_subtle']};
+                border-radius: 6px;
+            }}
+            QLabel#aiStepTitle {{
+                color: {c['text_primary']};
+                font-size: 11px;
+                font-weight: 700;
+                background: transparent;
+                border: none;
+            }}
+            QLabel#aiStepDetail {{
+                color: {c['text_muted']};
+                font-size: 10px;
+                font-family: monospace;
+                background: transparent;
+                border: none;
             }}
             """
         )
@@ -125,33 +158,26 @@ class AIStepsCard(QFrame):
         self._steps.append({"title": clean_title, "detail": clean_detail})
 
         row_frame: QFrame = QFrame()
-        row_frame.setStyleSheet(
-            "QFrame { background-color: rgba(2, 6, 23, 0.50); border: 1px solid rgba(255, 255, 255, 0.06); "
-            "border-radius: 6px; }"
-        )
+        row_frame.setObjectName("aiStepRow")
         r_layout: QVBoxLayout = QVBoxLayout(row_frame)
         r_layout.setContentsMargins(8, 5, 8, 5)
         r_layout.setSpacing(3)
 
         t_lbl: QLabel = QLabel(clean_title)
+        t_lbl.setObjectName("aiStepTitle")
         t_lbl.setMinimumWidth(0)
         t_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         t_lbl.setWordWrap(True)
-        t_lbl.setStyleSheet(
-            "color: #e2e8f0; font-size: 11px; font-weight: 700; background: transparent; border: none;"
-        )
         r_layout.addWidget(t_lbl)
 
         if clean_detail:
             display_detail: str = clean_detail if len(clean_detail) <= 1200 else clean_detail[:1197] + "..."
             d_lbl: QLabel = QLabel(display_detail)
+            d_lbl.setObjectName("aiStepDetail")
             d_lbl.setMinimumWidth(0)
             d_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
             d_lbl.setWordWrap(True)
             d_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            d_lbl.setStyleSheet(
-                "color: #94a3b8; font-size: 10px; font-family: monospace; background: transparent; border: none;"
-            )
             r_layout.addWidget(d_lbl)
 
         self.steps_layout.addWidget(row_frame)

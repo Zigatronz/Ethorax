@@ -307,12 +307,10 @@ class ExtensionManager:
         previous_ids: List[str] = list(set(list(self._loaded_modules.keys()) + list(self.extensions.keys())))
         self._loaded_modules.clear()
         for ext_id in previous_ids:
-            for mod_key in (
-                f"ext_{ext_id}",
-                f"extensions.{ext_id}.main",
-                f"extensions.{ext_id}.gui",
-            ):
-                sys.modules.pop(mod_key, None)
+            ext_prefix: str = f"extensions.{ext_id}."
+            for mod_key in list(sys.modules.keys()):
+                if mod_key == f"ext_{ext_id}" or mod_key == f"extensions.{ext_id}" or mod_key.startswith(ext_prefix):
+                    sys.modules.pop(mod_key, None)
         self.scan_extensions()
         try:
             from core.dependencies import check_and_notify_extension_dependencies

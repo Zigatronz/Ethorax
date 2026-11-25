@@ -1,6 +1,6 @@
 from __future__ import annotations
 import os
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 from PySide6.QtCore import Qt, QTimer, QPointF
 from PySide6.QtGui import QColor, QPainter, QPen, QPaintEvent, QPolygonF
 from PySide6.QtWidgets import (
@@ -12,6 +12,8 @@ from PySide6.QtWidgets import (
     QFrame,
     QGraphicsDropShadowEffect,
 )
+from core.notification import center_widget_on_cursor_screen, load_ethorax_icon
+from core.theme import color_with_alpha, get_colors, theme_manager
 
 
 # Display title populated during template scaffolding
@@ -67,13 +69,16 @@ class ResourceGraphCanvas(QWidget):
         self.update()
 
     def paintEvent(self, event: QPaintEvent) -> None:
+        c: Dict[str, str] = get_colors()
         painter: QPainter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         w: int = self.width()
         h: int = self.height()
 
-        painter.fillRect(0, 0, w, h, QColor(11, 15, 25))
-        grid_pen: QPen = QPen(QColor(255, 255, 255, 22), 1, Qt.PenStyle.DashLine)
+        painter.fillRect(0, 0, w, h, QColor(c["bg_canvas"]))
+        grid_color: QColor = QColor(c["text_muted"])
+        grid_color.setAlpha(40)
+        grid_pen: QPen = QPen(grid_color, 1, Qt.PenStyle.DashLine)
         painter.setPen(grid_pen)
         for pct in (0.25, 0.5, 0.75):
             y_line: int = int(h * pct)
@@ -92,8 +97,8 @@ class ResourceGraphCanvas(QWidget):
                 pts.append(QPointF(x_pt, y_pt))
             painter.drawPolyline(QPolygonF(pts))
 
-        _draw_series(self.cpu_history, QColor("#38bdf8"))
-        _draw_series(self.ram_history, QColor("#10b981"))
+        _draw_series(self.cpu_history, QColor(c["accent"]))
+        _draw_series(self.ram_history, QColor(c["secondary_fg"]))
         painter.end()
 
 
@@ -107,8 +112,11 @@ class CPURAMGraphWidget(QWidget):
             | Qt.WindowType.WindowStaysOnTopHint
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setWindowIcon(load_ethorax_icon())
         self.setFixedSize(460, 330)
         self._init_ui()
+        self._apply_theme_styles()
+        theme_manager.theme_changed.connect(self._apply_theme_styles)
         CPURAMGraphWidget._active_instances.append(self)
 
         self.timer: QTimer = QTimer(self)
@@ -121,23 +129,15 @@ class CPURAMGraphWidget(QWidget):
         outer: QVBoxLayout = QVBoxLayout(self)
         outer.setContentsMargins(14, 14, 14, 14)
 
-        card: QFrame = QFrame(self)
-        card.setStyleSheet(
-            """
-            QFrame {
-                background-color: rgba(15, 20, 30, 0.96);
-                border: 1px solid rgba(56, 189, 248, 0.35);
-                border-radius: 14px;
-            }
-            """
-        )
+        self.card: QFrame = QFrame(self)
+        self.card.setObjectName("cpuRamCard")
         shadow: QGraphicsDropShadowEffect = QGraphicsDropShadowEffect(self)
         shadow.setBlurRadius(24)
         shadow.setColor(QColor(0, 0, 0, 180))
         shadow.setOffset(0, 6)
-        card.setGraphicsEffect(shadow)
+        self.card.setGraphicsEffect(shadow)
 
-        layout: QVBoxLayout = QVBoxLayout(card)
+        layout: QVBoxLayout = QVBoxLayout(self.card)
         layout.setContentsMargins(18, 18, 18, 18)
         layout.setSpacing(10)
 
@@ -147,37 +147,83 @@ class CPURAMGraphWidget(QWidget):
             if not DISPLAY_NAME.startswith("__")
             else "CPU & RAM Usage Graph"
         )
-        title: QLabel = QLabel(title_text)
-        title.setStyleSheet("color: #f8fafc; font-size: 15px; font-weight: 700; border: none;")
-        header.addWidget(title)
+        self.title_lbl: QLabel = QLabel(title_text)
+        self.title_lbl.setObjectName("cpuRamTitle")
+        header.addWidget(self.title_lbl)
         header.addStretch()
 
-        btn_close: QPushButton = QPushButton("Close")
-        btn_close.setStyleSheet(
-            "background: rgba(239, 68, 68, 0.2); color: #fca5a5; "
-            "border-radius: 6px; padding: 4px 10px; font-size: 12px; border: none;"
-        )
-        btn_close.clicked.connect(self._close_window)
-        header.addWidget(btn_close)
+        self.btn_close: QPushButton = QPushButton("Close")
+        self.btn_close.setObjectName("cpuRamCloseBtn")
+        self.btn_close.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_close.clicked.connect(self._close_window)
+        header.addWidget(self.btn_close)
         layout.addLayout(header)
 
-        self.canvas: ResourceGraphCanvas = ResourceGraphCanvas(card)
+        self.canvas: ResourceGraphCanvas = ResourceGraphCanvas(self.card)
         layout.addWidget(self.canvas, 1)
 
         self.lbl_stats: QLabel = QLabel("CPU: --%  |  RAM: --%")
+        self.lbl_stats.setObjectName("cpuRamStats")
         self.lbl_stats.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.lbl_stats.setStyleSheet("color: #38bdf8; font-size: 12px; font-weight: 600; border: none;")
         layout.addWidget(self.lbl_stats)
 
-        outer.addWidget(card)
+        outer.addWidget(self.card)
+
+    def _apply_theme_styles(self, _theme_payload: Optional[Dict[str, Any]] = None) -> None:
+        c: Dict[str, str] = get_colors()
+        self.card.setStyleSheet(
+            f"""
+            QFrame#cpuRamCard {{
+                background-color: {color_with_alpha(c["bg_surface"], 0.96)};
+                border: 1px solid {color_with_alpha(c["accent"], 0.38)};
+                border-radius: 14px;
+            }}
+            QLabel#cpuRamTitle {{
+                color: {c["text_primary"]};
+                font-size: 15px;
+                font-weight: 700;
+                background: transparent;
+                border: none;
+            }}
+            QPushButton#cpuRamCloseBtn {{
+                background-color: {c["error_bg"]};
+                color: {c["error"]};
+                border: 1px solid {c["error_border"]};
+                border-radius: 6px;
+                padding: 4px 10px;
+                font-size: 12px;
+                font-weight: 600;
+            }}
+            QPushButton#cpuRamCloseBtn:hover {{
+                background-color: {c["error_fill"]};
+                color: {c["on_error"]};
+            }}
+            QLabel#cpuRamStats {{
+                color: {c["accent"]};
+                font-size: 12px;
+                font-weight: 600;
+                background: transparent;
+                border: none;
+            }}
+            """
+        )
+        self.canvas.update()
 
     def _tick(self) -> None:
         cpu_v, ram_v = _sample_cpu_ram()
         self.canvas.push_sample(cpu_v, ram_v)
-        self.lbl_stats.setText(f"CPU (Cyan): {cpu_v:.1f}%   ·   RAM (Green): {ram_v:.1f}%")
+        self.lbl_stats.setText(f"CPU: {cpu_v:.1f}%   ·   RAM: {ram_v:.1f}%")
+
+    def showEvent(self, event: Any) -> None:
+        super().showEvent(event)
+        center_widget_on_cursor_screen(self)
 
     def _close_window(self) -> None:
         self.timer.stop()
+        try:
+            theme_manager.theme_changed.disconnect(self._apply_theme_styles)
+        except Exception:
+            pass
         if self in CPURAMGraphWidget._active_instances:
             CPURAMGraphWidget._active_instances.remove(self)
         self.close()

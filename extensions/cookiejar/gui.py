@@ -15,6 +15,8 @@ from PySide6.QtWidgets import (
     QGraphicsDropShadowEffect,
 )
 from core.extension_manager import get_userdata_path
+from core.notification import center_widget_on_cursor_screen, load_ethorax_icon
+from core.theme import color_with_alpha, get_colors, theme_manager
 
 
 FORTUNES: List[str] = [
@@ -42,6 +44,7 @@ class CookieJarWidget(QWidget):
             | Qt.WindowType.WindowStaysOnTopHint
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setWindowIcon(load_ethorax_icon())
         self.setFixedSize(480, 420)
 
         # Uses inspect-based isolated userdata path
@@ -52,6 +55,8 @@ class CookieJarWidget(QWidget):
         self.current_fortune: str = "Tap the fortune cookie to crack it open!"
 
         self._init_ui()
+        self._apply_theme_styles()
+        theme_manager.theme_changed.connect(self._apply_theme_styles)
         CookieJarWidget._active_instances.append(self)
 
     def _load_cracked_count(self) -> int:
@@ -77,17 +82,9 @@ class CookieJarWidget(QWidget):
         layout: QVBoxLayout = QVBoxLayout(self)
         layout.setContentsMargins(16, 16, 16, 16)
 
-        # Main glassmorphic card container
+        # Main themed card container
         self.card: QFrame = QFrame(self)
-        self.card.setStyleSheet(
-            """
-            QFrame {
-                background-color: rgba(24, 28, 38, 0.95);
-                border: 1px solid rgba(251, 191, 36, 0.35);
-                border-radius: 16px;
-            }
-            """
-        )
+        self.card.setObjectName("cookieJarCard")
 
         shadow: QGraphicsDropShadowEffect = QGraphicsDropShadowEffect(self)
         shadow.setBlurRadius(30)
@@ -102,69 +99,117 @@ class CookieJarWidget(QWidget):
         # Header with title and close button
         header_box: QHBoxLayout = QHBoxLayout()
         title_lbl: QLabel = QLabel("🥠 Fortune Cookie Jar")
-        title_lbl.setStyleSheet("font-size: 18px; font-weight: bold; color: #fbbf24;")
+        title_lbl.setObjectName("cookieJarTitle")
         header_box.addWidget(title_lbl)
         header_box.addStretch()
 
         btn_close: QPushButton = QPushButton("✕")
+        btn_close.setObjectName("cookieCloseBtn")
         btn_close.setFixedSize(28, 28)
-        btn_close.setStyleSheet(
-            "QPushButton { background: rgba(255, 255, 255, 0.1); color: #e2e8f0; "
-            "border-radius: 14px; font-size: 13px; font-weight: bold; } "
-            "QPushButton:hover { background: #ef4444; color: #ffffff; }"
-        )
+        btn_close.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_close.clicked.connect(self._close_window)
         header_box.addWidget(btn_close)
         card_layout.addLayout(header_box)
 
         # Cookie Graphic / Icon Button
         self.btn_cookie: QPushButton = QPushButton("🥠")
-        self.btn_cookie.setStyleSheet(
-            "QPushButton { background: transparent; font-size: 72px; border: none; padding: 10px; } "
-            "QPushButton:hover { font-size: 80px; }"
-        )
+        self.btn_cookie.setObjectName("cookieEmojiBtn")
         self.btn_cookie.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_cookie.clicked.connect(self._crack_cookie)
         card_layout.addWidget(self.btn_cookie, 0, Qt.AlignmentFlag.AlignCenter)
 
         # Fortune Paper Slip
         self.lbl_fortune: QLabel = QLabel(self.current_fortune)
+        self.lbl_fortune.setObjectName("cookieFortuneSlip")
         self.lbl_fortune.setWordWrap(True)
         self.lbl_fortune.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.lbl_fortune.setStyleSheet(
-            "background-color: rgba(254, 243, 199, 0.1); border: 1px dashed #fbbf24; "
-            "color: #fef08a; padding: 16px; border-radius: 8px; font-size: 14px; font-style: italic;"
-        )
         card_layout.addWidget(self.lbl_fortune)
 
         # Counter display
         self.lbl_counter: QLabel = QLabel(f"Total Cookies Cracked: {self.cracked_count}")
+        self.lbl_counter.setObjectName("cookieCounterLabel")
         self.lbl_counter.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.lbl_counter.setStyleSheet("color: #94a3b8; font-size: 12px;")
         card_layout.addWidget(self.lbl_counter)
 
         # Action button to crack
         self.btn_crack: QPushButton = QPushButton("Crack Another Cookie")
-        self.btn_crack.setStyleSheet(
-            """
-            QPushButton {
-                background-color: #d97706;
-                color: #ffffff;
+        self.btn_crack.setObjectName("cookieCrackBtn")
+        self.btn_crack.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_crack.clicked.connect(self._crack_cookie)
+        card_layout.addWidget(self.btn_crack)
+
+        layout.addWidget(self.card)
+
+    def _apply_theme_styles(self, _theme_payload: Optional[Dict[str, Any]] = None) -> None:
+        c: Dict[str, str] = get_colors()
+        self.card.setStyleSheet(
+            f"""
+            QFrame#cookieJarCard {{
+                background-color: {color_with_alpha(c["bg_surface"], 0.95)};
+                border: 1px solid {color_with_alpha(c["accent"], 0.40)};
+                border-radius: 16px;
+            }}
+            QLabel#cookieJarTitle {{
+                font-size: 18px;
+                font-weight: bold;
+                color: {c["accent"]};
+                background: transparent;
+                border: none;
+            }}
+            QPushButton#cookieCloseBtn {{
+                background-color: {c["bg_elevated"]};
+                color: {c["text_secondary"]};
+                border: 1px solid {c["border_subtle"]};
+                border-radius: 14px;
+                font-size: 13px;
+                font-weight: bold;
+            }}
+            QPushButton#cookieCloseBtn:hover {{
+                background-color: {c["error_fill"]};
+                color: {c["on_error"]};
+                border-color: {c["error_border"]};
+            }}
+            QPushButton#cookieEmojiBtn {{
+                background: transparent;
+                font-size: 72px;
+                border: none;
+                padding: 10px;
+            }}
+            QPushButton#cookieEmojiBtn:hover {{
+                font-size: 80px;
+            }}
+            QLabel#cookieFortuneSlip {{
+                background-color: {c["accent_muted"]};
+                border: 1px dashed {c["accent"]};
+                color: {c["accent_bright"]};
+                padding: 16px;
+                border-radius: 8px;
+                font-size: 14px;
+                font-style: italic;
+            }}
+            QLabel#cookieCounterLabel {{
+                color: {c["text_muted"]};
+                font-size: 12px;
+                background: transparent;
+                border: none;
+            }}
+            QPushButton#cookieCrackBtn {{
+                background-color: {c["primary"]};
+                color: {c["on_primary"]};
                 font-weight: 600;
                 font-size: 14px;
                 border-radius: 8px;
                 padding: 10px;
                 border: none;
-            }
-            QPushButton:hover {
-                background-color: #b45309;
-            }
+            }}
+            QPushButton#cookieCrackBtn:hover {{
+                background-color: {c["primary_hover"]};
+            }}
+            QPushButton#cookieCrackBtn:pressed {{
+                background-color: {c["primary_active"]};
+            }}
             """
         )
-        self.btn_crack.clicked.connect(self._crack_cookie)
-        card_layout.addWidget(self.btn_crack)
-
-        layout.addWidget(self.card)
 
     def _crack_cookie(self) -> None:
         # Selects a fresh fortune and increments storage counter
@@ -178,7 +223,15 @@ class CookieJarWidget(QWidget):
 
         self.lbl_fortune.setText(f'"{fortune_chosen}"')
 
+    def showEvent(self, event: Any) -> None:
+        super().showEvent(event)
+        center_widget_on_cursor_screen(self)
+
     def _close_window(self) -> None:
+        try:
+            theme_manager.theme_changed.disconnect(self._apply_theme_styles)
+        except Exception:
+            pass
         if self in CookieJarWidget._active_instances:
             CookieJarWidget._active_instances.remove(self)
         self.close()

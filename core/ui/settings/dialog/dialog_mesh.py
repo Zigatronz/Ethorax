@@ -18,6 +18,7 @@ from core.notification import (
     load_ethorax_icon,
     notification_manager,
 )
+from core.theme import build_base_qss, color_with_alpha, get_colors, theme_manager
 
 
 class MeshPairingDialog(QDialog):
@@ -35,73 +36,7 @@ class MeshPairingDialog(QDialog):
         self.setFixedSize(490, 380)
         self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
         self._pair_worker: Optional[Any] = None
-
-        self.setStyleSheet(
-            """
-            QDialog {
-                background-color: #10131c;
-                color: #e2e8f0;
-                font-family: 'Segoe UI', system-ui, sans-serif;
-            }
-            QWidget#meshTabPage {
-                background: transparent;
-            }
-            QLabel {
-                color: #cbd5e1;
-                background: transparent;
-                border: none;
-            }
-            QTabWidget::pane {
-                border: 1px solid rgba(255, 255, 255, 0.1);
-                background-color: #161925;
-                border-radius: 8px;
-                padding: 12px;
-            }
-            QTabBar::tab {
-                background: #0d0f17;
-                color: #94a3b8;
-                padding: 8px 14px;
-                margin-right: 4px;
-                border-top-left-radius: 6px;
-                border-top-right-radius: 6px;
-                font-size: 12px;
-            }
-            QTabBar::tab:selected {
-                background: #1e2336;
-                color: #38bdf8;
-                font-weight: bold;
-                border-bottom: 2px solid #38bdf8;
-            }
-            QLineEdit, QSpinBox {
-                background-color: #0b0d13;
-                border: 1px solid rgba(255, 255, 255, 0.16);
-                border-radius: 6px;
-                color: #f8fafc;
-                padding: 7px 10px;
-                font-size: 13px;
-            }
-            QLineEdit:focus, QSpinBox:focus {
-                border: 1px solid #38bdf8;
-            }
-            QPushButton {
-                background-color: #0284c7;
-                color: #ffffff;
-                border: none;
-                border-radius: 6px;
-                padding: 8px 16px;
-                font-weight: 600;
-                font-size: 12px;
-            }
-            QPushButton:hover {
-                background-color: #0369a1;
-            }
-            QPushButton#secondaryBtn {
-                background-color: #1e293b;
-                color: #cbd5e1;
-                border: 1px solid rgba(255, 255, 255, 0.1);
-            }
-            """
-        )
+        self._conn_status_state: str = "muted"
 
         layout: QVBoxLayout = QVBoxLayout(self)
         layout.setContentsMargins(16, 16, 16, 16)
@@ -119,34 +54,27 @@ class MeshPairingDialog(QDialog):
             "Enter this one-time 6-digit code on the other Ethorax machine within 60 seconds.\n"
             "Uses X25519 ECDH + HKDF-SHA256 + AES-128-GCM (locks after 3 wrong attempts)."
         )
+        info_lbl.setObjectName("meshInfoLabel")
         info_lbl.setWordWrap(True)
-        info_lbl.setStyleSheet("color: #94a3b8; font-size: 11px;")
         recv_layout.addWidget(info_lbl)
 
         self.lbl_code: QLabel = QLabel("------")
+        self.lbl_code.setObjectName("meshPairingCode")
         self.lbl_code.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.lbl_code.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.lbl_code.setStyleSheet(
-            "background-color: #0b0d14; color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.4); "
-            "border-radius: 10px; padding: 14px; font-family: monospace; font-size: 34px; "
-            "font-weight: 800; letter-spacing: 8px;"
-        )
         recv_layout.addWidget(self.lbl_code)
 
         self.progress_countdown: QProgressBar = QProgressBar()
+        self.progress_countdown.setObjectName("meshCountdownBar")
         self.progress_countdown.setRange(0, 60)
         self.progress_countdown.setValue(60)
         self.progress_countdown.setTextVisible(False)
         self.progress_countdown.setFixedHeight(6)
-        self.progress_countdown.setStyleSheet(
-            "QProgressBar { background-color: rgba(255, 255, 255, 0.08); border-radius: 3px; border: none; }"
-            "QProgressBar::chunk { background-color: #38bdf8; border-radius: 3px; }"
-        )
         recv_layout.addWidget(self.progress_countdown)
 
         self.lbl_countdown: QLabel = QLabel("Expires in 60s  ·  Failed attempts: 0/3")
+        self.lbl_countdown.setObjectName("meshCountdownLabel")
         self.lbl_countdown.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.lbl_countdown.setStyleSheet("color: #cbd5e1; font-size: 11px; font-family: monospace;")
         recv_layout.addWidget(self.lbl_countdown)
 
         btn_regen: QPushButton = QPushButton("Regenerate 6-Digit Code")
@@ -181,14 +109,14 @@ class MeshPairingDialog(QDialog):
 
         conn_layout.addWidget(QLabel("6-Digit Pairing Code (shown on target device):"))
         self.edit_code_input: QLineEdit = QLineEdit()
+        self.edit_code_input.setObjectName("meshCodeInput")
         self.edit_code_input.setMaxLength(6)
         self.edit_code_input.setPlaceholderText("000000")
-        self.edit_code_input.setStyleSheet("font-family: monospace; font-size: 18px; letter-spacing: 4px;")
         conn_layout.addWidget(self.edit_code_input)
 
         self.lbl_conn_status: QLabel = QLabel("")
+        self.lbl_conn_status.setObjectName("meshConnStatus")
         self.lbl_conn_status.setWordWrap(True)
-        self.lbl_conn_status.setStyleSheet("color: #94a3b8; font-size: 11px;")
         conn_layout.addWidget(self.lbl_conn_status)
 
         self.btn_connect_pair: QPushButton = QPushButton("Pair with Target Machine")
@@ -214,10 +142,84 @@ class MeshPairingDialog(QDialog):
 
         mesh_manager.pairing_completed.connect(self._on_external_pairing_completed)
 
+        self._apply_theme_styles()
+        theme_manager.theme_changed.connect(self._apply_theme_styles)
+
         if start_on_connect:
             self.tabs.setCurrentIndex(1)
         else:
             self._open_new_code()
+
+    def _set_conn_status(self, text: str, state: str = "muted") -> None:
+        self._conn_status_state = state
+        self.lbl_conn_status.setText(text)
+        self._apply_conn_status_style()
+
+    def _apply_conn_status_style(self, colors: Optional[Dict[str, str]] = None) -> None:
+        c: Dict[str, str] = colors if colors is not None else get_colors()
+        state: str = getattr(self, "_conn_status_state", "muted")
+        color_map: Dict[str, str] = {
+            "muted": c["text_muted"],
+            "warning": c["warning"],
+            "info": c["accent"],
+            "success": c["success"],
+            "error": c["error"],
+        }
+        fg: str = color_map.get(state, c["text_muted"])
+        weight: str = "700" if state == "success" else "500"
+        self.lbl_conn_status.setStyleSheet(
+            f"color: {fg}; font-size: 11px; font-weight: {weight}; border: none;"
+        )
+
+    def _apply_theme_styles(self, _theme_payload: Optional[Dict[str, Any]] = None) -> None:
+        c: Dict[str, str] = get_colors()
+        extra_qss: str = f"""
+QWidget#meshTabPage {{
+    background: transparent;
+}}
+QTabBar::tab:hover {{
+    background: {c["bg_card"]};
+    color: {c["text_primary"]};
+}}
+QLabel#meshInfoLabel {{
+    color: {c["text_muted"]};
+    font-size: 11px;
+    border: none;
+}}
+QLabel#meshPairingCode {{
+    background-color: {c["bg_canvas"]};
+    color: {c["accent"]};
+    border: 1px solid {color_with_alpha(c["accent"], 0.42)};
+    border-radius: 10px;
+    padding: 14px;
+    font-family: monospace;
+    font-size: 34px;
+    font-weight: 800;
+    letter-spacing: 8px;
+}}
+QProgressBar#meshCountdownBar {{
+    background-color: {c["bg_elevated"]};
+    border-radius: 3px;
+    border: none;
+}}
+QProgressBar#meshCountdownBar::chunk {{
+    background-color: {c["accent"]};
+    border-radius: 3px;
+}}
+QLabel#meshCountdownLabel {{
+    color: {c["text_secondary"]};
+    font-size: 11px;
+    font-family: monospace;
+    border: none;
+}}
+QLineEdit#meshCodeInput {{
+    font-family: monospace;
+    font-size: 18px;
+    letter-spacing: 4px;
+}}
+"""
+        self.setStyleSheet(build_base_qss(colors=c, extra_qss=extra_qss))
+        self._apply_conn_status_style(c)
 
     def _open_new_code(self) -> None:
         from core.mesh import mesh_manager
@@ -259,13 +261,11 @@ class MeshPairingDialog(QDialog):
         port_val: int = self.spin_target_port.value()
         code_text: str = self.edit_code_input.text().strip()
         if not ip_text or len(code_text) != 6 or not code_text.isdigit():
-            self.lbl_conn_status.setStyleSheet("color: #f59e0b; font-size: 11px;")
-            self.lbl_conn_status.setText("Enter a valid target IP/hostname and 6-digit numeric code.")
+            self._set_conn_status("Enter a valid target IP/hostname and 6-digit numeric code.", "warning")
             return
 
         self.btn_connect_pair.setEnabled(False)
-        self.lbl_conn_status.setStyleSheet("color: #38bdf8; font-size: 11px;")
-        self.lbl_conn_status.setText("Performing X25519 key exchange & AES-128-GCM verification...")
+        self._set_conn_status("Performing X25519 key exchange & AES-128-GCM verification...", "info")
 
         worker = MeshPairWorker(mesh_manager, ip_text, port_val, code_text, parent=self)
         self._pair_worker = worker
@@ -275,13 +275,11 @@ class MeshPairingDialog(QDialog):
     def _on_initiator_pair_done(self, ok: bool, message: str, _peer_id: str) -> None:
         self.btn_connect_pair.setEnabled(True)
         if ok:
-            self.lbl_conn_status.setStyleSheet("color: #10b981; font-size: 11px; font-weight: 700;")
-            self.lbl_conn_status.setText(message)
+            self._set_conn_status(message, "success")
             notification_manager.notify("Mesh Device Paired", message, level="notify")
             QTimer.singleShot(600, self.accept)
         else:
-            self.lbl_conn_status.setStyleSheet("color: #ef4444; font-size: 11px;")
-            self.lbl_conn_status.setText(message)
+            self._set_conn_status(message, "error")
 
     def _on_external_pairing_completed(self, _node_id: str, hostname: str) -> None:
         self._tick_timer.stop()

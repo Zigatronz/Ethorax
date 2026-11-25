@@ -19,15 +19,13 @@ def build_mesh_tab(dlg: Any) -> QWidget:
     from core.mesh import mesh_manager
 
     widget: QWidget = QWidget()
+    widget.setObjectName("settingsTabPage")
     root_vbox: QVBoxLayout = QVBoxLayout(widget)
     root_vbox.setContentsMargins(6, 6, 12, 6)
     root_vbox.setSpacing(10)
 
     top_frame: QFrame = QFrame()
     top_frame.setObjectName("meshTopCard")
-    top_frame.setStyleSheet(
-        "QFrame#meshTopCard { background-color: #0b0d14; border: 1px solid rgba(255,255,255,0.08); border-radius: 8px; }"
-    )
     top_vbox: QVBoxLayout = QVBoxLayout(top_frame)
     top_vbox.setContentsMargins(12, 10, 12, 10)
     top_vbox.setSpacing(8)
@@ -53,10 +51,7 @@ def build_mesh_tab(dlg: Any) -> QWidget:
         else f"Stopped · ID {node_id[:8]}"
     )
     dlg.lbl_mesh_node_meta = QLabel(status_tag)
-    dlg.lbl_mesh_node_meta.setStyleSheet(
-        "color: #38bdf8; font-family: monospace; font-size: 11px; padding: 4px 8px; "
-        "background: rgba(56, 189, 248, 0.12); border-radius: 5px;"
-    )
+    dlg.lbl_mesh_node_meta.setObjectName("accentBadgeLabel")
     id_row.addWidget(dlg.lbl_mesh_node_meta)
     top_vbox.addLayout(id_row)
 
@@ -71,7 +66,7 @@ def build_mesh_tab(dlg: Any) -> QWidget:
     action_row.addWidget(dlg.btn_scan_lan)
 
     dlg.lbl_mesh_scan_status = QLabel("Zero-broker AES-128-GCM P2P Mesh")
-    dlg.lbl_mesh_scan_status.setStyleSheet("color: #64748b; font-size: 11px;")
+    dlg.lbl_mesh_scan_status.setObjectName("mutedSmallLabel")
     action_row.addWidget(dlg.lbl_mesh_scan_status, 1)
     top_vbox.addLayout(action_row)
     root_vbox.addWidget(top_frame)
@@ -81,15 +76,15 @@ def build_mesh_tab(dlg: Any) -> QWidget:
 
     disc_col: QVBoxLayout = QVBoxLayout()
     disc_hdr: QLabel = QLabel("Discovered LAN / Tailscale Devices")
-    disc_hdr.setStyleSheet("color: #cbd5e1; font-size: 12px; font-weight: 700;")
+    disc_hdr.setObjectName("sectionSubHeader")
     disc_col.addWidget(disc_hdr)
 
     disc_scroll: QScrollArea = QScrollArea()
+    disc_scroll.setObjectName("settingsInsetScroll")
     disc_scroll.setWidgetResizable(True)
-    disc_scroll.setStyleSheet("background: #0b0d14; border: 1px solid rgba(255,255,255,0.08); border-radius: 8px;")
-    disc_scroll.viewport().setStyleSheet("background: #0b0d14; border: none;")
+    disc_scroll.viewport().setObjectName("settingsInsetViewport")
     dlg.mesh_disc_container = QWidget()
-    dlg.mesh_disc_container.setStyleSheet("background: transparent;")
+    dlg.mesh_disc_container.setObjectName("settingsTransparentBody")
     dlg.mesh_disc_layout = QVBoxLayout(dlg.mesh_disc_container)
     dlg.mesh_disc_layout.setContentsMargins(8, 8, 16, 8)
     dlg.mesh_disc_layout.setSpacing(6)
@@ -99,15 +94,15 @@ def build_mesh_tab(dlg: Any) -> QWidget:
 
     paired_col: QVBoxLayout = QVBoxLayout()
     paired_hdr: QLabel = QLabel("Paired Peers (Dynamic IP Routing · AES-128-GCM)")
-    paired_hdr.setStyleSheet("color: #cbd5e1; font-size: 12px; font-weight: 700;")
+    paired_hdr.setObjectName("sectionSubHeader")
     paired_col.addWidget(paired_hdr)
 
     paired_scroll: QScrollArea = QScrollArea()
+    paired_scroll.setObjectName("settingsInsetScroll")
     paired_scroll.setWidgetResizable(True)
-    paired_scroll.setStyleSheet("background: #0b0d14; border: 1px solid rgba(255,255,255,0.08); border-radius: 8px;")
-    paired_scroll.viewport().setStyleSheet("background: #0b0d14; border: none;")
+    paired_scroll.viewport().setObjectName("settingsInsetViewport")
     dlg.mesh_paired_container = QWidget()
-    dlg.mesh_paired_container.setStyleSheet("background: transparent;")
+    dlg.mesh_paired_container.setObjectName("settingsTransparentBody")
     dlg.mesh_paired_layout = QVBoxLayout(dlg.mesh_paired_container)
     dlg.mesh_paired_layout.setContentsMargins(8, 8, 16, 8)
     dlg.mesh_paired_layout.setSpacing(6)

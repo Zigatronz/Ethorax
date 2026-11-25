@@ -21,6 +21,7 @@ from core.notification import (
     load_ethorax_icon,
     load_svg_pixmap,
 )
+from core.theme import color_with_alpha, get_colors
 
 
 # Base directory for the Ethorax application
@@ -92,8 +93,9 @@ class SingleInstanceGuard:
 
 
 class SplashSpinnerWidget(QWidget):
-    def __init__(self, parent: Optional[QWidget] = None) -> None:
+    def __init__(self, parent: Optional[QWidget] = None, color_token: str = "accent") -> None:
         super().__init__(parent)
+        self._color_token: str = color_token
         self.setFixedSize(16, 16)
         self._angle: int = 0
         self._timer: QTimer = QTimer(self)
@@ -109,9 +111,11 @@ class SplashSpinnerWidget(QWidget):
         self._timer.stop()
 
     def paintEvent(self, event: QPaintEvent) -> None:
+        c = get_colors()
+        stroke_hex: str = c.get(self._color_token, c["accent"])
         painter: QPainter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        pen: QPen = QPen(QColor("#7e8b9f"), 2.0)
+        pen: QPen = QPen(QColor(stroke_hex), 2.0)
         pen.setCapStyle(Qt.PenCapStyle.RoundCap)
         painter.setPen(pen)
         rect: QRectF = QRectF(2.0, 2.0, 12.0, 12.0)
@@ -150,17 +154,19 @@ class StartupSplashScreen(QWidget):
         outer_layout: QVBoxLayout = QVBoxLayout(self)
         outer_layout.setContentsMargins(20, 20, 20, 20)
 
-        # 320x320 splash card matching splash.html CSS variables
+        c = get_colors()
+
+        # 320x320 themed splash card
         self.card: QFrame = QFrame(self)
         self.card.setObjectName("splashCard")
         self.card.setFixedSize(320, 320)
         self.card.setStyleSheet(
-            """
-            QFrame#splashCard {
-                background-color: rgba(13, 17, 24, 0.92);
-                border: 1px solid rgba(255, 255, 255, 0.08);
+            f"""
+            QFrame#splashCard {{
+                background-color: {color_with_alpha(c["bg_surface"], 0.94)};
+                border: 1px solid {color_with_alpha(c["accent"], 0.34)};
                 border-radius: 14px;
-            }
+            }}
             """
         )
 
@@ -189,14 +195,14 @@ class StartupSplashScreen(QWidget):
         else:
             self.logo_label.setText("ETHORAX")
             self.logo_label.setStyleSheet(
-                "color: #f8fafc; font-size: 32px; font-weight: 800; letter-spacing: 4px;"
+                f"color: {c['text_primary']}; font-size: 32px; font-weight: 800; letter-spacing: 4px; background: transparent; border: none;"
             )
         brand_layout.addWidget(self.logo_label)
 
         self.tagline_label: QLabel = QLabel("AT YOUR SERVICE.")
         self.tagline_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.tagline_label.setStyleSheet(
-            "color: #7e8b9f; font-size: 11px; font-weight: 600; letter-spacing: 2px;"
+            f"color: {c['text_muted']}; font-size: 11px; font-weight: 600; letter-spacing: 2px; background: transparent; border: none;"
         )
         brand_layout.addWidget(self.tagline_label)
 
@@ -210,7 +216,7 @@ class StartupSplashScreen(QWidget):
 
         self.footer_text: QLabel = QLabel("INITIALIZING CORE MODULES...")
         self.footer_text.setStyleSheet(
-            "color: #7e8b9f; font-size: 10px; font-weight: 600; letter-spacing: 1px;"
+            f"color: {c['text_muted']}; font-size: 10px; font-weight: 600; letter-spacing: 1px; background: transparent; border: none;"
         )
         footer_layout.addWidget(self.footer_text, 1, Qt.AlignmentFlag.AlignBottom)
 
@@ -289,18 +295,19 @@ class ExitingOverlayWindow(QWidget):
         self._init_ui(title, subtitle)
 
     def _init_ui(self, title: str, subtitle: str) -> None:
+        c = get_colors()
         outer_layout: QVBoxLayout = QVBoxLayout(self)
         outer_layout.setContentsMargins(14, 14, 14, 14)
 
         self.card: QFrame = QFrame(self)
         self.card.setObjectName("exitingCard")
         self.card.setStyleSheet(
-            """
-            QFrame#exitingCard {
-                background-color: rgba(13, 17, 24, 0.96);
-                border: 1px solid rgba(56, 189, 248, 0.32);
+            f"""
+            QFrame#exitingCard {{
+                background-color: {color_with_alpha(c["bg_surface"], 0.96)};
+                border: 1px solid {color_with_alpha(c["accent"], 0.38)};
                 border-radius: 12px;
-            }
+            }}
             """
         )
 
@@ -323,13 +330,13 @@ class ExitingOverlayWindow(QWidget):
 
         self.lbl_title: QLabel = QLabel(title)
         self.lbl_title.setStyleSheet(
-            "color: #f8fafc; font-size: 14px; font-weight: 700; background: transparent; border: none;"
+            f"color: {c['text_primary']}; font-size: 14px; font-weight: 700; background: transparent; border: none;"
         )
         text_col.addWidget(self.lbl_title)
 
         self.lbl_status: QLabel = QLabel(subtitle)
         self.lbl_status.setStyleSheet(
-            "color: #94a3b8; font-size: 11px; background: transparent; border: none;"
+            f"color: {c['text_muted']}; font-size: 11px; background: transparent; border: none;"
         )
         text_col.addWidget(self.lbl_status)
 

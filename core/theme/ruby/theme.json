@@ -1,0 +1,11 @@
+{
+    "id": "ruby",
+    "name": "Ruby",
+    "author": "Zigatronz",
+    "description": "Deep crimson ruby primary paired with warm amber-gold secondary on dark garnet slate.",
+    "colors": {
+        "primary": "#E52558",
+        "secondary": "#E08A2B",
+        "neutral": "#1E1318"
+    }
+}

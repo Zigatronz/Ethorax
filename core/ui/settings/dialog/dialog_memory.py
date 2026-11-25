@@ -12,15 +12,15 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 from core.notification import (
-    MODERN_SCROLLBAR_QSS,
     center_widget_on_cursor_screen,
     load_ethorax_icon,
     notification_manager,
 )
+from core.theme import build_base_qss, get_colors, theme_manager
 
 
 class MemoryEditorDialog(QDialog):
-    # Clean dark-themed modal form for adding or editing a two-tier Long-Term Memory entry
+    # Clean themed modal form for adding or editing a two-tier Long-Term Memory entry
     def __init__(
         self,
         existing_memory: Optional[Dict[str, Any]] = None,
@@ -33,48 +33,6 @@ class MemoryEditorDialog(QDialog):
         self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
         self.result_payload: Optional[Dict[str, Any]] = None
 
-        self.setStyleSheet(
-            f"""
-            QDialog {{
-                background-color: #10131c;
-                color: #e2e8f0;
-                font-family: 'Segoe UI', system-ui, sans-serif;
-            }}
-            QLabel {{
-                color: #cbd5e1;
-                background: transparent;
-                border: none;
-                font-size: 12px;
-            }}
-            QLineEdit, QTextEdit {{
-                background-color: #0b0d13;
-                border: 1px solid rgba(255, 255, 255, 0.16);
-                border-radius: 6px;
-                color: #f8fafc;
-                padding: 7px 10px;
-                font-size: 12px;
-            }}
-            QLineEdit:focus, QTextEdit:focus {{
-                border: 1px solid #38bdf8;
-            }}
-            QPushButton {{
-                background-color: #0284c7;
-                color: #ffffff;
-                border: none;
-                border-radius: 6px;
-                padding: 7px 14px;
-                font-weight: 600;
-                font-size: 12px;
-            }}
-            QPushButton#secondaryBtn {{
-                background-color: #1e293b;
-                color: #cbd5e1;
-                border: 1px solid rgba(255, 255, 255, 0.12);
-            }}
-            {MODERN_SCROLLBAR_QSS}
-            """
-        )
-
         layout: QVBoxLayout = QVBoxLayout(self)
         layout.setContentsMargins(16, 16, 16, 16)
         layout.setSpacing(10)
@@ -83,7 +41,7 @@ class MemoryEditorDialog(QDialog):
         sum_hdr_row.addWidget(QLabel("Short Summary (Tier-1 Index, max 100 chars):"))
         sum_hdr_row.addStretch()
         self.lbl_sum_count: QLabel = QLabel("0/100")
-        self.lbl_sum_count.setStyleSheet("color: #94a3b8; font-size: 11px; font-family: monospace;")
+        self.lbl_sum_count.setObjectName("charCountLabel")
         sum_hdr_row.addWidget(self.lbl_sum_count)
         layout.addLayout(sum_hdr_row)
 
@@ -120,6 +78,31 @@ class MemoryEditorDialog(QDialog):
             self.edit_summary.setText(str(existing_memory.get("summary", "")))
             self.edit_content.setPlainText(str(existing_memory.get("content", "")))
             self.edit_tags.setText(", ".join(existing_memory.get("tags", [])))
+
+        self._apply_theme_styles()
+        theme_manager.theme_changed.connect(self._apply_theme_styles)
+
+    def _apply_theme_styles(self, _theme_payload: Optional[Dict[str, Any]] = None) -> None:
+        c: Dict[str, str] = get_colors()
+        extra_qss: str = f"""
+QLabel {{
+    font-size: 12px;
+    border: none;
+}}
+QLabel#charCountLabel {{
+    color: {c["text_muted"]};
+    font-size: 11px;
+    font-family: monospace;
+}}
+QLineEdit, QTextEdit {{
+    padding: 7px 10px;
+    font-size: 12px;
+}}
+QPushButton {{
+    padding: 7px 14px;
+}}
+"""
+        self.setStyleSheet(build_base_qss(colors=c, extra_qss=extra_qss))
 
     def _on_save(self) -> None:
         summary: str = self.edit_summary.text().strip()

@@ -37,34 +37,37 @@ def clear_layout(layout: QLayout) -> None:
 
 
 def style_combobox_popup(combo: QComboBox) -> None:
-    # Enforces dark theme on QComboBox dropdown popups so OS native light palettes never bleed through
+    # Enforces active Ethorax OKLCH theme on QComboBox popups so OS native palettes never bleed through
     try:
+        from core.theme import get_colors
+
+        c = get_colors()
         view = combo.view()
         if view is not None:
             view.setStyleSheet(
-                """
-                QAbstractItemView {
-                    background-color: #0f131d;
-                    color: #f8fafc;
-                    selection-background-color: #0284c7;
-                    selection-color: #ffffff;
-                    border: 1px solid rgba(56, 189, 248, 0.35);
+                f"""
+                QAbstractItemView {{
+                    background-color: {c['bg_input']};
+                    color: {c['text_primary']};
+                    selection-background-color: {c['primary']};
+                    selection-color: {c['on_primary']};
+                    border: 1px solid {c['border_strong']};
                     outline: none;
                     padding: 4px;
-                }
-                QAbstractItemView::item {
+                }}
+                QAbstractItemView::item {{
                     padding: 5px 8px;
                     min-height: 22px;
-                }
-                QAbstractItemView::item:hover {
-                    background-color: rgba(56, 189, 248, 0.22);
-                    color: #ffffff;
-                }
+                }}
+                QAbstractItemView::item:hover {{
+                    background-color: {c['accent_muted']};
+                    color: {c['text_primary']};
+                }}
                 """
             )
             parent_win = view.window()
             if parent_win is not None:
-                parent_win.setStyleSheet("background-color: #0f131d; color: #f8fafc;")
+                parent_win.setStyleSheet(f"background-color: {c['bg_input']}; color: {c['text_primary']};")
     except Exception:
         return
 
@@ -74,7 +77,7 @@ class ModernToggleSwitch(QCheckBox):
     def __init__(self, label_text: str = "", parent: Optional[QWidget] = None) -> None:
         super().__init__(label_text, parent)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setStyleSheet("QCheckBox { color: #e2e8f0; font-size: 13px; background: transparent; }")
+        self.setStyleSheet("QCheckBox { font-size: 13px; background: transparent; }")
         self.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
 
     def sizeHint(self) -> QSize:
@@ -100,9 +103,12 @@ class ModernToggleSwitch(QCheckBox):
         pill_x: int = 2
         pill_y: int = (rect.height() - pill_h) // 2
 
-        track_color: QColor = QColor("#0284c7") if self.isChecked() else QColor("#334155")
+        from core.theme import get_colors
+
+        c = get_colors()
+        track_color: QColor = QColor(c["primary"]) if self.isChecked() else QColor(c["bg_hover"])
         if not self.isEnabled():
-            track_color = QColor("#1e293b")
+            track_color = QColor(c["bg_elevated"])
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(track_color)
         painter.drawRoundedRect(QRectF(pill_x, pill_y, pill_w, pill_h), pill_h / 2.0, pill_h / 2.0)
@@ -110,12 +116,12 @@ class ModernToggleSwitch(QCheckBox):
         knob_d: int = 16
         knob_y: int = pill_y + (pill_h - knob_d) // 2
         knob_x: int = (pill_x + pill_w - knob_d - 3) if self.isChecked() else (pill_x + 3)
-        knob_color: QColor = QColor("#ffffff") if self.isEnabled() else QColor("#64748b")
+        knob_color: QColor = QColor(c["on_primary"]) if self.isEnabled() else QColor(c["text_disabled"])
         painter.setBrush(knob_color)
         painter.drawEllipse(QRectF(knob_x, knob_y, knob_d, knob_d))
 
         if self.text():
-            text_color: QColor = QColor("#e2e8f0") if self.isEnabled() else QColor("#64748b")
+            text_color: QColor = QColor(c["text_primary"]) if self.isEnabled() else QColor(c["text_disabled"])
             painter.setPen(text_color)
             text_rect: QRect = QRect(pill_x + pill_w + 10, 0, max(0, rect.width() - pill_x - pill_w - 10), rect.height())
             painter.drawText(
@@ -318,23 +324,26 @@ def render_markdown_to_html(md_text: str) -> str:
     except Exception:
         body_html = _fallback_markdown_to_html(cleaned_md)
 
+    from core.theme import get_colors
+
+    c = get_colors()
     css: str = (
-        "body { color: #f1f5f9; font-family: 'Segoe UI', system-ui, sans-serif; font-size: 13px; margin: 0; padding: 0; word-wrap: break-word; }"
+        f"body {{ color: {c['text_primary']}; font-family: 'Segoe UI', system-ui, sans-serif; font-size: 13px; margin: 0; padding: 0; word-wrap: break-word; }}"
         "p { margin: 4px 0 6px 0; word-wrap: break-word; }"
-        "h1 { color: #38bdf8; font-size: 17px; font-weight: 700; margin: 8px 0 4px 0; }"
-        "h2 { color: #38bdf8; font-size: 15px; font-weight: 700; margin: 7px 0 4px 0; }"
-        "h3, h4 { color: #7dd3fc; font-size: 13px; font-weight: 700; margin: 6px 0 3px 0; }"
-        "a { color: #38bdf8; text-decoration: underline; word-wrap: break-word; }"
-        "code { background-color: #0f172a; color: #7dd3fc; font-family: monospace; font-size: 12px; padding: 1px 4px; word-wrap: break-word; }"
-        "pre { background-color: #0b0e17; color: #e2e8f0; border: 1px solid #334155; padding: 8px 10px; "
+        f"h1 {{ color: {c['accent']}; font-size: 17px; font-weight: 700; margin: 8px 0 4px 0; }}"
+        f"h2 {{ color: {c['accent']}; font-size: 15px; font-weight: 700; margin: 7px 0 4px 0; }}"
+        f"h3, h4 {{ color: {c['accent_bright']}; font-size: 13px; font-weight: 700; margin: 6px 0 3px 0; }}"
+        f"a {{ color: {c['accent']}; text-decoration: underline; word-wrap: break-word; }}"
+        f"code {{ background-color: {c['bg_surface']}; color: {c['accent_bright']}; font-family: monospace; font-size: 12px; padding: 1px 4px; word-wrap: break-word; }}"
+        f"pre {{ background-color: {c['bg_canvas']}; color: {c['text_primary']}; border: 1px solid {c['bg_hover']}; padding: 8px 10px; "
         "font-family: monospace; font-size: 12px; white-space: pre-wrap; word-wrap: break-word; margin: 6px 0; }"
-        "blockquote { border-left: 3px solid #38bdf8; padding-left: 8px; color: #cbd5e1; margin: 5px 0; }"
+        f"blockquote {{ border-left: 3px solid {c['accent']}; padding-left: 8px; color: {c['text_secondary']}; margin: 5px 0; }}"
         "ul, ol { margin: 4px 0 6px 16px; padding: 0; }"
         "li { margin: 2px 0; word-wrap: break-word; }"
         "table { border-collapse: collapse; margin: 6px 0; width: 100%; table-layout: fixed; }"
-        "th { background-color: #0f172a; color: #7dd3fc; font-weight: 700; border: 1px solid #334155; padding: 4px 8px; text-align: left; word-wrap: break-word; }"
-        "td { border: 1px solid #334155; padding: 4px 8px; word-wrap: break-word; }"
-        "hr { border: 0; border-top: 1px solid #334155; margin: 8px 0; }"
+        f"th {{ background-color: {c['bg_surface']}; color: {c['accent_bright']}; font-weight: 700; border: 1px solid {c['bg_hover']}; padding: 4px 8px; text-align: left; word-wrap: break-word; }}"
+        f"td {{ border: 1px solid {c['bg_hover']}; padding: 4px 8px; word-wrap: break-word; }}"
+        f"hr {{ border: 0; border-top: 1px solid {c['bg_hover']}; margin: 8px 0; }}"
     )
     return f"<html><head><style>{css}</style></head><body>{body_html}</body></html>"
 
@@ -350,20 +359,12 @@ class MarkdownBubbleView(QFrame):
     def __init__(self, md_text: str, max_width: int = 560, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self._max_bubble_width: int = max_width
+        self._raw_md_text: str = str(md_text or "")
         self._pad_x: int = 14
         self._pad_y: int = 10
 
         self.setObjectName("mdBubbleFrame")
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-        self.setStyleSheet(
-            """
-            QFrame#mdBubbleFrame {
-                background-color: #1e2230;
-                border: 1px solid rgba(255, 255, 255, 0.08);
-                border-radius: 12px;
-            }
-            """
-        )
 
         outer_layout: QVBoxLayout = QVBoxLayout(self)
         outer_layout.setContentsMargins(self._pad_x, self._pad_y, self._pad_x, self._pad_y)
@@ -380,16 +381,32 @@ class MarkdownBubbleView(QFrame):
             | Qt.TextInteractionFlag.LinksAccessibleByMouse
         )
         self._browser.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-        self._browser.setStyleSheet(
-            "QTextBrowser { background: transparent; color: #f1f5f9; border: none; padding: 0; margin: 0; font-size: 13px; }"
-        )
         self._browser.document().setDocumentMargin(0.0)
         outer_layout.addWidget(self._browser)
 
-        self._browser.setHtml(render_markdown_to_html(md_text))
         self._browser.document().contentsChanged.connect(self._sync_height)
-        self._sync_height()
+        self.refresh_theme()
         QTimer.singleShot(0, self._sync_height)
+
+    def refresh_theme(self) -> None:
+        # Re-applies active OKLCH theme tokens to bubble frame and rendered Markdown HTML
+        from core.theme import get_colors
+
+        c = get_colors()
+        self.setStyleSheet(
+            f"""
+            QFrame#mdBubbleFrame {{
+                background-color: {c['bg_assistant_bubble']};
+                border: 1px solid {c['border_subtle']};
+                border-radius: 12px;
+            }}
+            """
+        )
+        self._browser.setStyleSheet(
+            f"QTextBrowser {{ background: transparent; color: {c['text_primary']}; border: none; padding: 0; margin: 0; font-size: 13px; }}"
+        )
+        self._browser.setHtml(render_markdown_to_html(self._raw_md_text))
+        self._sync_height()
 
     def set_max_bubble_width(self, max_width: int) -> None:
         # Updates bubble wrapping width dynamically when the chat window is resized
@@ -400,7 +417,8 @@ class MarkdownBubbleView(QFrame):
 
     def set_markdown(self, md_text: str) -> None:
         # Updates rendered Markdown content incrementally (used during live token streaming)
-        self._browser.setHtml(render_markdown_to_html(md_text))
+        self._raw_md_text = str(md_text or "")
+        self._browser.setHtml(render_markdown_to_html(self._raw_md_text))
         self._sync_height()
 
     def _sync_height(self) -> None:
@@ -422,32 +440,23 @@ class MarkdownBubbleView(QFrame):
 
 
 class CollapsibleMessageCard(QFrame):
-    # Expandable message bubble used for system prompts and tool outputs
+    # Expandable message bubble used for system prompts, memory notices, and tool outputs
     def __init__(
         self,
         role_tag: str,
         summary_title: str,
         full_content: str,
-        accent_color: str = "#38bdf8",
+        accent_color: str = "accent",
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(parent)
         self._is_expanded: bool = False
         self._summary_title: str = summary_title
-        self._accent_color: str = accent_color
+        self._accent_color: str = accent_color or "accent"
 
         self.setObjectName("collapsibleCard")
         self.setMinimumWidth(0)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        self.setStyleSheet(
-            """
-            QFrame#collapsibleCard {
-                background-color: rgba(15, 23, 42, 0.65);
-                border: 1px dashed rgba(56, 189, 248, 0.28);
-                border-radius: 10px;
-            }
-            """
-        )
 
         layout: QVBoxLayout = QVBoxLayout(self)
         layout.setContentsMargins(12, 8, 12, 8)
@@ -457,34 +466,14 @@ class CollapsibleMessageCard(QFrame):
         top_row.setContentsMargins(0, 0, 0, 0)
         top_row.setSpacing(8)
 
-        tag_lbl: QLabel = QLabel(role_tag.upper())
-        tag_lbl.setStyleSheet(
-            f"background-color: rgba(56, 189, 248, 0.14); color: {accent_color}; "
-            "border-radius: 4px; padding: 2px 6px; font-size: 9px; font-weight: 700; font-family: monospace;"
-        )
-        top_row.addWidget(tag_lbl)
+        self.tag_lbl: QLabel = QLabel(role_tag.upper())
+        top_row.addWidget(self.tag_lbl)
 
         escaped_title: str = self._summary_title.replace("&", "&&")
         self.btn_toggle: QPushButton = QPushButton(f"▸ {escaped_title} (Click to expand)")
         self.btn_toggle.setMinimumWidth(0)
         self.btn_toggle.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.btn_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_toggle.setStyleSheet(
-            """
-            QPushButton {
-                text-align: left;
-                background: transparent;
-                color: #94a3b8;
-                font-size: 11px;
-                font-weight: 600;
-                border: none;
-                padding: 0;
-            }
-            QPushButton:hover {
-                color: #e2e8f0;
-            }
-            """
-        )
         self.btn_toggle.clicked.connect(self._toggle_expand)
         top_row.addWidget(self.btn_toggle, 1)
 
@@ -496,11 +485,58 @@ class CollapsibleMessageCard(QFrame):
         self.body_lbl.setWordWrap(True)
         self.body_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.body_lbl.setVisible(False)
-        self.body_lbl.setStyleSheet(
-            "color: #cbd5e1; font-size: 11px; font-family: monospace; "
-            "background-color: rgba(2, 6, 23, 0.55); border-radius: 6px; padding: 8px; border: none;"
-        )
         layout.addWidget(self.body_lbl)
+
+        self.refresh_theme()
+
+    def refresh_theme(self) -> None:
+        from core.theme import color_with_alpha, get_colors
+
+        c = get_colors()
+        raw_acc: str = str(self._accent_color or "accent").strip()
+        if raw_acc.lower() in ("accent", "#38bdf8"):
+            resolved_accent: str = c["accent"]
+        elif raw_acc.lower() in ("success", "#10b981"):
+            resolved_accent = c["success"]
+        elif raw_acc.lower() in ("text_muted", "#94a3b8"):
+            resolved_accent = c["text_muted"]
+        else:
+            resolved_accent = c.get(raw_acc, raw_acc)
+
+        self.setStyleSheet(
+            f"""
+            QFrame#collapsibleCard {{
+                background-color: {color_with_alpha(c['bg_tool_bubble'], 0.78)};
+                border: 1px dashed {color_with_alpha(resolved_accent, 0.38)};
+                border-radius: 10px;
+            }}
+            """
+        )
+        self.tag_lbl.setStyleSheet(
+            f"background-color: {color_with_alpha(resolved_accent, 0.16)}; color: {resolved_accent}; "
+            "border-radius: 4px; padding: 2px 6px; font-size: 9px; font-weight: 700; font-family: monospace; border: none;"
+        )
+        self.btn_toggle.setStyleSheet(
+            f"""
+            QPushButton {{
+                text-align: left;
+                background: transparent;
+                color: {c['text_secondary']};
+                font-size: 11px;
+                font-weight: 600;
+                border: none;
+                padding: 0;
+            }}
+            QPushButton:hover {{
+                color: {c['text_primary']};
+            }}
+            """
+        )
+        self.body_lbl.setStyleSheet(
+            f"color: {c['text_primary']}; font-size: 11px; font-family: monospace; "
+            f"background-color: {color_with_alpha(c['bg_canvas'], 0.78)}; "
+            f"border: 1px solid {c['border_subtle']}; border-radius: 6px; padding: 8px;"
+        )
 
     def _toggle_expand(self) -> None:
         # Toggles visibility of the full system or tool payload

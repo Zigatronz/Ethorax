@@ -22,17 +22,18 @@ from PySide6.QtWidgets import (
 from core.logger import logger
 
 
-# Base directory for the Ethorax application
-BASE_DIR: Path = Path(__file__).resolve().parent.parent
-
-# Core built-in themes folder
-CORE_THEME_DIR: Path = BASE_DIR / "core" / "theme"
-
-# User customizable themes folder
-USER_THEME_DIR: Path = BASE_DIR / "userdata" / "theme"
-
-# Path to settings.json
-SETTINGS_PATH: Path = BASE_DIR / "userdata" / "settings.json"
+from core.theme import (
+    BASE_DIR,
+    CORE_THEME_DIR,
+    DEFAULT_THEME_ID,
+    MODERN_SCROLLBAR_QSS,
+    SETTINGS_PATH,
+    USER_THEME_DIR,
+    ThemeManager,
+    build_scrollbar_qss,
+    color_with_alpha,
+    theme_manager,
+)
 
 # Core built-in source assets folder
 CORE_SOURCE_DIR: Path = BASE_DIR / "core" / "source"
@@ -40,35 +41,6 @@ CORE_SOURCE_DIR: Path = BASE_DIR / "core" / "source"
 # Official SVG brand assets (app/tray icon and wordmark logo)
 ETHORAX_LOGO_SVG: Path = CORE_SOURCE_DIR / "ethorax_logo.svg"
 ETHORAX_WORDMARK_SVG: Path = CORE_SOURCE_DIR / "ethorax_wordmark_logo.svg"
-
-# Sleek transparent modern overlay scrollbar stylesheet (applied globally across scroll areas)
-MODERN_SCROLLBAR_QSS: str = """
-QScrollBar:vertical {
-    background: transparent;
-    width: 6px;
-    margin: 2px 1px 2px 1px;
-    border-radius: 3px;
-}
-QScrollBar::handle:vertical {
-    background: rgba(148, 163, 184, 0.28);
-    min-height: 28px;
-    border-radius: 3px;
-}
-QScrollBar::handle:vertical:hover {
-    background: rgba(56, 189, 248, 0.65);
-}
-QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
-    height: 0px;
-    background: none;
-}
-QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {
-    background: transparent;
-}
-QScrollBar:horizontal {
-    height: 0px;
-    background: transparent;
-}
-"""
 
 
 def get_cursor_screen() -> Optional[QScreen]:
@@ -196,151 +168,7 @@ def load_ethorax_icon() -> QIcon:
     return QIcon(pixmap)
 
 
-class ThemeManager:
-    def __init__(self) -> None:
-        self.themes: Dict[str, Dict[str, Any]] = {}
-        self.scan_themes()
-
-    def scan_themes(self) -> Dict[str, Dict[str, Any]]:
-        # Scans both core/theme/*/theme.json and userdata/theme/*/theme.json
-        self.themes.clear()
-        for root_dir, source_tag in [(CORE_THEME_DIR, "core"), (USER_THEME_DIR, "userdata")]:
-            if not root_dir.is_dir():
-                root_dir.mkdir(parents=True, exist_ok=True)
-                continue
-            for folder in root_dir.iterdir():
-                if not folder.is_dir():
-                    continue
-                theme_json: Path = folder / "theme.json"
-                if not theme_json.is_file():
-                    continue
-                try:
-                    with open(theme_json, "r", encoding="utf-8") as file_handle:
-                        data: Dict[str, Any] = json.load(file_handle)
-                    theme_id: str = str(data.get("id", folder.name))
-                    data["_id"] = theme_id
-                    data["_folder"] = str(folder)
-                    data["_source"] = source_tag
-                    self.themes[theme_id] = data
-                except Exception as exc:
-                    logger.warning(f"Failed to load theme {theme_json}: {exc}")
-        return self.themes
-
-    def get_available_themes(self) -> Dict[str, Dict[str, Any]]:
-        # Returns dictionary of all discovered themes
-        self.scan_themes()
-        return self.themes
-
-    def get_active_theme_id(self) -> str:
-        # Reads active theme id from settings.json
-        if SETTINGS_PATH.is_file():
-            try:
-                with open(SETTINGS_PATH, "r", encoding="utf-8") as file_handle:
-                    data: Dict[str, Any] = json.load(file_handle)
-                    return str(data.get("theme", "glassmorphic_dark"))
-            except Exception as exc:
-                logger.debug(f"Fallback to default theme id: {exc}")
-        return "glassmorphic_dark"
-
-    def get_active_theme(self) -> Dict[str, Any]:
-        # Returns the active theme dictionary with fallback defaults
-        theme_id: str = self.get_active_theme_id()
-        if theme_id not in self.themes:
-            self.scan_themes()
-        if theme_id in self.themes:
-            return self.themes[theme_id]
-        if "glassmorphic_dark" in self.themes:
-            return self.themes["glassmorphic_dark"]
-        return {
-            "id": "glassmorphic_dark",
-            "name": "Glassmorphic Dark",
-            "_folder": str(CORE_THEME_DIR / "glassmorphic_dark"),
-            "colors": {
-                "bg_overlay": "rgba(15, 18, 26, 0.94)",
-                "bg_pane_side": "rgba(11, 13, 20, 0.65)",
-                "bg_input": "#0b0d14",
-                "bg_input_focus": "#0f121d",
-                "bg_user_bubble": "#0284c7",
-                "bg_assistant_bubble": "#1e2230",
-                "bg_tool_bubble": "#0f172a",
-                "accent": "#38bdf8",
-                "accent_hover": "#0369a1",
-                "accent_muted": "rgba(56, 189, 248, 0.15)",
-                "border": "rgba(255, 255, 255, 0.12)",
-                "text_primary": "#f8fafc",
-                "text_secondary": "#94a3b8",
-                "text_muted": "#64748b",
-            },
-            "sounds": {
-                "notify": "sounds/notify.wav",
-                "warning": "sounds/warning.wav",
-                "error": "sounds/error.wav",
-            },
-        }
-
-    def resolve_sound_path(self, sound_key: str) -> Optional[Path]:
-        # Resolves notify, warning, or error WAV file path from active theme or fallback
-        active_theme: Dict[str, Any] = self.get_active_theme()
-        folder_str: str = str(active_theme.get("_folder", ""))
-        sounds_map: Dict[str, str] = active_theme.get("sounds", {})
-        rel_sound: str = sounds_map.get(sound_key, f"sounds/{sound_key}.wav")
-
-        if folder_str:
-            candidate: Path = Path(folder_str) / rel_sound
-            if candidate.is_file():
-                return candidate
-
-        fallback: Path = CORE_THEME_DIR / "glassmorphic_dark" / "sounds" / f"{sound_key}.wav"
-        if fallback.is_file():
-            return fallback
-        return None
-
-    def play_sound(self, sound_key: str) -> None:
-        # Plays notify, warning, or error WAV sound non-blockingly if sound is enabled
-        sound_enabled: bool = True
-        if SETTINGS_PATH.is_file():
-            try:
-                with open(SETTINGS_PATH, "r", encoding="utf-8") as file_handle:
-                    data: Dict[str, Any] = json.load(file_handle)
-                    sound_enabled = bool(data.get("notification_sound_enabled", True))
-            except Exception:
-                sound_enabled = True
-
-        if not sound_enabled:
-            return
-
-        wav_path: Optional[Path] = self.resolve_sound_path(sound_key)
-        if wav_path is None or not wav_path.is_file():
-            logger.debug(f"Sound file for '{sound_key}' not found.")
-            return
-
-        def _play_worker(file_path: str) -> None:
-            try:
-                if sys.platform == "win32":
-                    import winsound
-                    winsound.PlaySound(file_path, winsound.SND_FILENAME | winsound.SND_ASYNC)
-                else:
-                    for player in ["paplay", "aplay", "ffplay"]:
-                        try:
-                            cmd = [player, file_path] if player != "ffplay" else [player, "-nodisp", "-autoexit", file_path]
-                            subprocess.run(
-                                cmd,
-                                stdout=subprocess.DEVNULL,
-                                stderr=subprocess.DEVNULL,
-                                timeout=4.0,
-                                check=False,
-                            )
-                            break
-                        except FileNotFoundError:
-                            continue
-            except Exception as exc:
-                logger.debug(f"Audio playback skipped: {exc}")
-
-        threading.Thread(target=_play_worker, args=(str(wav_path),), daemon=True).start()
-
-
-# Singleton theme manager instance
-theme_manager: ThemeManager = ThemeManager()
+# ThemeManager and theme_manager are re-exported from core.theme for backward compatibility
 
 
 # Minimum display duration for every Ethorax and OS notification (5 seconds)
@@ -397,12 +225,21 @@ class KDENeonNotificationCard(QWidget):
     def _init_ui(self) -> None:
         theme: Dict[str, Any] = theme_manager.get_active_theme()
         colors: Dict[str, str] = theme.get("colors", {})
-        accent_color: str = colors.get("accent", "#38bdf8")
+        accent_color: str = colors.get("accent", "#2589E5")
 
         if self.level == "warning":
-            accent_color = "#f59e0b"
+            accent_color = colors.get("warning", "#E8921F")
         elif self.level == "error":
-            accent_color = "#ef4444"
+            accent_color = colors.get("error", "#EF4444")
+        elif self.level == "success":
+            accent_color = colors.get("success", "#18A56B")
+
+        bg_card_rgba: str = colors.get("bg_overlay", "rgba(19, 26, 38, 0.96)")
+        border_col: str = colors.get("border", "rgba(255, 255, 255, 0.14)")
+        text_primary: str = colors.get("text_primary", "#F8FAFC")
+        text_secondary: str = colors.get("text_secondary", "#CBD5E1")
+        text_muted: str = colors.get("text_muted", "#64748B")
+        subtle_bg: str = colors.get("border_subtle", "rgba(255, 255, 255, 0.06)")
 
         outer_layout: QVBoxLayout = QVBoxLayout(self)
         outer_layout.setContentsMargins(6, 6, 6, 6)
@@ -412,8 +249,8 @@ class KDENeonNotificationCard(QWidget):
         self.card.setStyleSheet(
             f"""
             QFrame#kdeNeonCard {{
-                background-color: rgba(16, 20, 29, 0.96);
-                border: 1px solid rgba(255, 255, 255, 0.14);
+                background-color: {bg_card_rgba};
+                border: 1px solid {border_col};
                 border-radius: 10px;
             }}
             """
@@ -435,7 +272,7 @@ class KDENeonNotificationCard(QWidget):
         body_layout.setContentsMargins(12, 10, 10, 8)
         body_layout.setSpacing(10)
 
-        # Icon badge (ethorax_logo.svg for standard notifications, color badges for warning/error)
+        # Icon badge (ethorax_logo.svg for standard notifications, semantic badges for warning/error)
         icon_lbl: QLabel = QLabel()
         icon_lbl.setFixedSize(32, 32)
         icon_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -447,7 +284,7 @@ class KDENeonNotificationCard(QWidget):
             else:
                 icon_lbl.setText("i")
                 icon_lbl.setStyleSheet(
-                    f"QLabel {{ background-color: rgba(255, 255, 255, 0.06); color: {accent_color}; "
+                    f"QLabel {{ background-color: {subtle_bg}; color: {accent_color}; "
                     f"border: 1px solid {accent_color}; border-radius: 16px; font-size: 14px; font-weight: 700; }}"
                 )
         else:
@@ -456,11 +293,13 @@ class KDENeonNotificationCard(QWidget):
                 badge_symbol = "!"
             elif self.level == "error":
                 badge_symbol = "✕"
+            elif self.level == "success":
+                badge_symbol = "✓"
             icon_lbl.setText(badge_symbol)
             icon_lbl.setStyleSheet(
                 f"""
                 QLabel {{
-                    background-color: rgba(255, 255, 255, 0.06);
+                    background-color: {subtle_bg};
                     color: {accent_color};
                     border: 1px solid {accent_color};
                     border-radius: 16px;
@@ -477,12 +316,12 @@ class KDENeonNotificationCard(QWidget):
         text_col.setSpacing(2)
 
         title_lbl: QLabel = QLabel(self.title)
-        title_lbl.setStyleSheet("color: #f8fafc; font-size: 12px; font-weight: 700; background: transparent;")
+        title_lbl.setStyleSheet(f"color: {text_primary}; font-size: 12px; font-weight: 700; background: transparent;")
         text_col.addWidget(title_lbl)
 
         msg_lbl: QLabel = QLabel(self.message)
         msg_lbl.setWordWrap(True)
-        msg_lbl.setStyleSheet("color: #cbd5e1; font-size: 11px; background: transparent;")
+        msg_lbl.setStyleSheet(f"color: {text_secondary}; font-size: 11px; background: transparent;")
         text_col.addWidget(msg_lbl)
         text_col.addStretch()
 
@@ -493,19 +332,19 @@ class KDENeonNotificationCard(QWidget):
         btn_close.setFixedSize(20, 20)
         btn_close.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_close.setStyleSheet(
-            """
-            QPushButton {
+            f"""
+            QPushButton {{
                 background: transparent;
-                color: #64748b;
+                color: {text_muted};
                 border: none;
                 border-radius: 10px;
                 font-size: 11px;
                 font-weight: bold;
-            }
-            QPushButton:hover {
-                background: rgba(255, 255, 255, 0.1);
-                color: #f8fafc;
-            }
+            }}
+            QPushButton:hover {{
+                background: {subtle_bg};
+                color: {text_primary};
+            }}
             """
         )
         btn_close.clicked.connect(self.dismiss)
@@ -522,7 +361,7 @@ class KDENeonNotificationCard(QWidget):
         self.progress_bar.setStyleSheet(
             f"""
             QProgressBar {{
-                background-color: rgba(255, 255, 255, 0.06);
+                background-color: {subtle_bg};
                 border: none;
                 border-bottom-left-radius: 10px;
                 border-bottom-right-radius: 10px;

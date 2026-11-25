@@ -1,11 +1,12 @@
 from __future__ import annotations
 from pathlib import Path
-from typing import Optional
+from typing import Any, Dict, Optional
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QSystemTrayIcon, QMenu, QWidget
 from core.logger import logger
 from core.notification import load_ethorax_icon
+from core.theme import get_colors, theme_manager
 
 
 # Base directory for the Ethorax application
@@ -32,37 +33,42 @@ class SystemTrayManager(QObject):
         self.tray_icon.setToolTip("Ethorax - AI Command Overlay")
 
         self._build_context_menu()
+        self._apply_theme_styles()
+        theme_manager.theme_changed.connect(self._apply_theme_styles)
         self.tray_icon.activated.connect(self._on_tray_activated)
 
-    def _build_context_menu(self) -> None:
-        # Context menu with dark style retained on self to prevent garbage collection
-        self.context_menu: QMenu = QMenu()
+    def _apply_theme_styles(self, _theme_payload: Optional[Dict[str, Any]] = None) -> None:
+        c: Dict[str, str] = get_colors()
         self.context_menu.setStyleSheet(
-            """
-            QMenu {
-                background-color: #181b24;
-                color: #e2e8f0;
-                border: 1px solid rgba(255, 255, 255, 0.12);
+            f"""
+            QMenu {{
+                background-color: {c["bg_card"]};
+                color: {c["text_primary"]};
+                border: 1px solid {c["border_strong"]};
                 border-radius: 6px;
                 padding: 6px;
                 font-family: 'Segoe UI', system-ui, sans-serif;
                 font-size: 13px;
-            }
-            QMenu::item {
+            }}
+            QMenu::item {{
                 padding: 8px 24px;
                 border-radius: 4px;
-            }
-            QMenu::item:selected {
-                background-color: #0284c7;
-                color: #ffffff;
-            }
-            QMenu::separator {
+            }}
+            QMenu::item:selected {{
+                background-color: {c["primary"]};
+                color: {c["on_primary"]};
+            }}
+            QMenu::separator {{
                 height: 1px;
-                background-color: rgba(255, 255, 255, 0.1);
+                background-color: {c["border_subtle"]};
                 margin: 4px 8px;
-            }
+            }}
             """
         )
+
+    def _build_context_menu(self) -> None:
+        # Context menu retained on self to prevent garbage collection
+        self.context_menu: QMenu = QMenu()
 
         # Open Overlay Action
         action_open = self.context_menu.addAction("Open Chat AI (Overlay)")

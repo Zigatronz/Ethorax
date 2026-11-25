@@ -53,14 +53,14 @@ from core.logger import logger
 from core.mesh import MeshRpcWorker, mesh_manager
 from core.notification import (
     ETHORAX_WORDMARK_SVG,
-    MODERN_SCROLLBAR_QSS,
     get_cursor_screen,
     load_ethorax_icon,
     load_svg_pixmap,
     notification_manager,
     theme_manager,
 )
-from core.quick_launch import quick_launch
+from core.theme import build_scrollbar_qss, color_with_alpha, get_colors
+from core.prompt_overlay import prompt_overlay
 from core.searxng import searxng_manager
 from core.settings import (
     SettingsDialog,
@@ -184,6 +184,10 @@ class ChatOverlayWindow(QWidget):
         # Remote Mesh machine control state ("local" or paired peer node_id)
         self._target_machine_id: str = "local"
         self._target_machine_name: str = mesh_manager.get_node_identity()[1]
+        self._last_machine_status_suffix: str = ""
+        self._slm_dot_state: str = "success"
+        self._mem_dot_state: str = "accent"
+        self._last_eval_tokens: int = 0
         self._remote_state: Optional[Dict[str, Any]] = None
         self._current_remote_slm_worker: Optional[MeshRpcWorker] = None
 
@@ -218,6 +222,7 @@ class ChatOverlayWindow(QWidget):
 
         # Subscribe to live settings, theme, and Mesh peer/session updates
         settings_notifier.all_settings_reloaded.connect(self._on_settings_saved)
+        theme_manager.theme_changed.connect(self._apply_theme_styles)
         mesh_manager.peers_updated.connect(self._refresh_machine_dropdown)
         mesh_manager.remote_sessions_changed.connect(self._on_remote_sessions_changed)
 
@@ -293,8 +298,9 @@ class ChatOverlayWindow(QWidget):
 
         # Divider line 1
         div1: QFrame = QFrame()
+        div1.setObjectName("paneDivider")
         div1.setFrameShape(QFrame.Shape.VLine)
-        div1.setStyleSheet("color: rgba(255, 255, 255, 0.08);")
+        div1.setFixedWidth(1)
         card_layout.addWidget(div1)
 
         # Center Pane: Transcript & Input
@@ -304,8 +310,9 @@ class ChatOverlayWindow(QWidget):
 
         # Divider line 2
         div2: QFrame = QFrame()
+        div2.setObjectName("paneDivider")
         div2.setFrameShape(QFrame.Shape.VLine)
-        div2.setStyleSheet("color: rgba(255, 255, 255, 0.08);")
+        div2.setFixedWidth(1)
         card_layout.addWidget(div2)
 
         # Right Pane: Speculative SLM Tools & Mesh Control
@@ -387,66 +394,341 @@ class ChatOverlayWindow(QWidget):
         save_settings(settings)
 
     def _configure_transparent_scroll_area(self, scroll: QScrollArea) -> None:
-        # Ensures QScrollArea and its viewport never render a white default background
+        # Ensures QScrollArea and its viewport remain transparent and inherit live themed scrollbars
+        scroll.setObjectName("chatTransparentScroll")
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         scroll.setAutoFillBackground(False)
         viewport: QWidget = scroll.viewport()
+        viewport.setObjectName("chatTransparentViewport")
         viewport.setAutoFillBackground(False)
-        viewport.setStyleSheet("background: transparent; background-color: transparent; border: none;")
-        scroll.setStyleSheet(
-            "QScrollArea { background: transparent; background-color: transparent; border: none; }\n"
-            + MODERN_SCROLLBAR_QSS
+
+    def _set_slm_status_dot(self, state: str = "success") -> None:
+        self._slm_dot_state = state
+        if hasattr(self, "slm_status_dot"):
+            c: Dict[str, str] = get_colors()
+            fg: str = c.get(state, c["success"])
+            self.slm_status_dot.setStyleSheet(f"color: {fg}; font-size: 10px; background: transparent; border: none;")
+
+    def _set_mem_status_dot(self, state: str = "accent") -> None:
+        self._mem_dot_state = state
+        if hasattr(self, "mem_status_dot"):
+            c: Dict[str, str] = get_colors()
+            fg: str = c.get(state, c["accent"])
+            self.mem_status_dot.setStyleSheet(f"color: {fg}; font-size: 10px; background: transparent; border: none;")
+
+    def _apply_theme_styles(self, _theme_payload: Optional[Dict[str, Any]] = None) -> None:
+        # Dynamically styles the entire 3-pane Chat UI and all live child widgets using OKLCH theme tokens
+        c: Dict[str, str] = get_colors()
+        scrollbar_qss: str = build_scrollbar_qss(c)
+        accent_border: str = color_with_alpha(c["accent"], 0.36)
+        accent_hover_bg: str = color_with_alpha(c["accent"], 0.24)
+
+        self.setStyleSheet(
+            f"""
+            ChatOverlayWindow {{
+                background-color: {c["bg_canvas"]};
+                color: {c["text_primary"]};
+                font-family: 'Segoe UI', system-ui, sans-serif;
+            }}
+            QToolTip {{
+                background-color: {c["bg_elevated"]};
+                color: {c["text_primary"]};
+                border: 1px solid {c["border_strong"]};
+                border-radius: 4px;
+                padding: 4px 8px;
+            }}
+            """
         )
-
-    def _apply_theme_styles(self) -> None:
-        # Dynamically styles the bordered 3-pane window according to the active theme pack
-        theme: Dict[str, Any] = theme_manager.get_active_theme()
-        colors: Dict[str, str] = theme.get("colors", {})
-        bg_primary: str = colors.get("bg_primary", "#0f121a")
-        accent_col: str = colors.get("accent", "#38bdf8")
-
-        # Resolve translucent rgba themes to a crisp opaque backing for the bordered OS window
-        window_bg: str = "#0f121a" if bg_primary.strip().startswith("rgba(") else bg_primary
-
-        self.setStyleSheet(f"ChatOverlayWindow {{ background-color: {window_bg}; color: #f8fafc; }}")
         self.card_container.setStyleSheet(
             f"""
             QFrame#cardContainer {{
-                background-color: {window_bg};
+                background-color: {c["bg_canvas"]};
                 border: none;
                 border-radius: 0px;
             }}
-            QWidget#leftPane, QWidget#centerPane, QWidget#rightPane,
-            QWidget#sessionListWidget, QWidget#transcriptContainer, QWidget#toolsWidget {{
+            QWidget#leftPane, QWidget#rightPane {{
+                background-color: {c["bg_canvas"]};
+            }}
+            QWidget#centerPane {{
+                background-color: {c["bg_surface"]};
+            }}
+            QWidget#sessionListWidget, QWidget#transcriptContainer, QWidget#toolsWidget, QWidget#memContainer,
+            QWidget#chatTransparentViewport, QScrollArea#chatTransparentScroll {{
                 background: transparent;
                 background-color: transparent;
+                border: none;
+            }}
+            QAbstractScrollArea::corner {{
+                background: transparent;
+            }}
+            QFrame#paneDivider, QFrame#sectionDivider {{
+                background-color: {c["border_subtle"]};
+                border: none;
+            }}
+            QFrame#leftFooterBox {{
+                border-top: 1px solid {c["border_subtle"]};
+                padding-top: 8px;
+                background: transparent;
             }}
             QLabel {{
                 background: transparent;
                 border: none;
+                color: {c["text_secondary"]};
             }}
-            {MODERN_SCROLLBAR_QSS}
-            """
-        )
-        self.btn_new_chat.setStyleSheet(
-            f"""
-            QPushButton {{
-                background-color: rgba(56, 189, 248, 0.15);
-                color: {accent_col};
-                border: 1px solid rgba(56, 189, 248, 0.32);
+            QLabel#paneHeaderLabel {{
+                font-size: 13px;
+                font-weight: 700;
+                color: {c["text_muted"]};
+                letter-spacing: 0.4px;
+            }}
+            QLabel#paneAccentCount {{
+                color: {c["accent"]};
+                font-size: 10px;
+                font-family: monospace;
+                font-weight: 700;
+            }}
+            QLabel#paneMonoMuted {{
+                font-size: 10px;
+                color: {c["text_muted"]};
+                font-family: monospace;
+            }}
+            QLabel#paneStatusLabel {{
+                color: {c["text_secondary"]};
+                font-size: 11px;
+                font-weight: 600;
+            }}
+            QLabel#brandLogoFallback {{
+                color: {c["text_primary"]};
+                font-weight: 800;
+                font-size: 11px;
+            }}
+            QLabel#brandVersionLabel {{
+                color: {c["text_muted"]};
+                font-size: 11px;
+                font-weight: 600;
+                font-family: monospace;
+            }}
+            QLabel#brandPlatformLabel {{
+                color: {c["text_disabled"]};
+                font-size: 10px;
+                font-family: monospace;
+            }}
+            QLabel#sessionTitleLabel {{
+                font-size: 15px;
+                font-weight: 700;
+                color: {c["text_primary"]};
+            }}
+            QLabel#modelTagLabel {{
+                color: {c["text_muted"]};
+                font-size: 11px;
+                font-weight: 600;
+            }}
+            QComboBox#mainModelCombo {{
+                background-color: {c["accent_muted"]};
+                color: {c["accent_bright"]};
+                border: 1px solid {accent_border};
+                border-radius: 6px;
+                padding: 3px 10px;
+                font-size: 11px;
+                font-weight: 700;
+                font-family: monospace;
+            }}
+            QComboBox#mainModelCombo:hover {{
+                background-color: {accent_hover_bg};
+                border: 1px solid {c["accent"]};
+            }}
+            QComboBox#mainModelCombo::drop-down {{
+                border: none;
+                width: 18px;
+            }}
+            QPushButton#quickSettingsBtn {{
+                background-color: {c["bg_elevated"]};
+                color: {c["text_secondary"]};
+                border: 1px solid {c["border_subtle"]};
+                border-radius: 6px;
+                padding: 4px 10px;
+                font-size: 11px;
+                font-weight: 600;
+            }}
+            QPushButton#quickSettingsBtn:hover {{
+                background-color: {c["bg_hover"]};
+                color: {c["text_primary"]};
+            }}
+            QPushButton#newChatBtn {{
+                background-color: {c["accent_muted"]};
+                color: {c["accent_bright"]};
+                border: 1px solid {accent_border};
                 border-radius: 8px;
                 padding: 8px 12px;
                 font-weight: 600;
                 font-size: 13px;
             }}
-            QPushButton:hover {{
-                background-color: rgba(56, 189, 248, 0.25);
+            QPushButton#newChatBtn:hover {{
+                background-color: {accent_hover_bg};
+                border-color: {c["accent"]};
             }}
+            QPushButton#refreshPeersBtn {{
+                background-color: {c["bg_elevated"]};
+                color: {c["text_secondary"]};
+                border: 1px solid {c["border_subtle"]};
+                border-radius: 6px;
+                font-size: 14px;
+                font-weight: 700;
+            }}
+            QPushButton#refreshPeersBtn:hover {{
+                background-color: {c["accent_muted"]};
+                color: {c["accent_bright"]};
+                border-color: {accent_border};
+            }}
+            QPushButton#meshBackLocalBtn {{
+                background-color: {c["secondary_muted"]};
+                color: {c["secondary_fg"]};
+                border: 1px solid {color_with_alpha(c["secondary_fg"], 0.55)};
+                border-radius: 7px;
+                padding: 6px 10px;
+                font-size: 11px;
+                font-weight: 800;
+            }}
+            QPushButton#meshBackLocalBtn:hover {{
+                background-color: {c["secondary"]};
+                color: {c["on_secondary"]};
+            }}
+            QFrame#pendingAttachmentsBar {{
+                background-color: {c["bg_card"]};
+                border: 1px solid {accent_border};
+                border-radius: 9px;
+            }}
+            QPlainTextEdit#chatPromptInput {{
+                background-color: {c["bg_input"]};
+                border: 1px solid {c["border_strong"]};
+                border-radius: 10px;
+                padding: 10px 14px;
+                color: {c["text_primary"]};
+                font-size: 14px;
+            }}
+            QPlainTextEdit#chatPromptInput:focus {{
+                border: 1px solid {c["border_focus"]};
+                background-color: {c["bg_input_focus"]};
+            }}
+            QFrame#inlineStatusCard {{
+                background-color: {c["accent_muted"]};
+                border: 1px solid {accent_border};
+                border-radius: 10px;
+            }}
+            QLabel#inlineStatusDot {{
+                color: {c["accent"]};
+                font-size: 13px;
+                font-weight: bold;
+            }}
+            QLabel#inlineStatusModelTag {{
+                background-color: {accent_hover_bg};
+                color: {c["accent_bright"]};
+                border-radius: 4px;
+                padding: 1px 6px;
+                font-size: 10px;
+                font-weight: 700;
+                font-family: monospace;
+            }}
+            QLabel#inlineStatusText {{
+                color: {c["text_primary"]};
+                font-size: 12px;
+                font-style: italic;
+            }}
+            QLabel#userSenderLabel {{
+                color: {c["accent"]};
+                font-size: 10px;
+                font-weight: 700;
+                font-family: monospace;
+                padding-right: 4px;
+                background: transparent;
+            }}
+            QLabel#assistantSenderLabel {{
+                color: {c["secondary_fg"]};
+                font-size: 10px;
+                font-weight: 700;
+                font-family: monospace;
+                padding-left: 4px;
+                background: transparent;
+            }}
+            QLabel#userMessageBubble {{
+                background-color: {c["bg_user_bubble"]};
+                color: {c["on_primary"]};
+                border: none;
+                border-radius: 12px;
+                padding: 10px 14px;
+                font-size: 13px;
+            }}
+            QLabel#pdfAttachBadge {{
+                background-color: {c["error_bg"]};
+                color: {c["error"]};
+                border: 1px solid {c["error_border"]};
+                border-radius: 7px;
+                padding: 4px 9px;
+                font-size: 11px;
+                font-weight: 600;
+                font-family: monospace;
+            }}
+            QLabel#msgDurationLabel {{
+                color: {c["text_muted"]};
+                font-size: 10px;
+                font-family: monospace;
+                padding-left: 4px;
+                background: transparent;
+            }}
+            QPushButton#branchMsgBtn {{
+                background-color: {c["bg_card"]};
+                color: {c["text_muted"]};
+                border: 1px solid {c["border_subtle"]};
+                border-radius: 6px;
+                padding: 2px 9px;
+                font-size: 10px;
+                font-weight: 600;
+            }}
+            QPushButton#branchMsgBtn:hover {{
+                background-color: {c["accent_muted"]};
+                border-color: {color_with_alpha(c["accent"], 0.50)};
+                color: {c["accent_bright"]};
+            }}
+            {scrollbar_qss}
             """
         )
+
+        if hasattr(self, "combo_main_model"):
+            style_combobox_popup(self.combo_main_model)
+        if hasattr(self, "combo_target_machine"):
+            style_combobox_popup(self.combo_target_machine)
+        if hasattr(self, "btn_plus_menu"):
+            self._apply_plus_button_style()
+        if hasattr(self, "btn_send"):
+            self._set_send_button_running(self._is_processing)
+        if hasattr(self, "lbl_token_usage"):
+            self._update_token_usage_label(
+                self._last_prompt_tokens,
+                self._last_eval_tokens,
+                self._last_max_ctx or resolve_vram_aware_num_ctx(),
+            )
+        self._set_slm_status_dot(self._slm_dot_state)
+        self._set_mem_status_dot(self._mem_dot_state)
+        if hasattr(self, "mesh_ctrl_box"):
+            self._update_machine_status_label(self._last_machine_status_suffix)
+        if hasattr(self, "session_list_layout"):
+            self._refresh_session_list()
+        if hasattr(self, "tools_layout"):
+            self._update_tool_pills(self._candidate_tool_names)
+        if hasattr(self, "mem_layout"):
+            self._refresh_memory_candidates_ui()
+        if hasattr(self, "pending_attachments_layout"):
+            self._refresh_pending_attachments_bar()
+
+        for widget_cls in (MarkdownBubbleView, CollapsibleMessageCard, AIStepsCard, ActiveToolsBar, ClickableImageLabel):
+            for child in self.findChildren(widget_cls):
+                try:
+                    child.refresh_theme()
+                except RuntimeError:
+                    continue
 
     def _build_left_pane(self) -> QWidget:
         # Constructs the Left Pane for conversation session history with Rename/Delete & Brand Logo
@@ -457,10 +739,11 @@ class ChatOverlayWindow(QWidget):
         layout.setSpacing(10)
 
         header_lbl: QLabel = QLabel("Sessions")
-        header_lbl.setStyleSheet("font-size: 13px; font-weight: 700; color: #94a3b8; letter-spacing: 0.4px;")
+        header_lbl.setObjectName("paneHeaderLabel")
         layout.addWidget(header_lbl)
 
         self.btn_new_chat: QPushButton = QPushButton("+ New Chat")
+        self.btn_new_chat.setObjectName("newChatBtn")
         self.btn_new_chat.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_new_chat.clicked.connect(self._create_new_session)
         layout.addWidget(self.btn_new_chat)
@@ -483,9 +766,6 @@ class ChatOverlayWindow(QWidget):
 
         footer_box: QFrame = QFrame()
         footer_box.setObjectName("leftFooterBox")
-        footer_box.setStyleSheet(
-            "QFrame#leftFooterBox { border-top: 1px solid rgba(255, 255, 255, 0.08); padding-top: 8px; background: transparent; }"
-        )
         footer_layout: QHBoxLayout = QHBoxLayout(footer_box)
         footer_layout.setContentsMargins(2, 6, 2, 2)
         footer_layout.setSpacing(8)
@@ -496,18 +776,18 @@ class ChatOverlayWindow(QWidget):
             logo_lbl.setPixmap(scaled_pix)
         else:
             logo_lbl.setText("ETHORAX")
-            logo_lbl.setStyleSheet("color: #f8fafc; font-weight: 800; font-size: 11px;")
+            logo_lbl.setObjectName("brandLogoFallback")
         footer_layout.addWidget(logo_lbl)
 
         meta: Dict[str, Any] = get_app_metadata()
         version_str: str = str(meta.get("version", "1.0.0"))
         self.version_lbl: QLabel = QLabel(f"v{version_str}")
-        self.version_lbl.setStyleSheet("color: #64748b; font-size: 11px; font-weight: 600; font-family: monospace;")
+        self.version_lbl.setObjectName("brandVersionLabel")
         footer_layout.addWidget(self.version_lbl)
         footer_layout.addStretch()
 
         platform_tag: QLabel = QLabel("Win32" if sys.platform == "win32" else "Linux")
-        platform_tag.setStyleSheet("color: #475569; font-size: 10px; font-family: monospace;")
+        platform_tag.setObjectName("brandPlatformLabel")
         footer_layout.addWidget(platform_tag)
 
         layout.addWidget(footer_box)
@@ -526,62 +806,32 @@ class ChatOverlayWindow(QWidget):
         header_box.setSpacing(8)
 
         self.lbl_session_title: QLabel = QLabel("Active Session")
+        self.lbl_session_title.setObjectName("sessionTitleLabel")
         self.lbl_session_title.setMinimumWidth(0)
         self.lbl_session_title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        self.lbl_session_title.setStyleSheet("font-size: 15px; font-weight: 700; color: #f8fafc;")
         header_box.addWidget(self.lbl_session_title, 1)
 
         model_tag_lbl: QLabel = QLabel("Model:")
-        model_tag_lbl.setStyleSheet("color: #94a3b8; font-size: 11px; font-weight: 600;")
+        model_tag_lbl.setObjectName("modelTagLabel")
         header_box.addWidget(model_tag_lbl)
 
         self.combo_main_model: QComboBox = QComboBox()
+        self.combo_main_model.setObjectName("mainModelCombo")
         self.combo_main_model.setCursor(Qt.CursorShape.PointingHandCursor)
         self.combo_main_model.setToolTip("Quick-pick active Ollama model (populated dynamically from Ollama)")
         self.combo_main_model.setMinimumWidth(115)
         self.combo_main_model.setMaximumWidth(230)
-        self.combo_main_model.setStyleSheet(
-            """
-            QComboBox {
-                background-color: rgba(14, 165, 233, 0.15);
-                color: #38bdf8;
-                border: 1px solid rgba(56, 189, 248, 0.32);
-                border-radius: 6px;
-                padding: 3px 10px;
-                font-size: 11px;
-                font-weight: 700;
-                font-family: monospace;
-            }
-            QComboBox:hover {
-                background-color: rgba(14, 165, 233, 0.24);
-                border: 1px solid #38bdf8;
-            }
-            QComboBox::drop-down {
-                border: none;
-                width: 18px;
-            }
-            """
-        )
         style_combobox_popup(self.combo_main_model)
         self.combo_main_model.currentTextChanged.connect(self._on_main_model_combo_changed)
         header_box.addWidget(self.combo_main_model)
 
         self.lbl_token_usage: QLabel = QLabel("0 / 4,096 tok (0%)")
         self.lbl_token_usage.setToolTip("Tokens fed into Ollama vs. hardware/VRAM-safe context window")
-        self.lbl_token_usage.setStyleSheet(
-            "background-color: rgba(16, 185, 129, 0.14); color: #34d399; "
-            "border: 1px solid rgba(52, 211, 153, 0.35); border-radius: 6px; "
-            "padding: 3px 8px; font-size: 10px; font-weight: 700; font-family: monospace;"
-        )
         header_box.addWidget(self.lbl_token_usage)
 
         self.btn_settings_quick: QPushButton = QPushButton("Settings")
+        self.btn_settings_quick.setObjectName("quickSettingsBtn")
         self.btn_settings_quick.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_settings_quick.setStyleSheet(
-            "QPushButton { background: rgba(255, 255, 255, 0.08); color: #cbd5e1; "
-            "border-radius: 6px; padding: 4px 10px; font-size: 11px; border: none; }"
-            "QPushButton:hover { background: rgba(255, 255, 255, 0.15); color: #ffffff; }"
-        )
         self.btn_settings_quick.clicked.connect(lambda: self._open_settings_dialog("general"))
         header_box.addWidget(self.btn_settings_quick)
 
@@ -604,15 +854,6 @@ class ChatOverlayWindow(QWidget):
         self.pending_attachments_bar: QFrame = QFrame()
         self.pending_attachments_bar.setObjectName("pendingAttachmentsBar")
         self.pending_attachments_bar.setVisible(False)
-        self.pending_attachments_bar.setStyleSheet(
-            """
-            QFrame#pendingAttachmentsBar {
-                background-color: rgba(15, 23, 42, 0.85);
-                border: 1px solid rgba(56, 189, 248, 0.35);
-                border-radius: 9px;
-            }
-            """
-        )
         self.pending_attachments_layout: QHBoxLayout = QHBoxLayout(self.pending_attachments_bar)
         self.pending_attachments_layout.setContentsMargins(8, 6, 8, 6)
         self.pending_attachments_layout.setSpacing(8)
@@ -635,23 +876,6 @@ class ChatOverlayWindow(QWidget):
         self.input_field.setMinimumWidth(0)
         self.input_field.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.input_field.setPlaceholderText("Ask AI, paste/drop an image or PDF (Shift+Enter for new line)...")
-        self.input_field.setStyleSheet(
-            f"""
-            QPlainTextEdit#chatPromptInput {{
-                background-color: #0b0d14;
-                border: 1px solid rgba(255, 255, 255, 0.18);
-                border-radius: 10px;
-                padding: 10px 14px;
-                color: #f8fafc;
-                font-size: 14px;
-            }}
-            QPlainTextEdit#chatPromptInput:focus {{
-                border: 1px solid #38bdf8;
-                background-color: #0f121d;
-            }}
-            {MODERN_SCROLLBAR_QSS}
-            """
-        )
         self.input_field.textChanged.connect(lambda: self._on_input_text_changed(self.input_field.text()))
         self.input_field.returnPressed.connect(self._on_user_submit)
         self.input_field.image_pasted.connect(self._on_clipboard_image_pasted)
@@ -690,19 +914,17 @@ class ChatOverlayWindow(QWidget):
 
         header_row: QHBoxLayout = QHBoxLayout()
         header_lbl: QLabel = QLabel("Tool Filtering Candidates")
-        header_lbl.setStyleSheet("font-size: 13px; font-weight: 700; color: #94a3b8;")
+        header_lbl.setObjectName("paneHeaderLabel")
         header_row.addWidget(header_lbl)
         header_row.addStretch()
 
         self.lbl_tools_count: QLabel = QLabel("0/0")
-        self.lbl_tools_count.setStyleSheet(
-            "color: #38bdf8; font-size: 10px; font-family: monospace; font-weight: 700;"
-        )
+        self.lbl_tools_count.setObjectName("paneAccentCount")
         header_row.addWidget(self.lbl_tools_count)
         layout.addLayout(header_row)
 
         self.lbl_slm_model_info: QLabel = QLabel(f"Tool Filter: {get_configured_tool_filter_model()}")
-        self.lbl_slm_model_info.setStyleSheet("font-size: 10px; color: #64748b; font-family: monospace;")
+        self.lbl_slm_model_info.setObjectName("paneMonoMuted")
         layout.addWidget(self.lbl_slm_model_info)
 
         self.tools_scroll: QScrollArea = QScrollArea()
@@ -712,7 +934,6 @@ class ChatOverlayWindow(QWidget):
         self.tools_widget.setObjectName("toolsWidget")
         self.tools_widget.setAutoFillBackground(False)
         self.tools_widget.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        self.tools_widget.setStyleSheet("background: transparent; background-color: transparent;")
         self.tools_layout: QVBoxLayout = QVBoxLayout(self.tools_widget)
         self.tools_layout.setContentsMargins(0, 0, 2, 0)
         self.tools_layout.setSpacing(4)
@@ -725,44 +946,37 @@ class ChatOverlayWindow(QWidget):
         tool_status_row.setContentsMargins(0, 4, 0, 0)
         tool_status_row.setSpacing(6)
         self.slm_status_dot: QLabel = QLabel("●")
-        self.slm_status_dot.setStyleSheet("color: #10b981; font-size: 10px; background: transparent;")
         tool_status_row.addWidget(self.slm_status_dot)
         self.lbl_slm_status: QLabel = QLabel("Tool Filtering: Ready")
-        self.lbl_slm_status.setStyleSheet(
-            "color: #cbd5e1; font-size: 11px; font-weight: 600; background: transparent;"
-        )
+        self.lbl_slm_status.setObjectName("paneStatusLabel")
         tool_status_row.addWidget(self.lbl_slm_status)
         tool_status_row.addStretch()
         layout.addLayout(tool_status_row)
 
         self.lbl_slm_keepalive: QLabel = QLabel(self._format_routing_status_summary())
-        self.lbl_slm_keepalive.setStyleSheet("color: #64748b; font-size: 10px; font-family: monospace;")
+        self.lbl_slm_keepalive.setObjectName("paneMonoMuted")
         layout.addWidget(self.lbl_slm_keepalive)
 
         tool_mem_divider: QFrame = QFrame()
+        tool_mem_divider.setObjectName("sectionDivider")
         tool_mem_divider.setFrameShape(QFrame.Shape.HLine)
         tool_mem_divider.setFixedHeight(1)
-        tool_mem_divider.setStyleSheet("background-color: rgba(255, 255, 255, 0.08); border: none;")
         layout.addWidget(tool_mem_divider)
 
         # Memory Candidates Section (mirrors Tool Filtering Candidates layout & status)
         mem_hdr_row: QHBoxLayout = QHBoxLayout()
         mem_hdr_row.setContentsMargins(0, 2, 0, 0)
         self.lbl_mem_candidates_title: QLabel = QLabel("Memory Candidates")
-        self.lbl_mem_candidates_title.setStyleSheet(
-            "font-size: 13px; font-weight: 700; color: #94a3b8; background: transparent;"
-        )
+        self.lbl_mem_candidates_title.setObjectName("paneHeaderLabel")
         mem_hdr_row.addWidget(self.lbl_mem_candidates_title)
         mem_hdr_row.addStretch()
         self.lbl_mem_count: QLabel = QLabel("0/0")
-        self.lbl_mem_count.setStyleSheet(
-            "color: #38bdf8; font-size: 10px; font-family: monospace; font-weight: 700; background: transparent;"
-        )
+        self.lbl_mem_count.setObjectName("paneAccentCount")
         mem_hdr_row.addWidget(self.lbl_mem_count)
         layout.addLayout(mem_hdr_row)
 
         self.lbl_mem_filter_info: QLabel = QLabel("Memory Filter: Dynamic Index")
-        self.lbl_mem_filter_info.setStyleSheet("font-size: 10px; color: #64748b; font-family: monospace;")
+        self.lbl_mem_filter_info.setObjectName("paneMonoMuted")
         layout.addWidget(self.lbl_mem_filter_info)
 
         self.mem_scroll: QScrollArea = QScrollArea()
@@ -771,7 +985,6 @@ class ChatOverlayWindow(QWidget):
         self.mem_container: QWidget = QWidget()
         self.mem_container.setObjectName("memContainer")
         self.mem_container.setAutoFillBackground(False)
-        self.mem_container.setStyleSheet("background: transparent; background-color: transparent;")
         self.mem_layout: QVBoxLayout = QVBoxLayout(self.mem_container)
         self.mem_layout.setContentsMargins(0, 0, 2, 0)
         self.mem_layout.setSpacing(4)
@@ -785,39 +998,25 @@ class ChatOverlayWindow(QWidget):
         mem_status_row.setContentsMargins(0, 4, 0, 0)
         mem_status_row.setSpacing(6)
         self.mem_status_dot: QLabel = QLabel("●")
-        self.mem_status_dot.setStyleSheet("color: #38bdf8; font-size: 10px; background: transparent;")
         mem_status_row.addWidget(self.mem_status_dot)
         self.lbl_mem_status: QLabel = QLabel("Memory Filter: Ready")
-        self.lbl_mem_status.setStyleSheet(
-            "color: #cbd5e1; font-size: 11px; font-weight: 600; background: transparent;"
-        )
+        self.lbl_mem_status.setObjectName("paneStatusLabel")
         mem_status_row.addWidget(self.lbl_mem_status)
         mem_status_row.addStretch()
         layout.addLayout(mem_status_row)
 
         self.lbl_mem_substatus: QLabel = QLabel("Dynamic Memory Injection · Session Deduplicated")
-        self.lbl_mem_substatus.setStyleSheet(
-            "color: #64748b; font-size: 10px; font-family: monospace; background: transparent;"
-        )
+        self.lbl_mem_substatus.setObjectName("paneMonoMuted")
         layout.addWidget(self.lbl_mem_substatus)
 
         mesh_divider: QFrame = QFrame()
+        mesh_divider.setObjectName("sectionDivider")
         mesh_divider.setFrameShape(QFrame.Shape.HLine)
         mesh_divider.setFixedHeight(1)
-        mesh_divider.setStyleSheet("background-color: rgba(255, 255, 255, 0.10); border: none;")
         layout.addWidget(mesh_divider)
 
         self.mesh_ctrl_box: QFrame = QFrame()
         self.mesh_ctrl_box.setObjectName("meshControlBox")
-        self.mesh_ctrl_box.setStyleSheet(
-            """
-            QFrame#meshControlBox {
-                background-color: rgba(16, 185, 129, 0.11);
-                border: 1.5px solid rgba(16, 185, 129, 0.45);
-                border-radius: 10px;
-            }
-            """
-        )
         mesh_ctrl_layout: QVBoxLayout = QVBoxLayout(self.mesh_ctrl_box)
         mesh_ctrl_layout.setContentsMargins(10, 10, 10, 10)
         mesh_ctrl_layout.setSpacing(8)
@@ -829,10 +1028,6 @@ class ChatOverlayWindow(QWidget):
         self.lbl_machine_icon: QLabel = QLabel("🖥️")
         self.lbl_machine_icon.setFixedSize(28, 28)
         self.lbl_machine_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.lbl_machine_icon.setStyleSheet(
-            "font-size: 18px; background-color: rgba(16, 185, 129, 0.22); "
-            "border: 1px solid rgba(16, 185, 129, 0.45); border-radius: 7px;"
-        )
         mesh_hdr_row.addWidget(self.lbl_machine_icon)
 
         machine_text_col: QVBoxLayout = QVBoxLayout()
@@ -840,28 +1035,19 @@ class ChatOverlayWindow(QWidget):
         machine_text_col.setSpacing(1)
 
         self.lbl_machine_mode_tag: QLabel = QLabel("LOCAL MACHINE")
-        self.lbl_machine_mode_tag.setStyleSheet(
-            "color: #34d399; font-size: 10px; font-weight: 800; letter-spacing: 0.9px; background: transparent;"
-        )
         machine_text_col.addWidget(self.lbl_machine_mode_tag)
 
         self.lbl_machine_status: QLabel = QLabel("● Local")
         self.lbl_machine_status.setWordWrap(True)
-        self.lbl_machine_status.setStyleSheet(
-            "color: #ecfdf5; font-size: 14px; font-weight: 800; background: transparent;"
-        )
         machine_text_col.addWidget(self.lbl_machine_status)
 
         mesh_hdr_row.addLayout(machine_text_col, 1)
 
         btn_refresh_peers: QPushButton = QPushButton("↻")
+        btn_refresh_peers.setObjectName("refreshPeersBtn")
         btn_refresh_peers.setFixedSize(26, 26)
         btn_refresh_peers.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_refresh_peers.setToolTip("Scan LAN & refresh paired Mesh machines")
-        btn_refresh_peers.setStyleSheet(
-            "QPushButton { background: rgba(255, 255, 255, 0.08); color: #cbd5e1; border: none; border-radius: 6px; font-size: 14px; font-weight: 700; }"
-            "QPushButton:hover { background: rgba(56, 189, 248, 0.26); color: #ffffff; }"
-        )
         btn_refresh_peers.clicked.connect(self._on_refresh_mesh_peers_clicked)
         mesh_hdr_row.addWidget(btn_refresh_peers, 0, Qt.AlignmentFlag.AlignTop)
         mesh_ctrl_layout.addLayout(mesh_hdr_row)
@@ -869,40 +1055,14 @@ class ChatOverlayWindow(QWidget):
         self.combo_target_machine: QComboBox = QComboBox()
         self.combo_target_machine.setCursor(Qt.CursorShape.PointingHandCursor)
         self.combo_target_machine.setToolTip("Select Local or a paired remote Ethorax machine to control")
-        self.combo_target_machine.setStyleSheet(
-            """
-            QComboBox {
-                background-color: #0b0d14;
-                color: #f8fafc;
-                border: 1.5px solid rgba(16, 185, 129, 0.45);
-                border-radius: 7px;
-                padding: 6px 10px;
-                font-size: 12px;
-                font-weight: 700;
-                font-family: monospace;
-            }
-            QComboBox:hover, QComboBox:focus {
-                border: 1.5px solid #38bdf8;
-            }
-            QComboBox::drop-down {
-                border: none;
-                width: 20px;
-            }
-            """
-        )
         style_combobox_popup(self.combo_target_machine)
         self.combo_target_machine.currentIndexChanged.connect(self._on_target_machine_changed)
         mesh_ctrl_layout.addWidget(self.combo_target_machine)
 
         self.btn_card_back_local: QPushButton = QPushButton("↩ Return to Local Machine")
+        self.btn_card_back_local.setObjectName("meshBackLocalBtn")
         self.btn_card_back_local.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_card_back_local.setVisible(False)
-        self.btn_card_back_local.setStyleSheet(
-            "QPushButton { background-color: rgba(16, 185, 129, 0.22); color: #6ee7b7; "
-            "border: 1px solid rgba(52, 211, 153, 0.65); border-radius: 7px; "
-            "padding: 6px 10px; font-size: 11px; font-weight: 800; }"
-            "QPushButton:hover { background-color: rgba(16, 185, 129, 0.38); color: #ffffff; }"
-        )
         self.btn_card_back_local.clicked.connect(self._switch_back_to_local)
         mesh_ctrl_layout.addWidget(self.btn_card_back_local)
 
@@ -1097,56 +1257,63 @@ class ChatOverlayWindow(QWidget):
             self.combo_target_machine.setCurrentIndex(0)
 
     def _update_machine_status_label(self, status_suffix: str = "") -> None:
-        # High-clarity color/icon cues on the right-pane Mesh control card only
+        # High-clarity themed color/icon cues on the right-pane Mesh control card
+        self._last_machine_status_suffix = status_suffix
+        c: Dict[str, str] = get_colors()
         if not self._is_remote_mode():
             local_name: str = mesh_manager.get_node_identity()[1]
+            sec_col: str = c["secondary_fg"]
+            sec_border: str = color_with_alpha(sec_col, 0.48)
+            sec_bg: str = color_with_alpha(sec_col, 0.12)
+            sec_icon_bg: str = color_with_alpha(sec_col, 0.22)
             self.mesh_ctrl_box.setStyleSheet(
-                """
-                QFrame#meshControlBox {
-                    background-color: rgba(16, 185, 129, 0.11);
-                    border: 1.5px solid rgba(16, 185, 129, 0.45);
+                f"""
+                QFrame#meshControlBox {{
+                    background-color: {sec_bg};
+                    border: 1.5px solid {sec_border};
                     border-radius: 10px;
-                }
+                }}
                 """
             )
             self.lbl_machine_icon.setText("🖥️")
             self.lbl_machine_icon.setStyleSheet(
-                "font-size: 18px; background-color: rgba(16, 185, 129, 0.22); "
-                "border: 1px solid rgba(16, 185, 129, 0.45); border-radius: 7px;"
+                f"font-size: 18px; background-color: {sec_icon_bg}; "
+                f"border: 1px solid {sec_border}; border-radius: 7px;"
             )
             self.lbl_machine_mode_tag.setText("LOCAL MACHINE")
             self.lbl_machine_mode_tag.setStyleSheet(
-                "color: #34d399; font-size: 10px; font-weight: 800; letter-spacing: 0.9px; background: transparent;"
+                f"color: {sec_col}; font-size: 10px; font-weight: 800; letter-spacing: 0.9px; background: transparent; border: none;"
             )
             self.lbl_machine_status.setText(f"● {local_name}")
             self.lbl_machine_status.setStyleSheet(
-                "color: #ecfdf5; font-size: 14px; font-weight: 800; background: transparent;"
+                f"color: {c['text_primary']}; font-size: 14px; font-weight: 800; background: transparent; border: none;"
             )
             self.btn_card_back_local.setVisible(False)
             self.combo_target_machine.setStyleSheet(
-                """
-                QComboBox {
-                    background-color: #0b0d14;
-                    color: #f8fafc;
-                    border: 1.5px solid rgba(16, 185, 129, 0.45);
+                f"""
+                QComboBox {{
+                    background-color: {c["bg_input"]};
+                    color: {c["text_primary"]};
+                    border: 1.5px solid {sec_border};
                     border-radius: 7px;
                     padding: 6px 10px;
                     font-size: 12px;
                     font-weight: 700;
                     font-family: monospace;
-                }
-                QComboBox:hover, QComboBox:focus { border: 1.5px solid #34d399; }
-                QComboBox::drop-down { border: none; width: 20px; }
+                }}
+                QComboBox:hover, QComboBox:focus {{ border: 1.5px solid {sec_col}; }}
+                QComboBox::drop-down {{ border: none; width: 20px; }}
                 """
             )
             style_combobox_popup(self.combo_target_machine)
-            self.input_field.setPlaceholderText("Ask AI, paste/drop an image or PDF, or type a command...")
+            self._refresh_input_placeholder()
         else:
             suffix: str = f" · {status_suffix}" if status_suffix else ""
             is_offline: bool = status_suffix.lower() == "offline"
-            border_col: str = "#f59e0b" if is_offline else "#38bdf8"
-            bg_tint: str = "rgba(245, 158, 11, 0.18)" if is_offline else "rgba(14, 165, 233, 0.22)"
-            tag_col: str = "#fcd34d" if is_offline else "#7dd3fc"
+            border_col: str = c["warning"] if is_offline else c["accent"]
+            bg_tint: str = c["warning_bg"] if is_offline else c["accent_muted"]
+            icon_bg: str = color_with_alpha(border_col, 0.24)
+            tag_col: str = c["warning"] if is_offline else c["accent_bright"]
 
             self.mesh_ctrl_box.setStyleSheet(
                 f"""
@@ -1159,23 +1326,23 @@ class ChatOverlayWindow(QWidget):
             )
             self.lbl_machine_icon.setText("🌐")
             self.lbl_machine_icon.setStyleSheet(
-                f"font-size: 18px; background-color: rgba(14, 165, 233, 0.30); "
+                f"font-size: 18px; background-color: {icon_bg}; "
                 f"border: 1px solid {border_col}; border-radius: 7px;"
             )
             self.lbl_machine_mode_tag.setText("⚡ CONTROLLING REMOTE")
             self.lbl_machine_mode_tag.setStyleSheet(
-                f"color: {tag_col}; font-size: 10px; font-weight: 800; letter-spacing: 0.9px; background: transparent;"
+                f"color: {tag_col}; font-size: 10px; font-weight: 800; letter-spacing: 0.9px; background: transparent; border: none;"
             )
             self.lbl_machine_status.setText(f"● {self._target_machine_name}{suffix}")
             self.lbl_machine_status.setStyleSheet(
-                "color: #ffffff; font-size: 14px; font-weight: 800; background: transparent;"
+                f"color: {c['text_primary']}; font-size: 14px; font-weight: 800; background: transparent; border: none;"
             )
             self.btn_card_back_local.setVisible(True)
             self.combo_target_machine.setStyleSheet(
                 f"""
                 QComboBox {{
-                    background-color: #081224;
-                    color: #e0f2fe;
+                    background-color: {c["bg_input"]};
+                    color: {c["text_primary"]};
                     border: 1.5px solid {border_col};
                     border-radius: 7px;
                     padding: 6px 10px;
@@ -1183,12 +1350,12 @@ class ChatOverlayWindow(QWidget):
                     font-weight: 700;
                     font-family: monospace;
                 }}
-                QComboBox:hover, QComboBox:focus {{ border: 2px solid #7dd3fc; }}
+                QComboBox:hover, QComboBox:focus {{ border: 2px solid {c["accent_bright"]}; }}
                 QComboBox::drop-down {{ border: none; width: 20px; }}
                 """
             )
             style_combobox_popup(self.combo_target_machine)
-            self.input_field.setPlaceholderText(f"Remote command for {self._target_machine_name}...")
+            self._refresh_input_placeholder()
 
     def _refresh_machine_dropdown(self) -> None:
         # Populates the Right Pane machine selector with Local + paired Mesh peers
@@ -1312,6 +1479,10 @@ class ChatOverlayWindow(QWidget):
             sessions = chat_session_manager.list_sessions()
             active_id = chat_session_manager.active_session_id
 
+        c: Dict[str, str] = get_colors()
+        active_border: str = color_with_alpha(c["accent"], 0.40)
+        hover_row_bg: str = color_with_alpha(c["bg_elevated"], 0.55)
+
         for session in sessions:
             s_id: str = session["id"]
             s_title: str = session.get("title", "Conversation")
@@ -1322,13 +1493,13 @@ class ChatOverlayWindow(QWidget):
             row_frame.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
             if is_active:
                 row_frame.setStyleSheet(
-                    "QFrame#sessionRowFrame { background-color: rgba(30, 41, 59, 0.85); "
-                    "border: 1px solid rgba(56, 189, 248, 0.35); border-radius: 7px; }"
+                    f"QFrame#sessionRowFrame {{ background-color: {c['bg_card']}; "
+                    f"border: 1px solid {active_border}; border-radius: 7px; }}"
                 )
             else:
                 row_frame.setStyleSheet(
                     "QFrame#sessionRowFrame { background-color: transparent; border: 1px solid transparent; border-radius: 7px; }"
-                    "QFrame#sessionRowFrame:hover { background-color: rgba(255, 255, 255, 0.05); }"
+                    f"QFrame#sessionRowFrame:hover {{ background-color: {hover_row_bg}; }}"
                 )
 
             row_layout: QHBoxLayout = QHBoxLayout(row_frame)
@@ -1342,14 +1513,14 @@ class ChatOverlayWindow(QWidget):
             btn_select.setToolTip(s_title)
             if is_active:
                 btn_select.setStyleSheet(
-                    "QPushButton { text-align: left; background: transparent; color: #38bdf8; "
+                    f"QPushButton {{ text-align: left; background: transparent; color: {c['accent']}; "
                     "font-size: 12px; font-weight: 700; border: none; padding: 2px 4px; }"
                 )
             else:
                 btn_select.setStyleSheet(
-                    "QPushButton { text-align: left; background: transparent; color: #94a3b8; "
+                    f"QPushButton {{ text-align: left; background: transparent; color: {c['text_secondary']}; "
                     "font-size: 12px; border: none; padding: 2px 4px; }"
-                    "QPushButton:hover { color: #f1f5f9; }"
+                    f"QPushButton:hover {{ color: {c['text_primary']}; }}"
                 )
             btn_select.clicked.connect(lambda checked=False, target_id=s_id: self._switch_session(target_id))
             row_layout.addWidget(btn_select, 1)
@@ -1359,8 +1530,8 @@ class ChatOverlayWindow(QWidget):
             btn_rename.setCursor(Qt.CursorShape.PointingHandCursor)
             btn_rename.setToolTip("Rename Session (Manual or Auto Rename via SLM)")
             btn_rename.setStyleSheet(
-                "QPushButton { background: transparent; color: #64748b; border: none; border-radius: 4px; font-size: 11px; }"
-                "QPushButton:hover { background: rgba(56, 189, 248, 0.18); color: #38bdf8; }"
+                f"QPushButton {{ background: transparent; color: {c['text_muted']}; border: none; border-radius: 4px; font-size: 11px; }}"
+                f"QPushButton:hover {{ background: {c['accent_muted']}; color: {c['accent_bright']}; }}"
             )
             btn_rename.clicked.connect(
                 lambda checked=False, target_id=s_id, cur_title=s_title: self._prompt_rename_session(target_id, cur_title)
@@ -1372,8 +1543,8 @@ class ChatOverlayWindow(QWidget):
             btn_delete.setCursor(Qt.CursorShape.PointingHandCursor)
             btn_delete.setToolTip("Delete Session")
             btn_delete.setStyleSheet(
-                "QPushButton { background: transparent; color: #64748b; border: none; border-radius: 4px; font-size: 11px; }"
-                "QPushButton:hover { background: rgba(239, 68, 68, 0.2); color: #ef4444; }"
+                f"QPushButton {{ background: transparent; color: {c['text_muted']}; border: none; border-radius: 4px; font-size: 11px; }}"
+                f"QPushButton:hover {{ background: {c['error_bg']}; color: {c['error']}; }}"
             )
             btn_delete.clicked.connect(lambda checked=False, target_id=s_id: self._delete_session(target_id))
             row_layout.addWidget(btn_delete)
@@ -1449,7 +1620,7 @@ class ChatOverlayWindow(QWidget):
         )
 
     def _prompt_rename_session(self, session_id: str, current_title: str) -> None:
-        # Uses Quick Launch FIFO dialog offering 'Auto Rename (SLM)' or manual title entry
+        # Uses Prompt Overlay FIFO dialog offering 'Auto Rename (SLM)' or manual title entry
         auto_choice: str = "Auto Rename (SLM)"
 
         def _apply_rename(new_title: str) -> None:
@@ -1517,7 +1688,7 @@ class ChatOverlayWindow(QWidget):
                 self._refresh_session_list()
 
         choices: List[str] = [auto_choice, current_title] if not self._is_remote_mode() else [current_title]
-        quick_launch.enqueue_dialog(
+        prompt_overlay.enqueue_dialog(
             title=f"Rename '{current_title}'",
             choices=choices,
             callback=_apply_rename,
@@ -1693,19 +1864,21 @@ class ChatOverlayWindow(QWidget):
         return f"took {hrs}h {rem_m}m {rem_s}s"
 
     def _update_token_usage_label(self, prompt_tokens: int, eval_tokens: int, max_ctx: int) -> None:
-        # Renders live token usage vs. VRAM-aware max context with color-coded load thresholds
+        # Renders live token usage vs. VRAM-aware max context with themed semantic load thresholds
+        c: Dict[str, str] = get_colors()
         safe_max: int = max(1, int(max_ctx or 0))
         used: int = max(0, int(prompt_tokens or 0))
         self._last_prompt_tokens = used
+        self._last_eval_tokens = max(0, int(eval_tokens or 0))
         self._last_max_ctx = safe_max
         pct: int = min(999, int(round((used / safe_max) * 100.0)))
 
         if pct >= 90:
-            fg, bg, bd = "#f87171", "rgba(239, 68, 68, 0.18)", "rgba(248, 113, 113, 0.45)"
+            fg, bg, bd = c["error"], c["error_bg"], c["error_border"]
         elif pct >= 70:
-            fg, bg, bd = "#fbbf24", "rgba(245, 158, 11, 0.18)", "rgba(251, 191, 36, 0.45)"
+            fg, bg, bd = c["warning"], c["warning_bg"], c["warning_border"]
         else:
-            fg, bg, bd = "#34d399", "rgba(16, 185, 129, 0.14)", "rgba(52, 211, 153, 0.35)"
+            fg, bg, bd = c["success"], c["success_bg"], c["success_border"]
 
         self.lbl_token_usage.setText(f"{used:,} / {safe_max:,} tok ({pct}%)")
         extra_eval: str = f" | Last reply output: {eval_tokens:,} tok" if eval_tokens > 0 else ""
@@ -1967,29 +2140,16 @@ class ChatOverlayWindow(QWidget):
         if self._inline_status_widget is None:
             status_card: QFrame = QFrame()
             status_card.setObjectName("inlineStatusCard")
-            status_card.setStyleSheet(
-                """
-                QFrame#inlineStatusCard {
-                    background-color: rgba(14, 165, 233, 0.10);
-                    border: 1px solid rgba(56, 189, 248, 0.30);
-                    border-radius: 10px;
-                }
-                """
-            )
             card_layout: QHBoxLayout = QHBoxLayout(status_card)
             card_layout.setContentsMargins(12, 8, 12, 8)
             card_layout.setSpacing(8)
 
             pulse_dot: QLabel = QLabel("✦")
-            pulse_dot.setStyleSheet("color: #38bdf8; font-size: 13px; font-weight: bold;")
+            pulse_dot.setObjectName("inlineStatusDot")
             card_layout.addWidget(pulse_dot)
 
             tag_lbl: QLabel = QLabel(model_label)
             tag_lbl.setObjectName("inlineStatusModelTag")
-            tag_lbl.setStyleSheet(
-                "background-color: rgba(56, 189, 248, 0.18); color: #38bdf8; "
-                "border-radius: 4px; padding: 1px 6px; font-size: 10px; font-weight: 700; font-family: monospace;"
-            )
             card_layout.addWidget(tag_lbl)
 
             text_lbl: QLabel = QLabel(status_text)
@@ -1997,7 +2157,6 @@ class ChatOverlayWindow(QWidget):
             text_lbl.setMinimumWidth(0)
             text_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
             text_lbl.setWordWrap(True)
-            text_lbl.setStyleSheet("color: #e2e8f0; font-size: 12px; font-style: italic;")
             card_layout.addWidget(text_lbl, 1)
 
             self._inline_status_widget = status_card
@@ -2037,7 +2196,7 @@ class ChatOverlayWindow(QWidget):
                 role_tag="system",
                 summary_title="System Prompt & Injected Context",
                 full_content=content,
-                accent_color="#94a3b8",
+                accent_color="text_muted",
             )
             self.transcript_layout.insertWidget(insert_idx, card)
             self._scroll_transcript_to_bottom()
@@ -2049,7 +2208,7 @@ class ChatOverlayWindow(QWidget):
                 role_tag="tool",
                 summary_title=summary_label,
                 full_content=content,
-                accent_color="#38bdf8",
+                accent_color="accent",
             )
             self.transcript_layout.insertWidget(insert_idx, card)
             self._scroll_transcript_to_bottom()
@@ -2065,16 +2224,12 @@ class ChatOverlayWindow(QWidget):
         sender_lbl: QLabel = QLabel()
         if role == "user":
             sender_lbl.setText(username)
+            sender_lbl.setObjectName("userSenderLabel")
             sender_lbl.setAlignment(Qt.AlignmentFlag.AlignRight)
-            sender_lbl.setStyleSheet(
-                "color: #38bdf8; font-size: 10px; font-weight: 700; font-family: monospace; padding-right: 4px; background: transparent;"
-            )
         else:
             sender_lbl.setText(main_model)
+            sender_lbl.setObjectName("assistantSenderLabel")
             sender_lbl.setAlignment(Qt.AlignmentFlag.AlignLeft)
-            sender_lbl.setStyleSheet(
-                "color: #a855f7; font-size: 10px; font-weight: 700; font-family: monospace; padding-left: 4px; background: transparent;"
-            )
         msg_vbox.addWidget(sender_lbl)
 
         if role == "user":
@@ -2104,27 +2259,20 @@ class ChatOverlayWindow(QWidget):
                 for pdf_p in pdf_paths:
                     pdf_name: str = Path(str(pdf_p)).name
                     pdf_badge: QLabel = QLabel(f"📄 {pdf_name}")
+                    pdf_badge.setObjectName("pdfAttachBadge")
                     pdf_badge.setToolTip(str(pdf_p))
-                    pdf_badge.setStyleSheet(
-                        "background-color: rgba(244, 63, 94, 0.16); color: #fda4af; "
-                        "border: 1px solid rgba(244, 63, 94, 0.42); border-radius: 7px; "
-                        "padding: 4px 9px; font-size: 11px; font-weight: 600; font-family: monospace;"
-                    )
                     pdf_row.addWidget(pdf_badge)
                 msg_vbox.addLayout(pdf_row)
 
             u_max_w: int = self._compute_user_bubble_max_width()
             msg_wrapper.setMaximumWidth(u_max_w)
             bubble: QLabel = QLabel(content)
+            bubble.setObjectName("userMessageBubble")
             bubble.setWordWrap(True)
             bubble.setMinimumWidth(0)
             bubble.setMaximumWidth(u_max_w)
             bubble.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
             bubble.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            bubble.setStyleSheet(
-                "background-color: #0284c7; color: #ffffff; border: none; "
-                "border-radius: 12px; padding: 10px 14px; font-size: 13px;"
-            )
             msg_vbox.addWidget(bubble)
             row_layout.addStretch()
             row_layout.addWidget(msg_wrapper)
@@ -2164,9 +2312,7 @@ class ChatOverlayWindow(QWidget):
 
             if duration_sec is not None and duration_sec > 0.0:
                 dur_lbl: QLabel = QLabel(self._format_duration_label(duration_sec))
-                dur_lbl.setStyleSheet(
-                    "color: #64748b; font-size: 10px; font-family: monospace; padding-left: 4px; background: transparent;"
-                )
+                dur_lbl.setObjectName("msgDurationLabel")
                 msg_vbox.addWidget(dur_lbl)
 
             if msg_index is not None and not self._is_remote_mode():
@@ -2175,26 +2321,9 @@ class ChatOverlayWindow(QWidget):
                 action_row.setSpacing(6)
 
                 btn_branch: QPushButton = QPushButton("⑂ Branch")
+                btn_branch.setObjectName("branchMsgBtn")
                 btn_branch.setCursor(Qt.CursorShape.PointingHandCursor)
                 btn_branch.setToolTip("Fork a new chat session up to this response")
-                btn_branch.setStyleSheet(
-                    """
-                    QPushButton {
-                        background-color: rgba(255, 255, 255, 0.05);
-                        color: #94a3b8;
-                        border: 1px solid rgba(255, 255, 255, 0.10);
-                        border-radius: 6px;
-                        padding: 2px 9px;
-                        font-size: 10px;
-                        font-weight: 600;
-                    }
-                    QPushButton:hover {
-                        background-color: rgba(56, 189, 248, 0.18);
-                        border-color: rgba(56, 189, 248, 0.50);
-                        color: #38bdf8;
-                    }
-                    """
-                )
                 target_idx: int = int(msg_index)
                 btn_branch.clicked.connect(
                     lambda checked=False, b_idx=target_idx: self._on_branch_from_message(b_idx)
@@ -2210,83 +2339,85 @@ class ChatOverlayWindow(QWidget):
         self._scroll_transcript_to_bottom(force=(role == "user"))
 
     def _apply_plus_button_style(self) -> None:
-        # Styles the '+' button using a geometrically centered vector QIcon so it never shifts vertically
+        # Styles the '+' button using a geometrically centered themed vector QIcon
+        c: Dict[str, str] = get_colors()
         if self._deep_research_mode:
-            self.btn_plus_menu.setIcon(build_centered_plus_icon("#38bdf8", size=18))
+            self.btn_plus_menu.setIcon(build_centered_plus_icon(c["accent_bright"], size=18))
             self.btn_plus_menu.setStyleSheet(
-                """
-                QPushButton {
-                    background-color: rgba(14, 165, 233, 0.28);
-                    border: 1.5px solid #38bdf8;
+                f"""
+                QPushButton {{
+                    background-color: {color_with_alpha(c["accent"], 0.26)};
+                    border: 1.5px solid {c["accent"]};
                     border-radius: 10px;
                     padding: 0px;
-                }
-                QPushButton:hover {
-                    background-color: rgba(14, 165, 233, 0.42);
-                }
+                }}
+                QPushButton:hover {{
+                    background-color: {color_with_alpha(c["accent"], 0.38)};
+                }}
                 """
             )
         elif self._web_search_mode:
-            self.btn_plus_menu.setIcon(build_centered_plus_icon("#34d399", size=18))
+            self.btn_plus_menu.setIcon(build_centered_plus_icon(c["secondary_fg"], size=18))
             self.btn_plus_menu.setStyleSheet(
-                """
-                QPushButton {
-                    background-color: rgba(16, 185, 129, 0.24);
-                    border: 1.5px solid #10b981;
+                f"""
+                QPushButton {{
+                    background-color: {color_with_alpha(c["secondary_fg"], 0.24)};
+                    border: 1.5px solid {c["secondary_fg"]};
                     border-radius: 10px;
                     padding: 0px;
-                }
-                QPushButton:hover {
-                    background-color: rgba(16, 185, 129, 0.38);
-                }
+                }}
+                QPushButton:hover {{
+                    background-color: {color_with_alpha(c["secondary_fg"], 0.36)};
+                }}
                 """
             )
         else:
-            self.btn_plus_menu.setIcon(build_centered_plus_icon("#cbd5e1", size=18))
+            self.btn_plus_menu.setIcon(build_centered_plus_icon(c["text_secondary"], size=18))
             self.btn_plus_menu.setStyleSheet(
-                """
-                QPushButton {
-                    background-color: #161b29;
-                    border: 1px solid rgba(255, 255, 255, 0.16);
+                f"""
+                QPushButton {{
+                    background-color: {c["bg_card"]};
+                    border: 1px solid {c["border_strong"]};
                     border-radius: 10px;
                     padding: 0px;
-                }
-                QPushButton:hover {
-                    background-color: rgba(56, 189, 248, 0.18);
-                    border: 1px solid #38bdf8;
-                }
+                }}
+                QPushButton:hover {{
+                    background-color: {c["accent_muted"]};
+                    border: 1px solid {c["accent"]};
+                }}
                 """
             )
 
     def _open_plus_menu(self) -> None:
         # Opens the unified '+' popup menu for Image Attach, PDF Attach, and Deep Research toggle
+        c: Dict[str, str] = get_colors()
         menu: QMenu = QMenu(self)
         menu.setStyleSheet(
-            """
-            QMenu {
-                background-color: #0f131d;
-                color: #f1f5f9;
-                border: 1px solid rgba(56, 189, 248, 0.40);
+            f"""
+            QMenu {{
+                background-color: {c["bg_card"]};
+                color: {c["text_primary"]};
+                border: 1px solid {color_with_alpha(c["accent"], 0.42)};
                 border-radius: 9px;
                 padding: 5px;
                 font-size: 12px;
-            }
-            QMenu::item {
+            }}
+            QMenu::item {{
                 padding: 7px 14px;
                 border-radius: 6px;
-            }
-            QMenu::item:selected {
-                background-color: rgba(14, 165, 233, 0.28);
-                color: #ffffff;
-            }
-            QMenu::item:disabled {
-                color: #64748b;
-            }
-            QMenu::separator {
+            }}
+            QMenu::item:selected {{
+                background-color: {c["accent_muted"]};
+                color: {c["text_primary"]};
+            }}
+            QMenu::item:disabled {{
+                color: {c["text_disabled"]};
+            }}
+            QMenu::separator {{
                 height: 1px;
-                background: rgba(255, 255, 255, 0.10);
+                background: {c["border_subtle"]};
                 margin: 4px 8px;
-            }
+            }}
             """
         )
 
@@ -2523,11 +2654,13 @@ class ChatOverlayWindow(QWidget):
             self.pending_attachments_bar.setVisible(False)
             return
 
+        c: Dict[str, str] = get_colors()
+
         if self._web_search_mode:
             ws_chip: QFrame = QFrame()
             ws_chip.setStyleSheet(
-                "QFrame { background-color: rgba(16, 185, 129, 0.20); "
-                "border: 1px solid #10b981; border-radius: 6px; }"
+                f"QFrame {{ background-color: {c['secondary_muted']}; "
+                f"border: 1px solid {c['secondary_fg']}; border-radius: 6px; }}"
             )
             ws_row: QHBoxLayout = QHBoxLayout(ws_chip)
             ws_row.setContentsMargins(7, 3, 5, 3)
@@ -2535,7 +2668,7 @@ class ChatOverlayWindow(QWidget):
 
             ws_lbl: QLabel = QLabel("🌐 AI Web Search ON")
             ws_lbl.setStyleSheet(
-                "color: #34d399; font-size: 10px; font-weight: 700; font-family: monospace; border: none;"
+                f"color: {c['secondary_fg']}; font-size: 10px; font-weight: 700; font-family: monospace; border: none;"
             )
             ws_row.addWidget(ws_lbl)
 
@@ -2543,8 +2676,8 @@ class ChatOverlayWindow(QWidget):
             btn_ws_off.setFixedSize(16, 16)
             btn_ws_off.setCursor(Qt.CursorShape.PointingHandCursor)
             btn_ws_off.setStyleSheet(
-                "QPushButton { background: transparent; color: #6ee7b7; border: none; font-size: 10px; font-weight: 700; }"
-                "QPushButton:hover { color: #ffffff; }"
+                f"QPushButton {{ background: transparent; color: {c['secondary_fg']}; border: none; font-size: 10px; font-weight: 700; }}"
+                f"QPushButton:hover {{ color: {c['text_primary']}; }}"
             )
             btn_ws_off.clicked.connect(lambda: self._set_web_search_mode(False))
             ws_row.addWidget(btn_ws_off)
@@ -2553,8 +2686,8 @@ class ChatOverlayWindow(QWidget):
         if self._deep_research_mode:
             dr_chip: QFrame = QFrame()
             dr_chip.setStyleSheet(
-                "QFrame { background-color: rgba(14, 165, 233, 0.22); "
-                "border: 1px solid #38bdf8; border-radius: 6px; }"
+                f"QFrame {{ background-color: {c['accent_muted']}; "
+                f"border: 1px solid {c['accent']}; border-radius: 6px; }}"
             )
             dr_row: QHBoxLayout = QHBoxLayout(dr_chip)
             dr_row.setContentsMargins(7, 3, 5, 3)
@@ -2562,7 +2695,7 @@ class ChatOverlayWindow(QWidget):
 
             dr_lbl: QLabel = QLabel("🔬 Deep Research ON")
             dr_lbl.setStyleSheet(
-                "color: #38bdf8; font-size: 10px; font-weight: 700; font-family: monospace; border: none;"
+                f"color: {c['accent_bright']}; font-size: 10px; font-weight: 700; font-family: monospace; border: none;"
             )
             dr_row.addWidget(dr_lbl)
 
@@ -2570,8 +2703,8 @@ class ChatOverlayWindow(QWidget):
             btn_dr_off.setFixedSize(16, 16)
             btn_dr_off.setCursor(Qt.CursorShape.PointingHandCursor)
             btn_dr_off.setStyleSheet(
-                "QPushButton { background: transparent; color: #7dd3fc; border: none; font-size: 10px; font-weight: 700; }"
-                "QPushButton:hover { color: #ffffff; }"
+                f"QPushButton {{ background: transparent; color: {c['accent_bright']}; border: none; font-size: 10px; font-weight: 700; }}"
+                f"QPushButton:hover {{ color: {c['text_primary']}; }}"
             )
             btn_dr_off.clicked.connect(lambda: self._set_deep_research_mode(False))
             dr_row.addWidget(btn_dr_off)
@@ -2581,7 +2714,7 @@ class ChatOverlayWindow(QWidget):
             vlm_name: str = get_configured_vlm_model() or "VLM unset"
             vlm_tag: QLabel = QLabel(f"VLM: {vlm_name}")
             vlm_tag.setStyleSheet(
-                "background-color: rgba(56, 189, 248, 0.18); color: #38bdf8; "
+                f"background-color: {c['accent_muted']}; color: {c['accent_bright']}; "
                 "border-radius: 5px; padding: 3px 7px; font-size: 10px; font-weight: 700; font-family: monospace;"
             )
             self.pending_attachments_layout.addWidget(vlm_tag)
@@ -2589,7 +2722,7 @@ class ChatOverlayWindow(QWidget):
             for idx, item in enumerate(self._pending_images):
                 chip: QFrame = QFrame()
                 chip.setStyleSheet(
-                    "QFrame { background-color: rgba(30, 41, 59, 0.85); border: 1px solid rgba(255,255,255,0.14); border-radius: 6px; }"
+                    f"QFrame {{ background-color: {c['bg_elevated']}; border: 1px solid {c['border']}; border-radius: 6px; }}"
                 )
                 chip_row: QHBoxLayout = QHBoxLayout(chip)
                 chip_row.setContentsMargins(4, 3, 4, 3)
@@ -2610,15 +2743,15 @@ class ChatOverlayWindow(QWidget):
                 chip_row.addWidget(thumb)
 
                 lbl_name: QLabel = QLabel(str(item.get("label", "image"))[:16])
-                lbl_name.setStyleSheet("color: #e2e8f0; font-size: 11px; border: none;")
+                lbl_name.setStyleSheet(f"color: {c['text_primary']}; font-size: 11px; border: none;")
                 chip_row.addWidget(lbl_name)
 
                 btn_x: QPushButton = QPushButton("✕")
                 btn_x.setFixedSize(18, 18)
                 btn_x.setCursor(Qt.CursorShape.PointingHandCursor)
                 btn_x.setStyleSheet(
-                    "QPushButton { background: transparent; color: #94a3b8; border: none; font-size: 11px; font-weight: 700; }"
-                    "QPushButton:hover { color: #ef4444; }"
+                    f"QPushButton {{ background: transparent; color: {c['text_muted']}; border: none; font-size: 11px; font-weight: 700; }}"
+                    f"QPushButton:hover {{ color: {c['error']}; }}"
                 )
                 btn_x.clicked.connect(lambda checked=False, i=idx: self._remove_pending_image(i))
                 chip_row.addWidget(btn_x)
@@ -2628,23 +2761,23 @@ class ChatOverlayWindow(QWidget):
             for idx, item in enumerate(self._pending_pdfs):
                 p_chip: QFrame = QFrame()
                 p_chip.setStyleSheet(
-                    "QFrame { background-color: rgba(244, 63, 94, 0.16); "
-                    "border: 1px solid rgba(244, 63, 94, 0.40); border-radius: 6px; }"
+                    f"QFrame {{ background-color: {c['error_bg']}; "
+                    f"border: 1px solid {c['error_border']}; border-radius: 6px; }}"
                 )
                 p_row: QHBoxLayout = QHBoxLayout(p_chip)
                 p_row.setContentsMargins(6, 3, 4, 3)
                 p_row.setSpacing(5)
 
                 p_lbl: QLabel = QLabel(f"📄 {str(item.get('label', 'document.pdf'))[:20]}")
-                p_lbl.setStyleSheet("color: #fda4af; font-size: 11px; font-weight: 600; border: none;")
+                p_lbl.setStyleSheet(f"color: {c['error']}; font-size: 11px; font-weight: 600; border: none;")
                 p_row.addWidget(p_lbl)
 
                 btn_px: QPushButton = QPushButton("✕")
                 btn_px.setFixedSize(18, 18)
                 btn_px.setCursor(Qt.CursorShape.PointingHandCursor)
                 btn_px.setStyleSheet(
-                    "QPushButton { background: transparent; color: #fda4af; border: none; font-size: 11px; font-weight: 700; }"
-                    "QPushButton:hover { color: #ef4444; }"
+                    f"QPushButton {{ background: transparent; color: {c['error']}; border: none; font-size: 11px; font-weight: 700; }}"
+                    f"QPushButton:hover {{ color: {c['text_primary']}; }}"
                 )
                 btn_px.clicked.connect(lambda checked=False, i=idx: self._remove_pending_pdf(i))
                 p_row.addWidget(btn_px)
@@ -2698,7 +2831,7 @@ class ChatOverlayWindow(QWidget):
             self._last_preview_tools = []
             self._memory_candidates = []
             self.lbl_slm_status.setText("Tool Filtering: Ready")
-            self.slm_status_dot.setStyleSheet("color: #10b981; font-size: 10px;")
+            self._set_slm_status_dot("success")
             self._update_tool_pills([])
             self._refresh_memory_candidates_ui()
             return
@@ -2731,13 +2864,13 @@ class ChatOverlayWindow(QWidget):
 
         if conf == "high":
             self.lbl_slm_status.setText(f"Tier-0 Match ({len(preview_tools)} tools)")
-            self.slm_status_dot.setStyleSheet("color: #10b981; font-size: 10px;")
+            self._set_slm_status_dot("success")
         elif conf == "ambiguous":
             self.lbl_slm_status.setText("Tier-0 Weak (SLM on Submit)")
-            self.slm_status_dot.setStyleSheet("color: #f59e0b; font-size: 10px;")
+            self._set_slm_status_dot("warning")
         else:
             self.lbl_slm_status.setText("Tier-0 Direct Chat")
-            self.slm_status_dot.setStyleSheet("color: #38bdf8; font-size: 10px;")
+            self._set_slm_status_dot("accent")
 
         if preview_tools != self._last_preview_tools:
             self._last_preview_tools = list(preview_tools)
@@ -2771,7 +2904,7 @@ class ChatOverlayWindow(QWidget):
 
         if self._is_remote_mode():
             self.lbl_slm_status.setText(f"Tool Filtering ({self._target_machine_name}): Filtering...")
-            self.slm_status_dot.setStyleSheet("color: #38bdf8; font-size: 10px;")
+            self._set_slm_status_dot("accent")
             r_worker = MeshRpcWorker(
                 mesh_manager,
                 self._target_machine_id,
@@ -2789,7 +2922,7 @@ class ChatOverlayWindow(QWidget):
                 matched: List[str] = list(resp.get("matched_tools", [])) if ok else []
                 self._candidate_tool_names = matched
                 self.lbl_slm_status.setText("Tool Filtering: Ready (Remote)")
-                self.slm_status_dot.setStyleSheet("color: #38bdf8; font-size: 10px;")
+                self._set_slm_status_dot("accent")
                 self._update_tool_pills(matched)
 
             r_worker.rpc_completed.connect(_on_remote_slm)
@@ -2809,7 +2942,7 @@ class ChatOverlayWindow(QWidget):
         self._current_slm_worker = None
 
         self.lbl_slm_status.setText("Tool Filtering: Filtering...")
-        self.slm_status_dot.setStyleSheet("color: #f59e0b; font-size: 10px;")
+        self._set_slm_status_dot("warning")
 
         worker: SLMFilterWorker = SLMFilterWorker(
             prompt=prompt_text,
@@ -2830,7 +2963,7 @@ class ChatOverlayWindow(QWidget):
         if self._user_stop_requested:
             return
         self.lbl_slm_status.setText("Tool Filtering: Ready")
-        self.slm_status_dot.setStyleSheet("color: #10b981; font-size: 10px;")
+        self._set_slm_status_dot("success")
 
         clean_tools: List[str] = (
             [str(t).strip() for t in tool_names if str(t).strip()]
@@ -2857,7 +2990,7 @@ class ChatOverlayWindow(QWidget):
             return
         logger.warning(f"SLM tool filtering failed: {error_msg}")
         self.lbl_slm_status.setText("Tool Filtering: Ready")
-        self.slm_status_dot.setStyleSheet("color: #f59e0b; font-size: 10px;")
+        self._set_slm_status_dot("warning")
 
         if self._pending_user_prompt is not None:
             prompt: str = self._pending_user_prompt
@@ -2918,6 +3051,9 @@ class ChatOverlayWindow(QWidget):
 
         items.sort(key=_sort_key)
 
+        c: Dict[str, str] = get_colors()
+        passive_pill_bg: str = color_with_alpha(c["bg_card"], 0.72)
+
         self.mem_container.setUpdatesEnabled(False)
         try:
             clear_layout(self.mem_layout)
@@ -2946,13 +3082,13 @@ class ChatOverlayWindow(QWidget):
 
                 if is_highlighted:
                     pill_card.setStyleSheet(
-                        "QFrame#memPillCard { background-color: rgba(56, 189, 248, 0.16); "
-                        "border: 1px solid #38bdf8; border-radius: 6px; }"
+                        f"QFrame#memPillCard {{ background-color: {c['accent_muted']}; "
+                        f"border: 1px solid {c['accent']}; border-radius: 6px; }}"
                     )
                 else:
                     pill_card.setStyleSheet(
-                        "QFrame#memPillCard { background-color: rgba(30, 41, 59, 0.45); "
-                        "border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 6px; }"
+                        f"QFrame#memPillCard {{ background-color: {passive_pill_bg}; "
+                        f"border: 1px solid {c['border_subtle']}; border-radius: 6px; }}"
                     )
 
                 p_layout: QVBoxLayout = QVBoxLayout(pill_card)
@@ -2968,11 +3104,11 @@ class ChatOverlayWindow(QWidget):
                 name_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
                 if is_highlighted:
                     name_lbl.setStyleSheet(
-                        "color: #38bdf8; font-weight: 700; font-size: 11px; background: transparent; border: none;"
+                        f"color: {c['accent_bright']}; font-weight: 700; font-size: 11px; background: transparent; border: none;"
                     )
                 else:
                     name_lbl.setStyleSheet(
-                        "color: #cbd5e1; font-weight: 600; font-size: 11px; background: transparent; border: none;"
+                        f"color: {c['text_secondary']}; font-weight: 600; font-size: 11px; background: transparent; border: none;"
                     )
                 title_row.addWidget(name_lbl, 1)
 
@@ -2987,12 +3123,12 @@ class ChatOverlayWindow(QWidget):
                 badge_lbl.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
                 if is_highlighted:
                     badge_lbl.setStyleSheet(
-                        "background-color: #0284c7; color: #ffffff; border-radius: 3px; "
+                        f"background-color: {c['primary']}; color: {c['on_primary']}; border-radius: 3px; "
                         "padding: 1px 4px; font-size: 8px; font-weight: 700; border: none;"
                     )
                 else:
                     badge_lbl.setStyleSheet(
-                        "background-color: rgba(255, 255, 255, 0.06); color: #64748b; border-radius: 3px; "
+                        f"background-color: {c['bg_elevated']}; color: {c['text_muted']}; border-radius: 3px; "
                         "padding: 1px 4px; font-size: 8px; border: none;"
                     )
                 title_row.addWidget(badge_lbl)
@@ -3004,7 +3140,7 @@ class ChatOverlayWindow(QWidget):
                     desc_lbl.setWordWrap(True)
                     desc_lbl.setMinimumWidth(0)
                     desc_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-                    desc_lbl.setStyleSheet("color: #64748b; font-size: 9px; background: transparent; border: none;")
+                    desc_lbl.setStyleSheet(f"color: {c['text_muted']}; font-size: 9px; background: transparent; border: none;")
                     p_layout.addWidget(desc_lbl)
 
                 self.mem_layout.addWidget(pill_card)
@@ -3020,16 +3156,16 @@ class ChatOverlayWindow(QWidget):
             if is_querying:
                 if matched_ids:
                     self.lbl_mem_status.setText(f"{scope_prefix}: {len(matched_ids)} matched")
-                    self.mem_status_dot.setStyleSheet("color: #10b981; font-size: 10px; background: transparent;")
+                    self._set_mem_status_dot("success")
                 else:
                     self.lbl_mem_status.setText(f"{scope_prefix}: No match")
-                    self.mem_status_dot.setStyleSheet("color: #94a3b8; font-size: 10px; background: transparent;")
+                    self._set_mem_status_dot("text_muted")
             elif active_mem_count > 0:
                 self.lbl_mem_status.setText(f"{scope_prefix}: {active_mem_count} injected")
-                self.mem_status_dot.setStyleSheet("color: #10b981; font-size: 10px; background: transparent;")
+                self._set_mem_status_dot("success")
             else:
                 self.lbl_mem_status.setText(f"{scope_prefix}: Ready")
-                self.mem_status_dot.setStyleSheet("color: #38bdf8; font-size: 10px; background: transparent;")
+                self._set_mem_status_dot("accent")
 
     def _append_saved_memory_feedback_card(self, title: str, formatted_block: str) -> None:
         if not title or not formatted_block:
@@ -3038,7 +3174,7 @@ class ChatOverlayWindow(QWidget):
             role_tag="MEMORY",
             summary_title=title,
             full_content=formatted_block,
-            accent_color="#10b981",
+            accent_color="success",
         )
         tail_offset: int = 2 if self._inline_status_widget is not None else 1
         insert_idx: int = max(0, self.transcript_layout.count() - tail_offset)
@@ -3107,7 +3243,7 @@ class ChatOverlayWindow(QWidget):
             role_tag="MEMORY",
             summary_title=summary_str,
             full_content=formatted_block,
-            accent_color="#38bdf8",
+            accent_color="accent",
         )
         if not persist or self._is_viewing_request_session():
             tail_offset: int = 2 if self._inline_status_widget is not None else 1
@@ -3159,10 +3295,15 @@ class ChatOverlayWindow(QWidget):
 
             self.lbl_tools_count.setText(f"{len(active_set)}/{len(all_summaries)} active")
 
+            c: Dict[str, str] = get_colors()
+            passive_pill_bg: str = color_with_alpha(c["bg_card"], 0.72)
+
             if not all_summaries:
                 no_lbl: QLabel = QLabel("No extensions or tools currently enabled.", self.tools_widget)
                 no_lbl.setWordWrap(True)
-                no_lbl.setStyleSheet("color: #64748b; font-size: 11px; font-style: italic; padding: 6px;")
+                no_lbl.setStyleSheet(
+                    f"color: {c['text_muted']}; font-size: 11px; font-style: italic; padding: 6px; background: transparent; border: none;"
+                )
                 self.tools_layout.addWidget(no_lbl)
                 self.tools_layout.addStretch()
                 return
@@ -3184,13 +3325,13 @@ class ChatOverlayWindow(QWidget):
 
                 if is_active:
                     pill_card.setStyleSheet(
-                        "QFrame#toolPillCard { background-color: rgba(56, 189, 248, 0.16); "
-                        "border: 1px solid #38bdf8; border-radius: 6px; }"
+                        f"QFrame#toolPillCard {{ background-color: {c['accent_muted']}; "
+                        f"border: 1px solid {c['accent']}; border-radius: 6px; }}"
                     )
                 else:
                     pill_card.setStyleSheet(
-                        "QFrame#toolPillCard { background-color: rgba(30, 41, 59, 0.45); "
-                        "border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 6px; }"
+                        f"QFrame#toolPillCard {{ background-color: {passive_pill_bg}; "
+                        f"border: 1px solid {c['border_subtle']}; border-radius: 6px; }}"
                     )
 
                 p_layout: QVBoxLayout = QVBoxLayout(pill_card)
@@ -3206,11 +3347,11 @@ class ChatOverlayWindow(QWidget):
                 name_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
                 if is_active:
                     name_lbl.setStyleSheet(
-                        "color: #38bdf8; font-weight: 700; font-size: 11px; background: transparent; border: none;"
+                        f"color: {c['accent_bright']}; font-weight: 700; font-size: 11px; background: transparent; border: none;"
                     )
                 else:
                     name_lbl.setStyleSheet(
-                        "color: #cbd5e1; font-weight: 600; font-size: 11px; background: transparent; border: none;"
+                        f"color: {c['text_secondary']}; font-weight: 600; font-size: 11px; background: transparent; border: none;"
                     )
                 title_row.addWidget(name_lbl, 1)
 
@@ -3227,12 +3368,12 @@ class ChatOverlayWindow(QWidget):
                 badge_lbl.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
                 if is_active:
                     badge_lbl.setStyleSheet(
-                        "background-color: #0284c7; color: #ffffff; border-radius: 3px; "
+                        f"background-color: {c['primary']}; color: {c['on_primary']}; border-radius: 3px; "
                         "padding: 1px 4px; font-size: 8px; font-weight: 700; border: none;"
                     )
                 else:
                     badge_lbl.setStyleSheet(
-                        "background-color: rgba(255, 255, 255, 0.06); color: #64748b; border-radius: 3px; "
+                        f"background-color: {c['bg_elevated']}; color: {c['text_muted']}; border-radius: 3px; "
                         "padding: 1px 4px; font-size: 8px; border: none;"
                     )
                 title_row.addWidget(badge_lbl)
@@ -3244,7 +3385,7 @@ class ChatOverlayWindow(QWidget):
                     desc_lbl.setWordWrap(True)
                     desc_lbl.setMinimumWidth(0)
                     desc_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-                    desc_lbl.setStyleSheet("color: #64748b; font-size: 9px; background: transparent; border: none;")
+                    desc_lbl.setStyleSheet(f"color: {c['text_muted']}; font-size: 9px; background: transparent; border: none;")
                     p_layout.addWidget(desc_lbl)
 
                 self.tools_layout.addWidget(pill_card)
@@ -3256,48 +3397,52 @@ class ChatOverlayWindow(QWidget):
             self.tools_widget.setUpdatesEnabled(True)
 
     def _set_send_button_running(self, running: bool) -> None:
-        # Switches the action button between Run/Research (blue) and Stop (red) while generation is active
+        # Switches the action button between Run/Research (theme primary) and Stop (theme error) while active
+        c: Dict[str, str] = get_colors()
         self.btn_send.setEnabled(True)
         if running:
             self.btn_send.setText("Stop")
             self.btn_send.setToolTip("Stop current generation")
             self.btn_send.setStyleSheet(
-                """
-                QPushButton {
-                    background-color: #dc2626;
-                    color: #ffffff;
+                f"""
+                QPushButton {{
+                    background-color: {c["error_fill"]};
+                    color: {c["on_error"]};
                     border-radius: 10px;
                     padding: 0px 20px;
                     font-size: 14px;
                     font-weight: 600;
                     border: none;
-                }
-                QPushButton:hover {
-                    background-color: #b91c1c;
-                }
+                }}
+                QPushButton:hover {{
+                    background-color: {c["error_hover"]};
+                }}
                 """
             )
         else:
             self.btn_send.setText("Research" if self._deep_research_mode else "Run")
             self.btn_send.setToolTip("Run prompt (Enter to submit, Shift+Enter for new line)")
             self.btn_send.setStyleSheet(
-                """
-                QPushButton {
-                    background-color: #0284c7;
-                    color: #ffffff;
+                f"""
+                QPushButton {{
+                    background-color: {c["primary"]};
+                    color: {c["on_primary"]};
                     border-radius: 10px;
                     padding: 0px 20px;
                     font-size: 14px;
                     font-weight: 600;
                     border: none;
-                }
-                QPushButton:hover {
-                    background-color: #0369a1;
-                }
-                QPushButton:disabled {
-                    background-color: #334155;
-                    color: #94a3b8;
-                }
+                }}
+                QPushButton:hover {{
+                    background-color: {c["primary_hover"]};
+                }}
+                QPushButton:pressed {{
+                    background-color: {c["primary_active"]};
+                }}
+                QPushButton:disabled {{
+                    background-color: {c["bg_elevated"]};
+                    color: {c["text_disabled"]};
+                }}
                 """
             )
 
@@ -3319,7 +3464,7 @@ class ChatOverlayWindow(QWidget):
         self._set_send_button_running(False)
         self._set_inline_processing_status("")
         self.lbl_slm_status.setText("Tool Filtering: Ready")
-        self.slm_status_dot.setStyleSheet("color: #10b981; font-size: 10px;")
+        self._set_slm_status_dot("success")
 
         if self._current_slm_worker is not None:
             try:
@@ -3525,7 +3670,7 @@ class ChatOverlayWindow(QWidget):
         # Tier-0 High Confidence or Zero-Signal Pure Chat: bypass SLM completely (0ms overhead, no VRAM swap)
         if t0_conf in ("high", "none"):
             self.lbl_slm_status.setText("Tiered Routing: Ready")
-            self.slm_status_dot.setStyleSheet("color: #10b981; font-size: 10px;")
+            self._set_slm_status_dot("success")
             self._execute_main_llm_with_filtered_tools(user_text, t0_tools)
             return
 
@@ -3551,7 +3696,7 @@ class ChatOverlayWindow(QWidget):
         self._is_processing = True
         self._set_send_button_running(True)
         self.lbl_slm_status.setText("Tier-1 SLM: Routing...")
-        self.slm_status_dot.setStyleSheet("color: #f59e0b; font-size: 10px;")
+        self._set_slm_status_dot("warning")
         self._set_inline_processing_status(f"Tier-1 SLM routing ambiguous prompt ({router_model})...")
         self._pending_user_prompt = user_text
 
@@ -3860,10 +4005,8 @@ class ChatOverlayWindow(QWidget):
             msg_vbox.setSpacing(4)
 
             sender_lbl: QLabel = QLabel(main_model)
+            sender_lbl.setObjectName("assistantSenderLabel")
             sender_lbl.setAlignment(Qt.AlignmentFlag.AlignLeft)
-            sender_lbl.setStyleSheet(
-                "color: #a855f7; font-size: 10px; font-weight: 700; font-family: monospace; padding-left: 4px; background: transparent;"
-            )
             msg_vbox.addWidget(sender_lbl)
 
             md_bubble: MarkdownBubbleView = MarkdownBubbleView(

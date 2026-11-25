@@ -15,11 +15,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 from core.notification import (
-    MODERN_SCROLLBAR_QSS,
     center_widget_on_cursor_screen,
     load_ethorax_icon,
     notification_manager,
 )
+from core.theme import build_base_qss, color_with_alpha, get_colors, theme_manager
 from core.ui.widgets import render_qr_pixmap
 
 
@@ -39,10 +39,13 @@ class WhatsAppAssistWizardDialog(QDialog):
         self.resize(680, 590)
         self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
 
-        self._apply_styles()
+        self._qr_visual_state: str = "idle"
         self._init_ui()
+        self._apply_styles()
         self._load_values()
         self._refresh_status()
+
+        theme_manager.theme_changed.connect(self._apply_styles)
 
         self._status_timer: QTimer = QTimer(self)
         self._status_timer.setInterval(1500)
@@ -55,71 +58,151 @@ class WhatsAppAssistWizardDialog(QDialog):
 
     def closeEvent(self, event: Any) -> None:
         self._status_timer.stop()
+        try:
+            theme_manager.theme_changed.disconnect(self._apply_styles)
+        except Exception:
+            pass
         super().closeEvent(event)
 
-    def _apply_styles(self) -> None:
-        self.setStyleSheet(
-            """
-            QDialog {
-                background-color: #0f131d;
-                color: #e2e8f0;
-                font-family: 'Segoe UI', system-ui, sans-serif;
-                font-size: 13px;
-            }
-            QWidget {
-                background-color: transparent;
-                color: #e2e8f0;
-            }
-            QLabel {
-                background-color: transparent;
-                color: #e2e8f0;
-            }
-            QSpinBox, QTextEdit {
-                background-color: #0b0d14;
-                color: #f8fafc;
-                border: 1px solid rgba(255, 255, 255, 0.14);
-                border-radius: 7px;
-                padding: 6px 10px;
-            }
-            QSpinBox:focus, QTextEdit:focus {
-                border-color: #38bdf8;
-            }
-            QPushButton {
-                background-color: #1e293b;
-                color: #f8fafc;
-                border: 1px solid rgba(255, 255, 255, 0.12);
-                border-radius: 7px;
-                padding: 7px 14px;
-                font-weight: 600;
-            }
-            QPushButton:hover {
-                background-color: #334155;
-            }
-            QPushButton#primaryBtn {
-                background-color: #0284c7;
-                border-color: #38bdf8;
-                color: #ffffff;
-            }
-            QPushButton#primaryBtn:hover {
-                background-color: #0369a1;
-            }
-            QPushButton#dangerBtn {
-                background-color: rgba(239, 68, 68, 0.18);
-                border-color: rgba(239, 68, 68, 0.45);
-                color: #fca5a5;
-            }
-            QPushButton#dangerBtn:hover {
-                background-color: rgba(239, 68, 68, 0.32);
-                color: #ffffff;
-            }
-            QCheckBox {
-                spacing: 8px;
-                color: #e2e8f0;
-                background: transparent;
-            }
-            """
-            + MODERN_SCROLLBAR_QSS
-        )
+    def _apply_qr_visual_styles(self, colors: Optional[Dict[str, str]] = None) -> None:
+        if not hasattr(self, "lbl_qr_status") or not hasattr(self, "lbl_qr_image"):
+            return
+        c: Dict[str, str] = colors if colors is not None else get_colors()
+        state: str = getattr(self, "_qr_visual_state", "idle")
+        if state == "connected":
+            self.lbl_qr_status.setStyleSheet(
+                f"color: {c['success']}; font-weight: 700; font-size: 13px; background: transparent; border: none;"
+            )
+            self.lbl_qr_image.setStyleSheet(
+                f"color: {c['success']}; font-size: 12px; font-weight: 700; background: transparent; border: none;"
+            )
+        elif state == "qr_pixmap":
+            self.lbl_qr_status.setStyleSheet(
+                f"color: {c['accent']}; font-weight: 700; font-size: 13px; background: transparent; border: none;"
+            )
+            self.lbl_qr_image.setStyleSheet(
+                "background-color: #ffffff; border-radius: 6px; padding: 0px;"
+            )
+        elif state == "qr_missing_pkg":
+            self.lbl_qr_status.setStyleSheet(
+                f"color: {c['accent']}; font-weight: 700; font-size: 13px; background: transparent; border: none;"
+            )
+            self.lbl_qr_image.setStyleSheet(
+                f"color: {c['warning']}; font-size: 11px; font-weight: 600; background: transparent; border: none;"
+            )
+        else:
+            self.lbl_qr_status.setStyleSheet(
+                f"color: {c['text_muted']}; font-weight: 700; font-size: 13px; background: transparent; border: none;"
+            )
+            self.lbl_qr_image.setStyleSheet(
+                f"color: {c['text_muted']}; font-size: 12px; font-weight: 600; background: transparent; border: none;"
+            )
+
+    def _apply_styles(self, _theme_payload: Optional[Dict[str, Any]] = None) -> None:
+        c: Dict[str, str] = get_colors()
+        extra_qss: str = f"""
+QSpinBox, QTextEdit {{
+    border-radius: 7px;
+    padding: 6px 10px;
+}}
+QTextEdit#waQrPreview {{
+    font-family: monospace;
+    font-size: 10px;
+    background-color: {c["bg_input"]};
+    color: {c["text_secondary"]};
+}}
+QPushButton {{
+    background-color: {c["bg_elevated"]};
+    color: {c["text_primary"]};
+    border: 1px solid {c["border"]};
+    border-radius: 7px;
+    padding: 7px 14px;
+    font-weight: 600;
+}}
+QPushButton:hover {{
+    background-color: {c["bg_hover"]};
+    color: {c["text_primary"]};
+}}
+QPushButton#primaryBtn {{
+    background-color: {c["primary"]};
+    border: 1px solid {c["accent"]};
+    color: {c["on_primary"]};
+}}
+QPushButton#primaryBtn:hover {{
+    background-color: {c["primary_hover"]};
+}}
+QPushButton#primaryBtn:pressed {{
+    background-color: {c["primary_active"]};
+}}
+QPushButton#dangerBtn {{
+    background-color: {c["error_bg"]};
+    border: 1px solid {c["error_border"]};
+    color: {c["error"]};
+}}
+QPushButton#dangerBtn:hover {{
+    background-color: {c["error_fill"]};
+    color: {c["on_error"]};
+}}
+QCheckBox {{
+    spacing: 8px;
+    color: {c["text_secondary"]};
+    background: transparent;
+}}
+QCheckBox::indicator {{
+    width: 15px;
+    height: 15px;
+    border-radius: 4px;
+    border: 1px solid {c["border_strong"]};
+    background-color: {c["bg_input"]};
+}}
+QCheckBox::indicator:checked {{
+    background-color: {c["primary"]};
+    border: 1px solid {c["accent"]};
+}}
+QLabel#waAssistHeader {{
+    font-size: 16px;
+    font-weight: 700;
+    color: {c["accent"]};
+    background: transparent;
+    border: none;
+}}
+QLabel#waAssistMuted {{
+    color: {c["text_muted"]};
+    font-size: 12px;
+    background: transparent;
+    border: none;
+}}
+QLabel#waStatusSummary {{
+    color: {c["text_primary"]};
+    font-size: 12px;
+    background: transparent;
+    border: none;
+}}
+QLabel#waFieldLabel {{
+    color: {c["text_secondary"]};
+    background: transparent;
+    border: none;
+}}
+QFrame#waQrFrame {{
+    background-color: {c["bg_canvas"]};
+    border: 1px solid {color_with_alpha(c["accent"], 0.38)};
+    border-radius: 10px;
+}}
+QFrame#waStatusCard {{
+    background-color: {c["bg_canvas"]};
+    border: 1px solid {c["border"]};
+    border-radius: 8px;
+    padding: 8px;
+}}
+QFrame#waOptsCard {{
+    background-color: {c["bg_card"]};
+    border: 1px solid {c["border"]};
+    border-radius: 10px;
+    padding: 10px;
+}}
+"""
+        self.setStyleSheet(build_base_qss(colors=c, extra_qss=extra_qss))
+        self._apply_qr_visual_styles(c)
 
     def _init_ui(self) -> None:
         root_layout: QVBoxLayout = QVBoxLayout(self)
@@ -127,15 +210,15 @@ class WhatsAppAssistWizardDialog(QDialog):
         root_layout.setSpacing(12)
 
         header_lbl: QLabel = QLabel("Personal WhatsApp Assistant (Neonize QR Login)")
-        header_lbl.setStyleSheet("font-size: 16px; font-weight: 700; color: #f8fafc; background: transparent;")
+        header_lbl.setObjectName("waAssistHeader")
         root_layout.addWidget(header_lbl)
 
         sub_lbl: QLabel = QLabel(
             "Link your personal WhatsApp via QR code so you can ask Ethorax to read chats, "
             "summarize conversations, search messages, and send replies on command (no auto-replies)."
         )
+        sub_lbl.setObjectName("waAssistMuted")
         sub_lbl.setWordWrap(True)
-        sub_lbl.setStyleSheet("color: #94a3b8; font-size: 12px; background: transparent;")
         root_layout.addWidget(sub_lbl)
 
         # QR pairing + live telemetry row
@@ -143,10 +226,8 @@ class WhatsAppAssistWizardDialog(QDialog):
         qr_row.setSpacing(14)
 
         qr_frame: QFrame = QFrame()
+        qr_frame.setObjectName("waQrFrame")
         qr_frame.setFixedSize(236, 236)
-        qr_frame.setStyleSheet(
-            "QFrame { background-color: #0b0d14; border: 1px solid rgba(56, 189, 248, 0.35); border-radius: 10px; }"
-        )
         qr_frame_lay: QVBoxLayout = QVBoxLayout(qr_frame)
         qr_frame_lay.setContentsMargins(8, 8, 8, 8)
         qr_frame_lay.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -155,9 +236,6 @@ class WhatsAppAssistWizardDialog(QDialog):
         self.lbl_qr_image.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.lbl_qr_image.setWordWrap(True)
         self.lbl_qr_image.setFixedSize(220, 220)
-        self.lbl_qr_image.setStyleSheet(
-            "color: #94a3b8; font-size: 12px; font-weight: 600; background: transparent; border: none;"
-        )
         qr_frame_lay.addWidget(self.lbl_qr_image)
         qr_row.addWidget(qr_frame, 0, Qt.AlignmentFlag.AlignTop)
 
@@ -166,19 +244,15 @@ class WhatsAppAssistWizardDialog(QDialog):
 
         self.lbl_qr_status: QLabel = QLabel("QR Login Status: Idle")
         self.lbl_qr_status.setWordWrap(True)
-        self.lbl_qr_status.setStyleSheet("color: #38bdf8; font-weight: 700; font-size: 13px; background: transparent;")
         right_col.addWidget(self.lbl_qr_status)
 
         status_card: QFrame = QFrame()
-        status_card.setStyleSheet(
-            "QFrame { background-color: #0b0d14; border: 1px solid rgba(255, 255, 255, 0.10); "
-            "border-radius: 8px; padding: 8px; }"
-        )
+        status_card.setObjectName("waStatusCard")
         status_card_lay: QVBoxLayout = QVBoxLayout(status_card)
         status_card_lay.setContentsMargins(6, 6, 6, 6)
         self.lbl_status_summary: QLabel = QLabel("State: Offline")
+        self.lbl_status_summary.setObjectName("waStatusSummary")
         self.lbl_status_summary.setWordWrap(True)
-        self.lbl_status_summary.setStyleSheet("color: #e2e8f0; font-size: 12px; background: transparent; border: none;")
         status_card_lay.addWidget(self.lbl_status_summary)
         right_col.addWidget(status_card)
 
@@ -204,12 +278,10 @@ class WhatsAppAssistWizardDialog(QDialog):
         right_col.addLayout(ctrl_row)
 
         self.txt_qr_preview: QTextEdit = QTextEdit()
+        self.txt_qr_preview.setObjectName("waQrPreview")
         self.txt_qr_preview.setReadOnly(True)
         self.txt_qr_preview.setFixedHeight(60)
         self.txt_qr_preview.setPlaceholderText("Raw QR payload appears here while awaiting scan...")
-        self.txt_qr_preview.setStyleSheet(
-            "font-family: monospace; font-size: 10px; background-color: #0b0d14; color: #cbd5e1;"
-        )
         right_col.addWidget(self.txt_qr_preview)
         right_col.addStretch()
 
@@ -218,17 +290,14 @@ class WhatsAppAssistWizardDialog(QDialog):
 
         # Settings row
         opts_card: QFrame = QFrame()
-        opts_card.setStyleSheet(
-            "QFrame { background-color: #131926; border: 1px solid rgba(255, 255, 255, 0.08); "
-            "border-radius: 10px; padding: 10px; }"
-        )
+        opts_card.setObjectName("waOptsCard")
         opts_lay: QVBoxLayout = QVBoxLayout(opts_card)
         opts_lay.setSpacing(8)
 
         spin_row: QHBoxLayout = QHBoxLayout()
         spin_row.setSpacing(10)
         lbl_max_msgs: QLabel = QLabel("Max Cached Messages per Chat:")
-        lbl_max_msgs.setStyleSheet("color: #e2e8f0; background: transparent; border: none;")
+        lbl_max_msgs.setObjectName("waFieldLabel")
         spin_row.addWidget(lbl_max_msgs)
 
         self.spin_max_msgs: QSpinBox = QSpinBox()
@@ -319,39 +388,30 @@ class WhatsAppAssistWizardDialog(QDialog):
         qr_str: str = str(st.get("latest_qr", "") or "")
         if connected:
             self._last_rendered_qr = ""
+            self._qr_visual_state = "connected"
             self.lbl_qr_status.setText(f"Connected as {paired_jid}")
-            self.lbl_qr_status.setStyleSheet(
-                "color: #34d399; font-weight: 700; font-size: 13px; background: transparent;"
-            )
             self.lbl_qr_image.setPixmap(QPixmap())
             self.lbl_qr_image.setText(f"Paired & Ready\n\n{paired_jid}")
-            self.lbl_qr_image.setStyleSheet(
-                "color: #34d399; font-size: 12px; font-weight: 700; background: transparent; border: none;"
-            )
             self.txt_qr_preview.setPlainText("Personal WhatsApp account is paired and connected.")
         elif qr_str:
             self.lbl_qr_status.setText("QR Code Ready — Scan in WhatsApp -> Linked Devices")
-            self.lbl_qr_status.setStyleSheet(
-                "color: #38bdf8; font-weight: 700; font-size: 13px; background: transparent;"
-            )
             self.txt_qr_preview.setPlainText(qr_str)
             if qr_str != self._last_rendered_qr:
                 self._last_rendered_qr = qr_str
                 pix: Optional[QPixmap] = render_qr_pixmap(qr_str, size=220)
                 if pix is not None and not pix.isNull():
+                    self._qr_visual_state = "qr_pixmap"
                     self.lbl_qr_image.setText("")
-                    self.lbl_qr_image.setStyleSheet("background-color: #ffffff; border-radius: 6px; padding: 0px;")
                     self.lbl_qr_image.setPixmap(pix)
                 else:
+                    self._qr_visual_state = "qr_missing_pkg"
                     self.lbl_qr_image.setPixmap(QPixmap())
                     self.lbl_qr_image.setText(
                         "Install 'qrcode' to render\nscannable QR image:\npip install qrcode"
                     )
-                    self.lbl_qr_image.setStyleSheet(
-                        "color: #fbbf24; font-size: 11px; font-weight: 600; background: transparent; border: none;"
-                    )
         else:
             self._last_rendered_qr = ""
+            self._qr_visual_state = "idle"
             self.lbl_qr_image.setPixmap(QPixmap())
             if running:
                 self.lbl_qr_status.setText("Waiting for Neonize QR event...")
@@ -359,9 +419,4 @@ class WhatsAppAssistWizardDialog(QDialog):
             else:
                 self.lbl_qr_status.setText("Offline — Click 'Start / Show QR' to pair")
                 self.lbl_qr_image.setText("Start Assistant to\ngenerate QR")
-            self.lbl_qr_status.setStyleSheet(
-                "color: #94a3b8; font-weight: 700; font-size: 13px; background: transparent;"
-            )
-            self.lbl_qr_image.setStyleSheet(
-                "color: #94a3b8; font-size: 12px; font-weight: 600; background: transparent; border: none;"
-            )
+        self._apply_qr_visual_styles()

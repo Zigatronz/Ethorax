@@ -25,6 +25,8 @@ from PySide6.QtWidgets import (
 from core.logger import logger
 from core.extension_manager import extension_manager, get_allowed_categories
 from core.notification import notification_manager, center_widget_on_cursor_screen, load_ethorax_icon
+from core.theme import build_base_qss, get_colors, theme_manager
+from core.ui.widgets import style_combobox_popup
 
 
 # Base directory for the Ethorax application
@@ -262,63 +264,95 @@ class CreateExtensionDialog(QDialog):
         self._templates: List[Dict[str, Any]] = load_extension_templates()
 
         self._init_ui()
+        self._apply_theme_styles()
+        theme_manager.theme_changed.connect(self._apply_theme_styles)
+
+    def _apply_theme_styles(self, _theme_payload: Optional[Dict[str, Any]] = None) -> None:
+        c: Dict[str, str] = get_colors()
+        extra_qss: str = f"""
+QLabel {{
+    font-size: 12px;
+    border: none;
+}}
+QLabel#wizardHeaderLabel {{
+    color: {c["accent"]};
+    font-size: 18px;
+    font-weight: 700;
+}}
+QLabel#wizardSubLabel {{
+    color: {c["text_muted"]};
+    font-size: 12px;
+}}
+QLabel#wizardAuthorValue {{
+    color: {c["accent"]};
+    font-weight: 700;
+}}
+QLabel#wizardSectionLabel {{
+    font-weight: 700;
+    color: {c["text_primary"]};
+    margin-top: 4px;
+}}
+QRadioButton#wizardCardRadio {{
+    color: {c["text_primary"]};
+    font-size: 13px;
+    font-weight: 700;
+    spacing: 8px;
+    background: transparent;
+}}
+QRadioButton#wizardCardRadio::indicator {{
+    width: 14px;
+    height: 14px;
+    border-radius: 7px;
+    border: 2px solid {c["border_strong"]};
+    background-color: {c["bg_input"]};
+}}
+QRadioButton#wizardCardRadio::indicator:checked {{
+    border: 2px solid {c["accent"]};
+    background-color: {c["primary"]};
+}}
+QLabel#wizardCardDesc {{
+    color: {c["text_muted"]};
+    font-size: 11px;
+    margin-left: 22px;
+}}
+QLabel#wizardFeedbackLabel {{
+    color: {c["error"]};
+    font-size: 12px;
+}}
+QLineEdit, QComboBox {{
+    border-radius: 8px;
+    padding: 8px 12px;
+    font-size: 13px;
+}}
+QPushButton {{
+    border-radius: 8px;
+    padding: 8px 20px;
+    font-weight: 700;
+}}
+QPushButton#secondaryBtn {{
+    border-radius: 8px;
+    padding: 8px 18px;
+    font-weight: 600;
+}}
+"""
+        self.setStyleSheet(build_base_qss(colors=c, extra_qss=extra_qss))
+        if hasattr(self, "combo_category"):
+            style_combobox_popup(self.combo_category)
+        self._refresh_template_card_styles()
 
     def _init_ui(self) -> None:
-        self.setStyleSheet(
-            """
-            QDialog {
-                background-color: #10131c;
-                color: #f8fafc;
-                font-family: 'Segoe UI', system-ui, sans-serif;
-            }
-            QLabel {
-                color: #cbd5e1;
-                font-size: 12px;
-            }
-            QLineEdit, QComboBox {
-                background-color: #0b0d14;
-                border: 1px solid rgba(255, 255, 255, 0.16);
-                border-radius: 8px;
-                padding: 8px 12px;
-                color: #f8fafc;
-                font-size: 13px;
-            }
-            QLineEdit:focus, QComboBox:focus {
-                border: 1px solid #38bdf8;
-            }
-            QComboBox QAbstractItemView {
-                background-color: #0b0d14;
-                color: #f8fafc;
-                selection-background-color: #0284c7;
-                selection-color: #ffffff;
-                border: 1px solid rgba(56, 189, 248, 0.35);
-                outline: none;
-            }
-            QComboBox QAbstractItemView::item {
-                color: #f8fafc;
-                background-color: #0b0d14;
-                padding: 6px 10px;
-            }
-            QComboBox QAbstractItemView::item:selected,
-            QComboBox QAbstractItemView::item:hover {
-                background-color: #0284c7;
-                color: #ffffff;
-            }
-            """
-        )
-
         root_layout: QVBoxLayout = QVBoxLayout(self)
         root_layout.setContentsMargins(22, 22, 22, 22)
         root_layout.setSpacing(14)
 
         header_lbl: QLabel = QLabel("Extension Creation Wizard")
-        header_lbl.setStyleSheet("color: #38bdf8; font-size: 18px; font-weight: 700;")
+        header_lbl.setObjectName("wizardHeaderLabel")
         root_layout.addWidget(header_lbl)
 
         sub_lbl: QLabel = QLabel(
             "Templates loaded dynamically from core/extension_template/<template_name>/template.json."
         )
-        sub_lbl.setStyleSheet("color: #64748b; font-size: 12px;")
+        sub_lbl.setObjectName("wizardSubLabel")
         root_layout.addWidget(sub_lbl)
 
         # Row 1: Extension Name & Category Dropdown
@@ -348,14 +382,14 @@ class CreateExtensionDialog(QDialog):
         author_row: QHBoxLayout = QHBoxLayout()
         author_row.addWidget(QLabel("Author (auto-detected from profile):"))
         self.lbl_author_val: QLabel = QLabel(_resolve_current_username())
-        self.lbl_author_val.setStyleSheet("color: #38bdf8; font-weight: 700;")
+        self.lbl_author_val.setObjectName("wizardAuthorValue")
         author_row.addWidget(self.lbl_author_val)
         author_row.addStretch()
         root_layout.addLayout(author_row)
 
         # Row 3: Template Selection Cards populated from template.json manifests
         tmpl_label: QLabel = QLabel("Select Starter Template:")
-        tmpl_label.setStyleSheet("font-weight: 700; color: #e2e8f0; margin-top: 4px;")
+        tmpl_label.setObjectName("wizardSectionLabel")
         root_layout.addWidget(tmpl_label)
 
         self.btn_group: QButtonGroup = QButtonGroup(self)
@@ -364,13 +398,14 @@ class CreateExtensionDialog(QDialog):
         for idx, tmpl in enumerate(self._templates):
             t_id: str = str(tmpl["id"])
             card: QFrame = QFrame()
+            card.setObjectName("wizardTemplateCard")
             card.setCursor(Qt.CursorShape.PointingHandCursor)
             card_layout: QVBoxLayout = QVBoxLayout(card)
             card_layout.setContentsMargins(12, 10, 12, 10)
             card_layout.setSpacing(4)
 
             radio: QRadioButton = QRadioButton(str(tmpl["name"]))
-            radio.setStyleSheet("color: #f8fafc; font-size: 13px; font-weight: 700;")
+            radio.setObjectName("wizardCardRadio")
             if t_id == self._selected_template_id or (idx == 0 and not self._selected_template_id):
                 radio.setChecked(True)
                 self._selected_template_id = t_id
@@ -379,17 +414,15 @@ class CreateExtensionDialog(QDialog):
             card_layout.addWidget(radio)
 
             desc: QLabel = QLabel(str(tmpl["description"]))
+            desc.setObjectName("wizardCardDesc")
             desc.setWordWrap(True)
-            desc.setStyleSheet("color: #94a3b8; font-size: 11px; margin-left: 20px;")
             card_layout.addWidget(desc)
 
             self.template_frames[t_id] = card
             root_layout.addWidget(card)
 
-        self._refresh_template_card_styles()
-
         self.lbl_feedback: QLabel = QLabel("")
-        self.lbl_feedback.setStyleSheet("color: #ef4444; font-size: 12px;")
+        self.lbl_feedback.setObjectName("wizardFeedbackLabel")
         root_layout.addWidget(self.lbl_feedback)
 
         root_layout.addStretch()
@@ -399,17 +432,11 @@ class CreateExtensionDialog(QDialog):
         btn_row.addStretch()
 
         btn_cancel: QPushButton = QPushButton("Cancel")
-        btn_cancel.setStyleSheet(
-            "background-color: #1e293b; color: #cbd5e1; border-radius: 8px; padding: 8px 18px; border: none;"
-        )
+        btn_cancel.setObjectName("secondaryBtn")
         btn_cancel.clicked.connect(self.reject)
         btn_row.addWidget(btn_cancel)
 
         btn_create: QPushButton = QPushButton("Create & Activate Extension")
-        btn_create.setStyleSheet(
-            "background-color: #0284c7; color: #ffffff; border-radius: 8px; "
-            "padding: 8px 20px; font-weight: 700; border: none;"
-        )
         btn_create.clicked.connect(self._on_create_clicked)
         btn_row.addWidget(btn_create)
 
@@ -421,16 +448,17 @@ class CreateExtensionDialog(QDialog):
             self._refresh_template_card_styles()
 
     def _refresh_template_card_styles(self) -> None:
+        c: Dict[str, str] = get_colors()
         for tid, frame in self.template_frames.items():
             if tid == self._selected_template_id:
                 frame.setStyleSheet(
-                    "QFrame { background-color: rgba(56, 189, 248, 0.14); "
-                    "border: 1px solid #38bdf8; border-radius: 10px; }"
+                    f"QFrame#wizardTemplateCard {{ background-color: {c['accent_muted']}; "
+                    f"border: 1px solid {c['accent']}; border-radius: 10px; }}"
                 )
             else:
                 frame.setStyleSheet(
-                    "QFrame { background-color: rgba(255, 255, 255, 0.03); "
-                    "border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 10px; }"
+                    f"QFrame#wizardTemplateCard {{ background-color: {c['bg_card']}; "
+                    f"border: 1px solid {c['border']}; border-radius: 10px; }}"
                 )
 
     def _on_create_clicked(self) -> None:

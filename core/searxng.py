@@ -254,7 +254,7 @@ class SearxngScanWorker(QThread):
 
 
 class SearxngManager(QObject):
-    # Emits when a newly discovered SearXNG instance needs Quick Launch Yes/No user confirmation
+    # Emits when a newly discovered SearXNG instance needs Prompt Overlay Yes/No user confirmation
     approval_requested: Signal = Signal(object)
     # Emits whenever active availability or URL changes
     status_changed: Signal = Signal(bool, str)
@@ -353,7 +353,7 @@ class SearxngManager(QObject):
             if needs_prompt:
                 logger.info(
                     f"[SearXNG] Discovered {candidate.base_url} ({candidate.peer_summary()}); "
-                    "prompting user via Quick Launch."
+                    "prompting user via Prompt Overlay."
                 )
                 self.approval_requested.emit(candidate)
             else:
@@ -388,7 +388,7 @@ class SearxngManager(QObject):
         self._notify_status_changed(True, candidate.base_url)
 
     def apply_user_decision(self, candidate: SearxngCandidate, allowed: bool) -> None:
-        # Records the user's Quick Launch Yes/No decision for a discovered SearXNG instance
+        # Records the user's Prompt Overlay Yes/No decision for a discovered SearXNG instance
         if allowed:
             self._activate_candidate(candidate, persist=True)
             return
@@ -510,7 +510,7 @@ class SearxngManager(QObject):
                 return cand, needs_prompt
 
         # Stage 3: Discover active LAN peers via unprivileged icmplib + getmac ARP-like scan, then probe SearXNG ports
-        from core.lan_scanner import scan_active_lan_peers
+        from core.mesh.lan_scanner import scan_active_lan_peers
 
         logger.info("[SearXNG] Localhost and known Mesh peers had no SearXNG; launching icmplib + getmac LAN peer scan...")
         active_lan_peers: List[Dict[str, Any]] = scan_active_lan_peers(

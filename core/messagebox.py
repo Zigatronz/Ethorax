@@ -3,6 +3,7 @@ from typing import Optional, Callable
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QMessageBox, QWidget
 from core.notification import center_widget_on_cursor_screen, load_ethorax_icon
+from core.theme import build_base_qss, get_colors
 
 
 class NativeMessageBox:
@@ -11,6 +12,22 @@ class NativeMessageBox:
 
     @classmethod
     def _show_centered(cls, box: QMessageBox) -> None:
+        c = get_colors()
+        extra_qss: str = f"""
+QMessageBox {{
+    background-color: {c["bg_surface"]};
+    color: {c["text_primary"]};
+}}
+QMessageBox QLabel {{
+    color: {c["text_primary"]};
+    font-size: 13px;
+    background: transparent;
+}}
+QMessageBox QPushButton {{
+    min-width: 76px;
+}}
+"""
+        box.setStyleSheet(build_base_qss(colors=c, extra_qss=extra_qss))
         box.setWindowIcon(load_ethorax_icon())
         box.adjustSize()
         center_widget_on_cursor_screen(box)

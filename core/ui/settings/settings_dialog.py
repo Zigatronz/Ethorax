@@ -19,11 +19,11 @@ from PySide6.QtWidgets import (
 )
 from core.logger import logger, refresh_logger_level
 from core.notification import (
-    MODERN_SCROLLBAR_QSS,
     center_widget_on_cursor_screen,
     load_ethorax_icon,
     notification_manager,
 )
+from core.theme import build_base_qss, color_with_alpha, get_colors, theme_manager
 from core.ui.settings.config_store import (
     get_configured_address,
     get_configured_main_model,
@@ -50,6 +50,7 @@ from core.ui.settings.tab_general import (
 from core.ui.settings.tab_mesh import build_mesh_tab
 from core.ui.settings.tab_models import build_models_tab
 from core.ui.settings.tab_tasks_memory import build_memory_tab, build_tasks_tab
+from core.ui.settings.tab_theme import build_theme_tab
 from core.ui.widgets import ModernToggleSwitch, clear_layout, style_combobox_popup
 
 
@@ -82,12 +83,14 @@ class SettingsDialog(QDialog):
         self.ext_toggles: Dict[str, ModernToggleSwitch] = {}
         self._selected_ext_id: Optional[str] = None
         self._models_fetch_worker: Optional[Any] = None
+        self._searxng_status_state: str = "muted"
 
         self._init_ui()
         self._load_current_values()
         self._fetch_ollama_models_async()
 
         settings_notifier.all_settings_reloaded.connect(self._load_current_values)
+        theme_manager.theme_changed.connect(self._apply_theme_styles)
         try:
             from core.tasks import task_engine
 
@@ -108,16 +111,18 @@ class SettingsDialog(QDialog):
     def select_tab_by_key(self, tab_key: str) -> None:
         mapping: Dict[str, int] = {
             "general": 0,
-            "models": 1,
-            "ollama": 1,
-            "quick_launch": 2,
-            "quicklaunch": 2,
-            "extensions": 3,
-            "mesh": 4,
-            "peers": 4,
-            "tasks": 5,
-            "memory": 6,
-            "about": 7,
+            "theme": 1,
+            "themes": 1,
+            "models": 2,
+            "ollama": 2,
+            "quick_launch": 3,
+            "quicklaunch": 3,
+            "extensions": 4,
+            "mesh": 5,
+            "peers": 5,
+            "tasks": 6,
+            "memory": 7,
+            "about": 8,
         }
         idx: int = mapping.get(tab_key.strip().lower(), 0)
         self.tabs.setCurrentIndex(idx)
@@ -126,104 +131,382 @@ class SettingsDialog(QDialog):
         super().showEvent(event)
         center_widget_on_cursor_screen(self)
 
-    def _init_ui(self) -> None:
-        self.setStyleSheet(
-            f"""
-            QDialog {{
-                background-color: #10131c;
-                color: #e2e8f0;
-                font-family: 'Segoe UI', system-ui, sans-serif;
-            }}
-            QTabWidget::pane {{
-                border: 1px solid rgba(255, 255, 255, 0.1);
-                background-color: #161925;
-                border-radius: 10px;
-                padding: 12px;
-            }}
-            QTabBar::tab {{
-                background: #0d0f17;
-                color: #94a3b8;
-                padding: 8px 16px;
-                margin-right: 4px;
-                border-top-left-radius: 6px;
-                border-top-right-radius: 6px;
-                font-size: 12px;
-            }}
-            QTabBar::tab:selected {{
-                background: #1e2336;
-                color: #38bdf8;
-                font-weight: bold;
-                border-bottom: 2px solid #38bdf8;
-            }}
-            QLabel {{
-                color: #cbd5e1;
-                font-size: 13px;
-            }}
-            QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QListWidget {{
-                background-color: #0b0d13;
-                border: 1px solid rgba(255, 255, 255, 0.14);
-                border-radius: 6px;
-                color: #f8fafc;
-                padding: 6px 10px;
-                font-size: 13px;
-            }}
-            QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus {{
-                border: 1px solid #38bdf8;
-            }}
-            QComboBox QAbstractItemView {{
-                background-color: #0b0d13;
-                color: #f8fafc;
-                selection-background-color: #0284c7;
-                selection-color: #ffffff;
-                border: 1px solid rgba(56, 189, 248, 0.35);
-                border-radius: 6px;
-                padding: 4px;
-                outline: none;
-            }}
-            QComboBox QAbstractItemView::item {{
-                color: #f8fafc;
-                background-color: #0b0d13;
-                padding: 6px 10px;
-                min-height: 22px;
-            }}
-            QComboBox QAbstractItemView::item:selected,
-            QComboBox QAbstractItemView::item:hover {{
-                background-color: #0284c7;
-                color: #ffffff;
-            }}
-            QPushButton {{
-                background-color: #0284c7;
-                color: #ffffff;
-                border: none;
-                border-radius: 6px;
-                padding: 8px 16px;
-                font-weight: 600;
-                font-size: 12px;
-            }}
-            QPushButton:hover {{
-                background-color: #0369a1;
-            }}
-            QPushButton#secondaryBtn {{
-                background-color: #1e293b;
-                color: #cbd5e1;
-                border: 1px solid rgba(255, 255, 255, 0.1);
-            }}
-            QPushButton#secondaryBtn:hover {{
-                background-color: #334155;
-                color: #ffffff;
-            }}
-            {MODERN_SCROLLBAR_QSS}
-            """
+    def _set_searxng_status(self, text: str, state: str = "muted") -> None:
+        self._searxng_status_state = state
+        if hasattr(self, "lbl_searxng_status"):
+            self.lbl_searxng_status.setText(text)
+            self._apply_searxng_status_style()
+
+    def _apply_searxng_status_style(self, colors: Optional[Dict[str, str]] = None) -> None:
+        if not hasattr(self, "lbl_searxng_status"):
+            return
+        c: Dict[str, str] = colors if colors is not None else get_colors()
+        state: str = getattr(self, "_searxng_status_state", "muted")
+        color_map: Dict[str, str] = {
+            "success": c["success"],
+            "warning": c["warning"],
+            "error": c["error"],
+            "muted": c["text_muted"],
+        }
+        fg: str = color_map.get(state, c["text_muted"])
+        weight: str = "700" if state in ("success", "warning", "error") else "500"
+        self.lbl_searxng_status.setStyleSheet(
+            f"color: {fg}; font-size: 11px; font-family: monospace; font-weight: {weight}; border: none;"
         )
 
+    def _apply_theme_styles(self, _theme_payload: Optional[Dict[str, Any]] = None) -> None:
+        # Applies the active algorithmic OKLCH theme stylesheet across all SettingsDialog tabs and sub-widgets
+        c: Dict[str, str] = get_colors()
+        accent_border: str = color_with_alpha(c["accent"], 0.30)
+        extra_qss: str = f"""
+QTabBar::tab:hover {{
+    background: {c["bg_card"]};
+    color: {c["text_primary"]};
+}}
+QToolTip {{
+    background-color: {c["bg_elevated"]};
+    color: {c["text_primary"]};
+    border: 1px solid {c["border_strong"]};
+    border-radius: 4px;
+    padding: 4px 8px;
+}}
+QAbstractScrollArea::corner {{
+    background: transparent;
+}}
+QWidget#settingsTabPage,
+QWidget#settingsTransparentBody,
+QWidget#settingsTransparentViewport,
+QScrollArea#settingsTransparentScroll {{
+    background: transparent;
+    background-color: transparent;
+    border: none;
+}}
+QScrollArea#settingsInsetScroll {{
+    background-color: {c["bg_canvas"]};
+    border: 1px solid {c["border"]};
+    border-radius: 8px;
+}}
+QWidget#settingsInsetViewport {{
+    background-color: {c["bg_canvas"]};
+    border: none;
+}}
+QFrame#settingsSubCard {{
+    background-color: {c["bg_surface"]};
+    border: 1px solid {c["border"]};
+    border-radius: 8px;
+    padding: 10px;
+}}
+QFrame#settingsSectionCard {{
+    background-color: {c["bg_surface"]};
+    border: 1px solid {c["border"]};
+    border-radius: 8px;
+}}
+QFrame#searxSettingsCard,
+QFrame#deepResearchSettingsCard {{
+    background-color: {c["bg_surface"]};
+    border: 1px solid {accent_border};
+    border-radius: 8px;
+    padding: 8px;
+}}
+QFrame#aboutCard {{
+    background-color: {c["bg_canvas"]};
+    border: 1px solid {c["border"]};
+    border-radius: 10px;
+}}
+QFrame#meshTopCard,
+QFrame#detailFrame {{
+    background-color: {c["bg_canvas"]};
+    border: 1px solid {c["border"]};
+    border-radius: 8px;
+}}
+QFrame#settingsListRow {{
+    background-color: {c["bg_surface"]};
+    border: 1px solid {c["border_subtle"]};
+    border-radius: 6px;
+}}
+QFrame#settingsListRow:hover {{
+    border: 1px solid {c["border"]};
+}}
+QFrame#themeListRowSelected {{
+    background-color: {c["bg_elevated"]};
+    border: 1px solid {c["border_strong"]};
+    border-radius: 6px;
+}}
+QFrame#themeListRowActive {{
+    background-color: {c["accent_muted"]};
+    border: 1px solid {c["accent"]};
+    border-radius: 6px;
+}}
+QFrame#themeSwatchCard {{
+    background-color: {c["bg_surface"]};
+    border: 1px solid {c["border_subtle"]};
+    border-radius: 6px;
+}}
+QLabel#themeActivePill {{
+    background-color: {c["primary"]};
+    color: {c["on_primary"]};
+    border-radius: 4px;
+    padding: 2px 6px;
+    font-size: 9px;
+    font-weight: 700;
+    font-family: monospace;
+    border: none;
+}}
+QPushButton#themeListSelectActiveBtn {{
+    text-align: left;
+    background: transparent;
+    color: {c["accent_bright"]};
+    font-size: 12px;
+    font-weight: 700;
+    border: none;
+    padding: 4px;
+}}
+QPushButton#themeListSelectActiveBtn:hover {{
+    background: transparent;
+    color: {c["text_primary"]};
+}}
+QLabel#settingsDialogTitle {{
+    font-size: 17px;
+    font-weight: 700;
+    color: {c["accent"]};
+    border: none;
+}}
+QLabel#aboutLogoFallback {{
+    font-size: 24px;
+    font-weight: 800;
+    color: {c["accent"]};
+    border: none;
+}}
+QLabel#detailAccentTitle {{
+    color: {c["accent"]};
+    font-size: 15px;
+    font-weight: 700;
+    border: none;
+}}
+QLabel#sectionAccentTitle,
+QLabel#accentSubtitleLabel {{
+    color: {c["accent"]};
+    font-size: 13px;
+    font-weight: 700;
+    border: none;
+}}
+QLabel#accentBadgeLabel {{
+    color: {c["accent"]};
+    font-family: monospace;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 4px 8px;
+    background-color: {c["accent_muted"]};
+    border: 1px solid {accent_border};
+    border-radius: 5px;
+}}
+QLabel#sectionSubHeader {{
+    color: {c["text_primary"]};
+    font-size: 12px;
+    font-weight: 700;
+    border: none;
+}}
+QLabel#secondaryBodyLabel {{
+    color: {c["text_secondary"]};
+    font-size: 12px;
+    border: none;
+}}
+QLabel#aboutBodyLabel {{
+    color: {c["text_secondary"]};
+    font-size: 12px;
+    line-height: 1.5;
+    background: transparent;
+    border: none;
+    padding-right: 12px;
+}}
+QLabel#mutedDescLabel {{
+    color: {c["text_muted"]};
+    font-size: 12px;
+    border: none;
+}}
+QLabel#italicMutedLabel {{
+    color: {c["text_muted"]};
+    font-size: 12px;
+    font-style: italic;
+    border: none;
+}}
+QLabel#hintLabel,
+QLabel#mutedSmallLabel {{
+    color: {c["text_muted"]};
+    font-size: 11px;
+    border: none;
+}}
+QLabel#emptyItalicLabel {{
+    color: {c["text_muted"]};
+    font-size: 11px;
+    font-style: italic;
+    padding: 6px;
+    border: none;
+}}
+QLabel#listItemTitle {{
+    color: {c["text_primary"]};
+    font-size: 12px;
+    font-weight: 600;
+    border: none;
+}}
+QLabel#listItemTitleBold {{
+    color: {c["text_primary"]};
+    font-size: 12px;
+    font-weight: 700;
+    border: none;
+}}
+QLabel#listItemMonoMeta {{
+    color: {c["text_muted"]};
+    font-size: 10px;
+    font-family: monospace;
+    border: none;
+}}
+QLabel#listItemMonoSmall {{
+    color: {c["text_muted"]};
+    font-size: 9px;
+    font-family: monospace;
+    border: none;
+}}
+QLabel#statusSuccessLabel {{
+    color: {c["success"]};
+    font-size: 10px;
+    font-family: monospace;
+    font-weight: 700;
+    border: none;
+}}
+QLabel#statusMutedLabel {{
+    color: {c["text_muted"]};
+    font-size: 10px;
+    font-family: monospace;
+    font-weight: 700;
+    border: none;
+}}
+QListWidget#extToolsList {{
+    background-color: {c["bg_surface"]};
+    border: 1px solid {c["border"]};
+    border-radius: 6px;
+    color: {c["text_primary"]};
+    font-size: 11px;
+    padding: 4px;
+}}
+QListWidget#extToolsList::item {{
+    padding: 4px 6px;
+    border-radius: 4px;
+}}
+QListWidget#extToolsList::item:selected {{
+    background-color: {c["accent_muted"]};
+    color: {c["text_primary"]};
+}}
+QListWidget#extToolsList::item:hover {{
+    background-color: {c["bg_elevated"]};
+}}
+QTableWidget#settingsDataTable {{
+    background-color: {c["bg_input"]};
+    border: 1px solid {c["border"]};
+    border-radius: 8px;
+    gridline-color: {c["border_subtle"]};
+    color: {c["text_primary"]};
+    selection-background-color: {c["accent_muted"]};
+    selection-color: {c["text_primary"]};
+}}
+QTableWidget#settingsDataTable QHeaderView::section {{
+    background-color: {c["bg_elevated"]};
+    color: {c["text_secondary"]};
+    padding: 6px;
+    border: none;
+    border-bottom: 1px solid {c["border_subtle"]};
+    font-weight: 600;
+    font-size: 11px;
+}}
+QTableWidget#settingsDataTable QTableCornerButton::section {{
+    background-color: {c["bg_elevated"]};
+    border: none;
+}}
+QTableWidget#settingsDataTable::item:selected {{
+    background-color: {c["accent_muted"]};
+    color: {c["text_primary"]};
+}}
+QPushButton#extListSelectBtn {{
+    text-align: left;
+    background: transparent;
+    color: {c["text_primary"]};
+    font-size: 12px;
+    font-weight: 600;
+    border: none;
+    padding: 4px;
+}}
+QPushButton#extListSelectBtn:hover {{
+    background: transparent;
+    color: {c["accent"]};
+}}
+QPushButton#compactPrimaryBtn {{
+    background-color: {c["primary"]};
+    color: {c["on_primary"]};
+    border: none;
+    border-radius: 5px;
+    padding: 2px 10px;
+    font-size: 11px;
+    font-weight: 600;
+}}
+QPushButton#compactPrimaryBtn:hover {{
+    background-color: {c["primary_hover"]};
+}}
+QPushButton#compactSecondaryBtn {{
+    background-color: {c["bg_elevated"]};
+    color: {c["text_primary"]};
+    border: 1px solid {c["border"]};
+    border-radius: 5px;
+    padding: 2px 10px;
+    font-size: 11px;
+    font-weight: 600;
+}}
+QPushButton#compactSecondaryBtn:hover {{
+    background-color: {c["bg_hover"]};
+    color: {c["text_primary"]};
+}}
+QPushButton#compactDangerBtn {{
+    background-color: {c["error_bg"]};
+    color: {c["error"]};
+    border: 1px solid {c["error_border"]};
+    border-radius: 5px;
+    padding: 2px 10px;
+    font-size: 11px;
+    font-weight: 600;
+}}
+QPushButton#compactDangerBtn:hover {{
+    background-color: {c["error_fill"]};
+    color: {c["on_error"]};
+}}
+"""
+        self.setStyleSheet(build_base_qss(colors=c, extra_qss=extra_qss))
+        self._apply_searxng_status_style(c)
+        for combo_attr in (
+            "combo_log_level",
+            "combo_notif_style",
+            "combo_main_model",
+            "combo_slm_model",
+            "combo_tool_filter_model",
+            "combo_vlm_model",
+            "combo_dr_model_mode",
+            "combo_ext_cat_assign",
+        ):
+            combo = getattr(self, combo_attr, None)
+            if combo is not None:
+                style_combobox_popup(combo)
+        for sw in self.findChildren(ModernToggleSwitch):
+            sw.update()
+        if hasattr(self, "theme_manager_tab"):
+            self.theme_manager_tab.refresh_themes(rescan=False)
+
+    def _init_ui(self) -> None:
         root_layout: QVBoxLayout = QVBoxLayout(self)
         root_layout.setContentsMargins(18, 18, 18, 18)
         root_layout.setSpacing(12)
 
         header_row: QHBoxLayout = QHBoxLayout()
-        title_label: QLabel = QLabel("Ethorax Configuration")
-        title_label.setStyleSheet("font-size: 17px; font-weight: 700; color: #38bdf8;")
-        header_row.addWidget(title_label)
+        self.title_label: QLabel = QLabel("Ethorax Configuration")
+        self.title_label.setObjectName("settingsDialogTitle")
+        header_row.addWidget(self.title_label)
         header_row.addStretch()
         root_layout.addLayout(header_row)
 
@@ -231,13 +514,16 @@ class SettingsDialog(QDialog):
         root_layout.addWidget(self.tabs, 1)
 
         self.tab_general: QWidget = build_general_tab(self)
-        self.tabs.addTab(self.tab_general, "General && Theme")
+        self.tabs.addTab(self.tab_general, "General")
+
+        self.tab_theme: QWidget = build_theme_tab(self)
+        self.tabs.addTab(self.tab_theme, "Themes")
 
         self.tab_models: QWidget = build_models_tab(self)
         self.tabs.addTab(self.tab_models, "AI && Ollama")
 
         self.tab_quick_launch: QWidget = build_quick_launch_tab(self)
-        self.tabs.addTab(self.tab_quick_launch, "Quick Launch")
+        self.tabs.addTab(self.tab_quick_launch, "Prompt Overlay")
 
         self.tab_extensions: QWidget = build_extensions_tab(self)
         self.tabs.addTab(self.tab_extensions, "Extensions")
@@ -267,18 +553,7 @@ class SettingsDialog(QDialog):
         btn_layout.addWidget(self.btn_save)
         root_layout.addLayout(btn_layout)
 
-        for combo in (
-            self.combo_theme,
-            self.combo_log_level,
-            self.combo_notif_style,
-            self.combo_main_model,
-            self.combo_slm_model,
-            self.combo_tool_filter_model,
-            self.combo_vlm_model,
-            self.combo_dr_model_mode,
-            self.combo_ext_cat_assign,
-        ):
-            style_combobox_popup(combo)
+        self._apply_theme_styles()
 
     def _fetch_ollama_models_async(self) -> None:
         from core.llm.ollama_workers import OllamaHealthCheckWorker
@@ -333,10 +608,7 @@ class SettingsDialog(QDialog):
         if hasattr(self, "btn_ping_searxng"):
             self.btn_ping_searxng.setEnabled(False)
             self.btn_ping_searxng.setText("Pinging...")
-        self.lbl_searxng_status.setText(f"● Pinging {raw_url}...")
-        self.lbl_searxng_status.setStyleSheet(
-            "color: #f59e0b; font-size: 11px; font-family: monospace; font-weight: 700; border: none;"
-        )
+        self._set_searxng_status(f"● Pinging {raw_url}...", "warning")
 
         worker = SearxngPingWorker(searxng_manager, raw_url=raw_url, parent=self)
         self._searxng_ping_worker = worker
@@ -360,20 +632,14 @@ class SettingsDialog(QDialog):
             self.edit_searxng_url.setText(candidate.base_url)
             if self.toggle_searxng_enabled.isChecked():
                 searxng_manager._activate_candidate(candidate, persist=True)
-            self.lbl_searxng_status.setText(f"● Active: {candidate.base_url} ({latency_ms:.0f}ms)")
-            self.lbl_searxng_status.setStyleSheet(
-                "color: #10b981; font-size: 11px; font-family: monospace; font-weight: 700; border: none;"
-            )
+            self._set_searxng_status(f"● Active: {candidate.base_url} ({latency_ms:.0f}ms)", "success")
             notification_manager.notify(
                 title="SearXNG Online",
                 message=status_msg,
                 level="notify",
             )
         else:
-            self.lbl_searxng_status.setText(f"✕ Offline ({latency_ms:.0f}ms)")
-            self.lbl_searxng_status.setStyleSheet(
-                "color: #ef4444; font-size: 11px; font-family: monospace; font-weight: 700; border: none;"
-            )
+            self._set_searxng_status(f"✕ Offline ({latency_ms:.0f}ms)", "error")
             notification_manager.notify(
                 title="SearXNG Ping Failed",
                 message=status_msg,
@@ -383,8 +649,7 @@ class SettingsDialog(QDialog):
     def _scan_searxng_now(self) -> None:
         from core.searxng import searxng_manager
 
-        self.lbl_searxng_status.setText("Status: Scanning localhost & LAN...")
-        self.lbl_searxng_status.setStyleSheet("color: #f59e0b; font-size: 11px; font-family: monospace; border: none;")
+        self._set_searxng_status("Status: Scanning localhost & LAN...", "warning")
         searxng_manager.start_background_scan(force_prompt=True)
         notification_manager.notify(
             title="SearXNG Scan Started",
@@ -393,13 +658,13 @@ class SettingsDialog(QDialog):
         )
 
     def _test_quick_launch_dialog(self) -> None:
-        from core.quick_launch import quick_launch
+        from core.prompt_overlay import prompt_overlay
 
-        quick_launch.enqueue_dialog(
+        prompt_overlay.enqueue_dialog(
             question="Confirm sample action?",
             options=["yes", "no", "abort", "cancel"],
             callback=lambda ans: notification_manager.notify(
-                "Quick Launch Dialog Answered",
+                "Prompt Overlay Dialog Answered",
                 f"You selected: {ans}",
                 level="notify",
             ),
@@ -426,10 +691,7 @@ class SettingsDialog(QDialog):
                 first_id = ext_id
 
             row_frame: QFrame = QFrame()
-            row_frame.setStyleSheet(
-                "QFrame { background-color: rgba(255, 255, 255, 0.03); "
-                "border: 1px solid rgba(255, 255, 255, 0.06); border-radius: 6px; }"
-            )
+            row_frame.setObjectName("settingsListRow")
             r_layout: QHBoxLayout = QHBoxLayout(row_frame)
             r_layout.setContentsMargins(8, 6, 8, 6)
             r_layout.setSpacing(8)
@@ -444,12 +706,8 @@ class SettingsDialog(QDialog):
             btn_select: QPushButton = QPushButton(
                 f"{manifest.get('name', ext_id)}  ·  [{manifest.get('type', 'utility')}]"
             )
+            btn_select.setObjectName("extListSelectBtn")
             btn_select.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn_select.setStyleSheet(
-                "QPushButton { text-align: left; background: transparent; color: #f8fafc; "
-                "font-size: 12px; font-weight: 600; border: none; padding: 4px; }"
-                "QPushButton:hover { color: #38bdf8; }"
-            )
             btn_select.clicked.connect(lambda checked=False, eid=ext_id: self._inspect_extension(eid))
             r_layout.addWidget(btn_select, 1)
             self.ext_list_layout.addWidget(row_frame)
@@ -588,15 +846,13 @@ class SettingsDialog(QDialog):
         discovered: List[Dict[str, Any]] = mesh_manager.get_discovered_nodes()
         if not discovered:
             empty_d: QLabel = QLabel("No LAN devices discovered yet.\nClick 'Scan LAN' to probe local peers.")
+            empty_d.setObjectName("emptyItalicLabel")
             empty_d.setWordWrap(True)
-            empty_d.setStyleSheet("color: #64748b; font-size: 11px; font-style: italic; padding: 6px;")
             self.mesh_disc_layout.addWidget(empty_d)
         else:
             for node in discovered:
                 card: QFrame = QFrame()
-                card.setStyleSheet(
-                    "QFrame { background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.07); border-radius: 6px; }"
-                )
+                card.setObjectName("settingsListRow")
                 row: QHBoxLayout = QHBoxLayout(card)
                 row.setContentsMargins(8, 6, 8, 6)
                 row.setSpacing(6)
@@ -604,19 +860,20 @@ class SettingsDialog(QDialog):
                 col: QVBoxLayout = QVBoxLayout()
                 col.setSpacing(1)
                 n_lbl: QLabel = QLabel(str(node.get("hostname", "Ethorax-Peer")))
-                n_lbl.setStyleSheet("color: #f8fafc; font-size: 12px; font-weight: 600; border: none;")
+                n_lbl.setObjectName("listItemTitle")
                 col.addWidget(n_lbl)
                 sub_lbl: QLabel = QLabel(f"{node.get('ip')}:{node.get('port')} · {str(node.get('node_id', ''))[:8]}")
-                sub_lbl.setStyleSheet("color: #64748b; font-size: 10px; font-family: monospace; border: none;")
+                sub_lbl.setObjectName("listItemMonoMeta")
                 col.addWidget(sub_lbl)
                 row.addLayout(col, 1)
 
                 if node.get("paired"):
                     tag: QLabel = QLabel("Paired")
-                    tag.setStyleSheet("color: #10b981; font-size: 10px; font-weight: 700; border: none;")
+                    tag.setObjectName("statusSuccessLabel")
                     row.addWidget(tag)
                 else:
                     btn_pair: QPushButton = QPushButton("Pair")
+                    btn_pair.setObjectName("compactPrimaryBtn")
                     btn_pair.setFixedHeight(26)
                     btn_pair.clicked.connect(
                         lambda checked=False, ip=str(node["ip"]), port=int(node["port"]): self._open_mesh_pairing_dialog(
@@ -633,8 +890,8 @@ class SettingsDialog(QDialog):
         paired_peers: List[Dict[str, Any]] = mesh_manager.get_paired_peers()
         if not paired_peers:
             empty_p: QLabel = QLabel("No paired peers yet.\nClick 'Pair New Device' to establish an encrypted link.")
+            empty_p.setObjectName("emptyItalicLabel")
             empty_p.setWordWrap(True)
-            empty_p.setStyleSheet("color: #64748b; font-size: 11px; font-style: italic; padding: 6px;")
             self.mesh_paired_layout.addWidget(empty_p)
         else:
             for peer in paired_peers:
@@ -642,58 +899,44 @@ class SettingsDialog(QDialog):
                 dname: str = str(peer["display_name"])
                 is_online: bool = bool(peer["online"])
                 status_text: str = f"Online ({peer['ip']}:{peer['port']})" if is_online else "Offline"
-                status_color: str = "#10b981" if is_online else "#64748b"
 
                 p_card: QFrame = QFrame()
-                p_card.setStyleSheet(
-                    "QFrame { background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.08); border-radius: 6px; }"
-                )
+                p_card.setObjectName("settingsListRow")
                 p_vbox: QVBoxLayout = QVBoxLayout(p_card)
                 p_vbox.setContentsMargins(8, 6, 8, 6)
                 p_vbox.setSpacing(4)
 
                 top_r: QHBoxLayout = QHBoxLayout()
                 name_lbl: QLabel = QLabel(dname)
-                name_lbl.setStyleSheet("color: #f8fafc; font-size: 12px; font-weight: 700; border: none;")
+                name_lbl.setObjectName("listItemTitleBold")
                 top_r.addWidget(name_lbl, 1)
                 st_lbl: QLabel = QLabel(f"● {status_text}")
-                st_lbl.setStyleSheet(
-                    f"color: {status_color}; font-size: 10px; font-family: monospace; font-weight: 700; border: none;"
-                )
+                st_lbl.setObjectName("statusSuccessLabel" if is_online else "statusMutedLabel")
                 top_r.addWidget(st_lbl)
                 p_vbox.addLayout(top_r)
 
                 id_lbl: QLabel = QLabel(f"Node ID: {nid}")
-                id_lbl.setStyleSheet("color: #64748b; font-size: 9px; font-family: monospace; border: none;")
+                id_lbl.setObjectName("listItemMonoSmall")
                 p_vbox.addWidget(id_lbl)
 
                 btns_r: QHBoxLayout = QHBoxLayout()
                 btns_r.setSpacing(6)
-                compact_btn_qss: str = (
-                    "QPushButton { background-color: #1e293b; color: #cbd5e1; "
-                    "border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 5px; "
-                    "padding: 2px 10px; font-size: 11px; font-weight: 600; }"
-                    "QPushButton:hover { background-color: #334155; color: #ffffff; }"
-                )
 
                 btn_ren: QPushButton = QPushButton("Rename")
+                btn_ren.setObjectName("compactSecondaryBtn")
                 btn_ren.setFixedHeight(26)
-                btn_ren.setStyleSheet(compact_btn_qss)
                 btn_ren.clicked.connect(lambda checked=False, p_id=nid, cur=dname: self._rename_mesh_peer(p_id, cur))
                 btns_r.addWidget(btn_ren)
 
                 btn_ping: QPushButton = QPushButton("Test Ping")
+                btn_ping.setObjectName("compactSecondaryBtn")
                 btn_ping.setFixedHeight(26)
-                btn_ping.setStyleSheet(compact_btn_qss)
                 btn_ping.clicked.connect(lambda checked=False, p_id=nid, cur=dname: self._ping_mesh_peer(p_id, cur))
                 btns_r.addWidget(btn_ping)
 
                 btn_rm: QPushButton = QPushButton("Remove")
+                btn_rm.setObjectName("compactDangerBtn")
                 btn_rm.setFixedHeight(26)
-                btn_rm.setStyleSheet(
-                    "QPushButton { background: rgba(239, 68, 68, 0.22); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.4); border-radius: 5px; padding: 2px 10px; font-size: 11px; font-weight: 600; }"
-                    "QPushButton:hover { background: rgba(239, 68, 68, 0.45); color: #ffffff; }"
-                )
                 btn_rm.clicked.connect(lambda checked=False, p_id=nid: self._remove_mesh_peer(p_id))
                 btns_r.addWidget(btn_rm)
                 btns_r.addStretch()
@@ -755,6 +998,7 @@ class SettingsDialog(QDialog):
             self.tasks_table.setItem(row_idx, 4, QTableWidgetItem(str(task.get("next_run", "") or "—")))
 
             toggle_wrap: QWidget = QWidget()
+            toggle_wrap.setObjectName("settingsTransparentBody")
             tw_lay: QHBoxLayout = QHBoxLayout(toggle_wrap)
             tw_lay.setContentsMargins(6, 2, 6, 2)
             tw_lay.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -946,11 +1190,8 @@ class SettingsDialog(QDialog):
         log_lvl: str = str(settings.get("log_level", "DEBUG")).upper()
         self.combo_log_level.setCurrentText(log_lvl)
 
-        theme_id: str = str(settings.get("theme", "glassmorphic_dark"))
-        for idx in range(self.combo_theme.count()):
-            if self.combo_theme.itemData(idx) == theme_id:
-                self.combo_theme.setCurrentIndex(idx)
-                break
+        if hasattr(self, "theme_manager_tab"):
+            self.theme_manager_tab.refresh_themes(rescan=False)
 
         notif_style: str = str(settings.get("notification_style", "ethorax")).lower()
         for idx in range(self.combo_notif_style.count()):
@@ -990,7 +1231,7 @@ class SettingsDialog(QDialog):
         self.spin_debounce.setValue(int(settings.get("slm_debounce_ms", 150)))
         self.spin_tool_prune_interval.setValue(int(settings.get("tool_prune_interval", 3)))
         self.spin_react_max_steps.setValue(int(settings.get("react_max_steps", 6)))
-        self.spin_ql_max.setValue(int(settings.get("quick_launch_max_suggestions", 5)))
+        self.spin_ql_max.setValue(int(settings.get("prompt_overlay_max_suggestions", 5)))
         self.spin_splash_duration.setValue(int(settings.get("startup_splash_duration_ms", 1000)))
 
         self.toggle_searxng_enabled.setChecked(bool(settings.get("searxng_enabled", False)))
@@ -999,17 +1240,11 @@ class SettingsDialog(QDialog):
             from core.searxng import searxng_manager
 
             if searxng_manager.is_available():
-                self.lbl_searxng_status.setText(f"● Active: {searxng_manager.get_active_url()}")
-                self.lbl_searxng_status.setStyleSheet(
-                    "color: #10b981; font-size: 11px; font-family: monospace; font-weight: 700; border: none;"
-                )
+                self._set_searxng_status(f"● Active: {searxng_manager.get_active_url()}", "success")
             else:
-                self.lbl_searxng_status.setText("○ Inactive")
-                self.lbl_searxng_status.setStyleSheet(
-                    "color: #94a3b8; font-size: 11px; font-family: monospace; border: none;"
-                )
+                self._set_searxng_status("○ Inactive", "muted")
         except Exception:
-            self.lbl_searxng_status.setText("○ Inactive")
+            self._set_searxng_status("○ Inactive", "muted")
 
         self.spin_dr_max_iterations.setValue(int(settings.get("deep_research_max_iterations", 3)))
         self.spin_dr_queries_per_round.setValue(int(settings.get("deep_research_queries_per_round", 3)))
@@ -1045,7 +1280,6 @@ class SettingsDialog(QDialog):
         current["shortcut_prev_session"] = self.edit_shortcut_prev_session.text().strip() or "Ctrl+Shift+Tab"
         current["start_with_os"] = self.toggle_start_with_os.isChecked()
         current["log_level"] = self.combo_log_level.currentText().upper()
-        current["theme"] = str(self.combo_theme.currentData() or "glassmorphic_dark")
         current["notification_style"] = str(self.combo_notif_style.currentData() or "ethorax")
         current["new_chat_on_open"] = self.toggle_new_chat.isChecked()
         current["notification_sound_enabled"] = self.toggle_notif_sound.isChecked()
@@ -1060,7 +1294,7 @@ class SettingsDialog(QDialog):
         current["slm_debounce_ms"] = self.spin_debounce.value()
         current["tool_prune_interval"] = self.spin_tool_prune_interval.value()
         current["react_max_steps"] = self.spin_react_max_steps.value()
-        current["quick_launch_max_suggestions"] = self.spin_ql_max.value()
+        current["prompt_overlay_max_suggestions"] = self.spin_ql_max.value()
 
         searx_enabled: bool = self.toggle_searxng_enabled.isChecked()
         searx_url: str = self.edit_searxng_url.text().strip().rstrip("/")
@@ -1109,6 +1343,7 @@ class SettingsDialog(QDialog):
         elif not current["mesh_enabled"] and mesh_manager.is_running():
             mesh_manager.stop()
 
+        theme_manager.notify_theme_changed()
         settings_notifier.all_settings_reloaded.emit()
         self.settings_saved.emit()
         self.accept()

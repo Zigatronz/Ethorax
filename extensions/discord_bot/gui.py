@@ -16,11 +16,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 from core.notification import (
-    MODERN_SCROLLBAR_QSS,
     center_widget_on_cursor_screen,
     load_ethorax_icon,
     notification_manager,
 )
+from core.theme import build_base_qss, color_with_alpha, get_colors, theme_manager
 
 
 class DiscordBotWizardDialog(QDialog):
@@ -38,10 +38,13 @@ class DiscordBotWizardDialog(QDialog):
         self.resize(650, 540)
         self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
 
-        self._apply_styles()
+        self._status_state: str = "offline"
         self._init_ui()
+        self._apply_styles()
         self._load_values()
         self._refresh_status()
+
+        theme_manager.theme_changed.connect(self._apply_styles)
 
         # Lightweight UI-only status refresh timer active solely while this dialog is open
         self._status_timer: QTimer = QTimer(self)
@@ -55,80 +58,180 @@ class DiscordBotWizardDialog(QDialog):
 
     def closeEvent(self, event: Any) -> None:
         self._status_timer.stop()
+        try:
+            theme_manager.theme_changed.disconnect(self._apply_styles)
+        except Exception:
+            pass
         super().closeEvent(event)
 
-    def _apply_styles(self) -> None:
-        self.setStyleSheet(
-            """
-            QDialog {
-                background-color: #0f131d;
-                color: #e2e8f0;
-                font-family: 'Segoe UI', system-ui, sans-serif;
-                font-size: 13px;
-            }
-            QTabWidget::pane {
-                border: 1px solid rgba(255, 255, 255, 0.1);
-                border-radius: 10px;
-                background-color: rgba(15, 23, 42, 0.55);
-                padding: 8px;
-            }
-            QTabBar::tab {
-                background: rgba(30, 41, 59, 0.5);
-                color: #94a3b8;
-                padding: 8px 14px;
-                border-top-left-radius: 8px;
-                border-top-right-radius: 8px;
-                margin-right: 4px;
-                font-weight: 600;
-            }
-            QTabBar::tab:selected {
-                background: #0284c7;
-                color: #ffffff;
-            }
-            QLineEdit, QSpinBox, QListWidget {
-                background-color: #0b0d14;
-                color: #f8fafc;
-                border: 1px solid rgba(255, 255, 255, 0.14);
-                border-radius: 7px;
-                padding: 6px 10px;
-            }
-            QLineEdit:focus, QSpinBox:focus, QListWidget:focus {
-                border-color: #38bdf8;
-            }
-            QPushButton {
-                background-color: #1e293b;
-                color: #f8fafc;
-                border: 1px solid rgba(255, 255, 255, 0.12);
-                border-radius: 7px;
-                padding: 7px 14px;
-                font-weight: 600;
-            }
-            QPushButton:hover {
-                background-color: #334155;
-            }
-            QPushButton#primaryBtn {
-                background-color: #0284c7;
-                border-color: #38bdf8;
-                color: #ffffff;
-            }
-            QPushButton#primaryBtn:hover {
-                background-color: #0369a1;
-            }
-            QPushButton#dangerBtn {
-                background-color: rgba(239, 68, 68, 0.18);
-                border-color: rgba(239, 68, 68, 0.45);
-                color: #fca5a5;
-            }
-            QPushButton#dangerBtn:hover {
-                background-color: rgba(239, 68, 68, 0.3);
-            }
-            QCheckBox {
-                spacing: 8px;
-                color: #cbd5e1;
-            }
-            """
-            + MODERN_SCROLLBAR_QSS
+    def _apply_status_badge_style(self, colors: Optional[Dict[str, str]] = None) -> None:
+        if not hasattr(self, "lbl_status_badge"):
+            return
+        c: Dict[str, str] = colors if colors is not None else get_colors()
+        state: str = getattr(self, "_status_state", "offline")
+        if state == "online":
+            fg: str = c["success"]
+        elif state == "connecting":
+            fg = c["accent"]
+        else:
+            fg = c["text_muted"]
+        self.lbl_status_badge.setStyleSheet(
+            f"font-size: 15px; font-weight: 700; color: {fg}; background: transparent; border: none;"
         )
+
+    def _apply_styles(self, _theme_payload: Optional[Dict[str, Any]] = None) -> None:
+        c: Dict[str, str] = get_colors()
+        accent_border: str = color_with_alpha(c["accent"], 0.34)
+        extra_qss: str = f"""
+QWidget#discordTabPage {{
+    background: transparent;
+}}
+QTabWidget::pane {{
+    border: 1px solid {c["border"]};
+    border-radius: 10px;
+    background-color: {c["bg_card"]};
+    padding: 8px;
+}}
+QTabBar::tab {{
+    background: {c["bg_canvas"]};
+    color: {c["text_secondary"]};
+    padding: 8px 14px;
+    border-top-left-radius: 8px;
+    border-top-right-radius: 8px;
+    margin-right: 4px;
+    font-weight: 600;
+}}
+QTabBar::tab:hover {{
+    background: {c["bg_card"]};
+    color: {c["text_primary"]};
+}}
+QTabBar::tab:selected {{
+    background: {c["primary"]};
+    color: {c["on_primary"]};
+    border-bottom: none;
+}}
+QLineEdit, QSpinBox, QListWidget {{
+    border-radius: 7px;
+    padding: 6px 10px;
+}}
+QListWidget::item {{
+    padding: 4px 6px;
+    border-radius: 4px;
+}}
+QListWidget::item:selected {{
+    background-color: {c["accent_muted"]};
+    color: {c["text_primary"]};
+}}
+QListWidget::item:hover {{
+    background-color: {c["bg_elevated"]};
+}}
+QPushButton {{
+    background-color: {c["bg_elevated"]};
+    color: {c["text_primary"]};
+    border: 1px solid {c["border"]};
+    border-radius: 7px;
+    padding: 7px 14px;
+    font-weight: 600;
+}}
+QPushButton:hover {{
+    background-color: {c["bg_hover"]};
+    color: {c["text_primary"]};
+}}
+QPushButton#primaryBtn {{
+    background-color: {c["primary"]};
+    border: 1px solid {c["accent"]};
+    color: {c["on_primary"]};
+}}
+QPushButton#primaryBtn:hover {{
+    background-color: {c["primary_hover"]};
+}}
+QPushButton#primaryBtn:pressed {{
+    background-color: {c["primary_active"]};
+}}
+QPushButton#dangerBtn {{
+    background-color: {c["error_bg"]};
+    border: 1px solid {c["error_border"]};
+    color: {c["error"]};
+}}
+QPushButton#dangerBtn:hover {{
+    background-color: {c["error_fill"]};
+    color: {c["on_error"]};
+}}
+QCheckBox {{
+    spacing: 8px;
+    color: {c["text_secondary"]};
+    background: transparent;
+}}
+QCheckBox::indicator {{
+    width: 15px;
+    height: 15px;
+    border-radius: 4px;
+    border: 1px solid {c["border_strong"]};
+    background-color: {c["bg_input"]};
+}}
+QCheckBox::indicator:checked {{
+    background-color: {c["primary"]};
+    border: 1px solid {c["accent"]};
+}}
+QLabel#discordHeaderLabel {{
+    font-size: 16px;
+    font-weight: 700;
+    color: {c["accent"]};
+    border: none;
+}}
+QLabel#discordMutedLabel {{
+    color: {c["text_muted"]};
+    font-size: 12px;
+    border: none;
+}}
+QLabel#discordFieldTitle {{
+    font-weight: 600;
+    color: {c["text_primary"]};
+    border: none;
+}}
+QLabel#discordInfoBanner {{
+    background-color: {c["accent_muted"]};
+    border: 1px solid {accent_border};
+    border-radius: 8px;
+    padding: 8px 10px;
+    color: {c["text_secondary"]};
+    font-size: 11px;
+}}
+QLabel#discordAdminHeader {{
+    font-weight: 700;
+    color: {c["accent"]};
+    border: none;
+}}
+QLabel#discordMemberHeader {{
+    font-weight: 700;
+    color: {c["secondary_fg"]};
+    border: none;
+}}
+QFrame#discordStatusCard {{
+    background-color: {c["bg_canvas"]};
+    border: 1px solid {c["border"]};
+    border-radius: 10px;
+}}
+QLabel#discordStatusDetails {{
+    color: {c["text_secondary"]};
+    font-family: monospace;
+    font-size: 12px;
+    border: none;
+}}
+QLabel#discordStatusError {{
+    color: {c["error"]};
+    font-size: 11px;
+    border: none;
+}}
+QLabel#discordCmdsInfo {{
+    color: {c["text_muted"]};
+    font-size: 11px;
+    font-family: monospace;
+    border: none;
+}}
+"""
+        self.setStyleSheet(build_base_qss(colors=c, extra_qss=extra_qss))
+        self._apply_status_badge_style(c)
 
     def _init_ui(self) -> None:
         root_layout: QVBoxLayout = QVBoxLayout(self)
@@ -136,14 +239,14 @@ class DiscordBotWizardDialog(QDialog):
         root_layout.setSpacing(12)
 
         header_lbl: QLabel = QLabel("Discord Bot Setup Wizard")
-        header_lbl.setStyleSheet("font-size: 16px; font-weight: 700; color: #f8fafc;")
+        header_lbl.setObjectName("discordHeaderLabel")
         root_layout.addWidget(header_lbl)
 
         sub_lbl: QLabel = QLabel(
             "Configure your Discord Bot credentials, Admin/Member access control groups, and live bot controls."
         )
+        sub_lbl.setObjectName("discordMutedLabel")
         sub_lbl.setWordWrap(True)
-        sub_lbl.setStyleSheet("color: #94a3b8; font-size: 12px;")
         root_layout.addWidget(sub_lbl)
 
         self.tabs: QTabWidget = QTabWidget()
@@ -175,12 +278,13 @@ class DiscordBotWizardDialog(QDialog):
 
     def _build_step1_auth(self) -> QWidget:
         page: QWidget = QWidget()
+        page.setObjectName("discordTabPage")
         layout: QVBoxLayout = QVBoxLayout(page)
         layout.setContentsMargins(10, 10, 10, 10)
         layout.setSpacing(10)
 
         lbl_tok: QLabel = QLabel("Discord Bot Token")
-        lbl_tok.setStyleSheet("font-weight: 600; color: #e2e8f0;")
+        lbl_tok.setObjectName("discordFieldTitle")
         layout.addWidget(lbl_tok)
 
         token_row: QHBoxLayout = QHBoxLayout()
@@ -224,7 +328,7 @@ class DiscordBotWizardDialog(QDialog):
         layout.addWidget(self.chk_auto_start)
 
         lbl_channels: QLabel = QLabel("Allowed Channel IDs (optional — comma-separated; leave blank for all channels):")
-        lbl_channels.setStyleSheet("color: #94a3b8; font-size: 12px;")
+        lbl_channels.setObjectName("discordMutedLabel")
         layout.addWidget(lbl_channels)
 
         self.edit_channels: QLineEdit = QLineEdit()
@@ -236,6 +340,7 @@ class DiscordBotWizardDialog(QDialog):
 
     def _build_step2_rbac(self) -> QWidget:
         page: QWidget = QWidget()
+        page.setObjectName("discordTabPage")
         layout: QVBoxLayout = QVBoxLayout(page)
         layout.setContentsMargins(10, 10, 10, 10)
         layout.setSpacing(10)
@@ -244,11 +349,8 @@ class DiscordBotWizardDialog(QDialog):
             "Admins have full Chat + Tool Execution access. Members have Chat-only access (zero tools exposed). "
             "All other Discord users (Guests) receive an immediate Access Denied reply without calling Ollama."
         )
+        note_lbl.setObjectName("discordInfoBanner")
         note_lbl.setWordWrap(True)
-        note_lbl.setStyleSheet(
-            "background-color: rgba(56, 189, 248, 0.1); border: 1px solid rgba(56, 189, 248, 0.28); "
-            "border-radius: 8px; padding: 8px 10px; color: #cbd5e1; font-size: 11px;"
-        )
         layout.addWidget(note_lbl)
 
         cols_row: QHBoxLayout = QHBoxLayout()
@@ -258,7 +360,7 @@ class DiscordBotWizardDialog(QDialog):
         admin_col: QVBoxLayout = QVBoxLayout()
         admin_col.setSpacing(6)
         lbl_admin: QLabel = QLabel("Admins (Chat + Tools)")
-        lbl_admin.setStyleSheet("font-weight: 700; color: #38bdf8;")
+        lbl_admin.setObjectName("discordAdminHeader")
         admin_col.addWidget(lbl_admin)
 
         admin_add_row: QHBoxLayout = QHBoxLayout()
@@ -282,7 +384,7 @@ class DiscordBotWizardDialog(QDialog):
         member_col: QVBoxLayout = QVBoxLayout()
         member_col.setSpacing(6)
         lbl_member: QLabel = QLabel("Members (Chat Only)")
-        lbl_member.setStyleSheet("font-weight: 700; color: #10b981;")
+        lbl_member.setObjectName("discordMemberHeader")
         member_col.addWidget(lbl_member)
 
         member_add_row: QHBoxLayout = QHBoxLayout()
@@ -307,30 +409,28 @@ class DiscordBotWizardDialog(QDialog):
 
     def _build_step3_status(self) -> QWidget:
         page: QWidget = QWidget()
+        page.setObjectName("discordTabPage")
         layout: QVBoxLayout = QVBoxLayout(page)
         layout.setContentsMargins(10, 10, 10, 10)
         layout.setSpacing(12)
 
         card: QFrame = QFrame()
-        card.setStyleSheet(
-            "QFrame { background-color: #0b0d14; border: 1px solid rgba(255, 255, 255, 0.1); border-radius: 10px; }"
-        )
+        card.setObjectName("discordStatusCard")
         card_layout: QVBoxLayout = QVBoxLayout(card)
         card_layout.setContentsMargins(16, 14, 16, 14)
         card_layout.setSpacing(8)
 
         self.lbl_status_badge: QLabel = QLabel("Status: Offline")
-        self.lbl_status_badge.setStyleSheet("font-size: 15px; font-weight: 700; color: #94a3b8; border: none;")
         card_layout.addWidget(self.lbl_status_badge)
 
         self.lbl_status_details: QLabel = QLabel("Bot User: Not connected")
+        self.lbl_status_details.setObjectName("discordStatusDetails")
         self.lbl_status_details.setWordWrap(True)
-        self.lbl_status_details.setStyleSheet("color: #cbd5e1; font-family: monospace; font-size: 12px; border: none;")
         card_layout.addWidget(self.lbl_status_details)
 
         self.lbl_status_error: QLabel = QLabel("")
+        self.lbl_status_error.setObjectName("discordStatusError")
         self.lbl_status_error.setWordWrap(True)
-        self.lbl_status_error.setStyleSheet("color: #fca5a5; font-size: 11px; border: none;")
         card_layout.addWidget(self.lbl_status_error)
 
         layout.addWidget(card)
@@ -362,7 +462,7 @@ class DiscordBotWizardDialog(QDialog):
             "  • !tools — Lists all enabled Ethorax tools (Admin only)\n"
             "  • !run <tool_name> [json_args] — Executes an Ethorax tool directly (Admin only)"
         )
-        cmds_info.setStyleSheet("color: #94a3b8; font-size: 11px; font-family: monospace;")
+        cmds_info.setObjectName("discordCmdsInfo")
         layout.addWidget(cmds_info)
 
         layout.addStretch()
@@ -479,15 +579,14 @@ class DiscordBotWizardDialog(QDialog):
     def _refresh_status(self) -> None:
         st: Dict[str, Any] = self.bot_service.get_status()
         state: str = str(st.get("status", "offline")).lower()
-        if state == "online":
+        self._status_state = state if state in ("online", "connecting") else "offline"
+        if self._status_state == "online":
             self.lbl_status_badge.setText("● Status: Online")
-            self.lbl_status_badge.setStyleSheet("font-size: 15px; font-weight: 700; color: #10b981; border: none;")
-        elif state == "connecting":
+        elif self._status_state == "connecting":
             self.lbl_status_badge.setText("● Status: Connecting...")
-            self.lbl_status_badge.setStyleSheet("font-size: 15px; font-weight: 700; color: #38bdf8; border: none;")
         else:
             self.lbl_status_badge.setText("● Status: Offline")
-            self.lbl_status_badge.setStyleSheet("font-size: 15px; font-weight: 700; color: #94a3b8; border: none;")
+        self._apply_status_badge_style()
 
         lat_str: str = f"{st['latency_ms']} ms" if st.get("latency_ms") is not None else "N/A"
         self.lbl_status_details.setText(

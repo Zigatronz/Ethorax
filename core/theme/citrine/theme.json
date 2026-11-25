@@ -1,0 +1,11 @@
+{
+    "id": "citrine",
+    "name": "Citrine",
+    "author": "Zigatronz",
+    "description": "Radiant golden citrine paired with sunlit emerald-sage on dark olive onyx.",
+    "colors": {
+        "primary": "#D9B41E",
+        "secondary": "#47A86A",
+        "neutral": "#1B1912"
+    }
+}

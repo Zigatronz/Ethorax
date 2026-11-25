@@ -18,6 +18,7 @@ from core.ui.widgets import style_combobox_popup
 def build_extensions_tab(dlg: Any) -> QWidget:
     # Builds the Extensions Studio master-detail tab with comfortable right padding away from scrollbars
     widget: QWidget = QWidget()
+    widget.setObjectName("settingsTabPage")
     root_vbox: QVBoxLayout = QVBoxLayout(widget)
     root_vbox.setContentsMargins(6, 6, 12, 6)
     root_vbox.setSpacing(10)
@@ -49,12 +50,12 @@ def build_extensions_tab(dlg: Any) -> QWidget:
     split_hbox.setSpacing(14)
 
     left_scroll: QScrollArea = QScrollArea()
+    left_scroll.setObjectName("settingsInsetScroll")
     left_scroll.setWidgetResizable(True)
-    left_scroll.setStyleSheet("background: #0b0d14; border: 1px solid rgba(255,255,255,0.08); border-radius: 8px;")
-    left_scroll.viewport().setStyleSheet("background: #0b0d14; border: none;")
+    left_scroll.viewport().setObjectName("settingsInsetViewport")
 
     dlg.ext_list_container = QWidget()
-    dlg.ext_list_container.setStyleSheet("background: transparent;")
+    dlg.ext_list_container.setObjectName("settingsTransparentBody")
     dlg.ext_list_layout = QVBoxLayout(dlg.ext_list_container)
     dlg.ext_list_layout.setContentsMargins(8, 8, 16, 8)
     dlg.ext_list_layout.setSpacing(6)
@@ -63,20 +64,17 @@ def build_extensions_tab(dlg: Any) -> QWidget:
 
     dlg.detail_frame = QFrame()
     dlg.detail_frame.setObjectName("detailFrame")
-    dlg.detail_frame.setStyleSheet(
-        "QFrame#detailFrame { background-color: #0b0d14; border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 8px; }"
-    )
     detail_layout: QVBoxLayout = QVBoxLayout(dlg.detail_frame)
     detail_layout.setContentsMargins(14, 14, 14, 14)
     detail_layout.setSpacing(8)
 
     dlg.lbl_ext_title = QLabel("Select an extension")
-    dlg.lbl_ext_title.setStyleSheet("color: #38bdf8; font-size: 15px; font-weight: 700; border: none;")
+    dlg.lbl_ext_title.setObjectName("detailAccentTitle")
     detail_layout.addWidget(dlg.lbl_ext_title)
 
     dlg.lbl_ext_meta = QLabel("Click any extension on the left to inspect its manifest and tools.")
+    dlg.lbl_ext_meta.setObjectName("hintLabel")
     dlg.lbl_ext_meta.setWordWrap(True)
-    dlg.lbl_ext_meta.setStyleSheet("color: #94a3b8; font-size: 11px; border: none;")
     detail_layout.addWidget(dlg.lbl_ext_meta)
 
     cat_assign_row: QHBoxLayout = QHBoxLayout()
@@ -88,13 +86,11 @@ def build_extensions_tab(dlg: Any) -> QWidget:
     detail_layout.addLayout(cat_assign_row)
 
     lbl_tools_hdr: QLabel = QLabel("Available Tools in Extension:")
-    lbl_tools_hdr.setStyleSheet("color: #cbd5e1; font-size: 12px; font-weight: 600; border: none;")
+    lbl_tools_hdr.setObjectName("sectionSubHeader")
     detail_layout.addWidget(lbl_tools_hdr)
 
     dlg.list_ext_tools = QListWidget()
-    dlg.list_ext_tools.setStyleSheet(
-        "QListWidget { background: #10131c; border: 1px solid rgba(255,255,255,0.08); font-size: 11px; }"
-    )
+    dlg.list_ext_tools.setObjectName("extToolsList")
     detail_layout.addWidget(dlg.list_ext_tools, 1)
 
     folder_btn_row: QHBoxLayout = QHBoxLayout()

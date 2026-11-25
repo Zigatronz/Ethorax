@@ -130,8 +130,8 @@ Extensions can import directly from `core.*`:
    - Use atomic writes (write to `.tmp` then `Path.replace(...)`) for JSON state files.
    - If you store any path referencing files inside the Ethorax project root in JSON, strictly store **relative POSIX paths** (e.g., `userdata/extensions/<ext_id>/data.json`), never absolute paths.
 
-2. **Quick Launch Interactive User Prompts (`core.quick_launch`)**:
-   - **IMPORTANT:** Whenever an extension needs to ask the user a question, confirm an action (Yes/No), or let the user pick from options/autocomplete outside Chat UI, ALWAYS use Ethorax's **Quick Launch** overlay instead of `QMessageBox` or `input()`:
+2. **Prompt Overlay Interactive User Prompts (`core.quick_launch`)**:
+   - **IMPORTANT:** Whenever an extension needs to ask the user a question, confirm an action (Yes/No), or let the user pick from options/autocomplete outside Chat UI, ALWAYS use Ethorax's **Prompt Overlay** overlay instead of `QMessageBox` or `input()`:
    ```python
    from core.quick_launch import quick_launch
 
@@ -163,11 +163,29 @@ Extensions can import directly from `core.*`:
    - Valid `level` values: `"notify"`, `"warning"`, `"error"`.
    - Minimum notification duration in Ethorax is `5000` ms (5 seconds).
 
-5. **Active Theme, Icons, Screen Centering & Scrollbars (`core.notification`)**:
-   - `from core.notification import theme_manager, MODERN_SCROLLBAR_QSS, center_widget_on_cursor_screen, load_ethorax_icon`
-   - `theme: Dict[str, Any] = theme_manager.get_active_theme()`
-   - `colors: Dict[str, Any] = theme.get("colors", {})`
-   - `theme_manager.play_sound("notify" | "warning" | "error")` plays theme audio non-blockingly.
+5. **Algorithmic OKLCH Theme Engine (`core.theme`) & Window Helpers (`core.notification`)**:
+   - Ethorax uses an algorithmic perceptual **OKLCH + WCAG-accessible** theme engine in `core/theme.py` (every `theme.json` supplies only 3 seed colors: `primary`, `secondary`, and `neutral`, from which full `50..950` ramps and harmonized semantic ramps for `success`, `warning`, `error`, and `info` are generated automatically, with `Ethorax` as fallback).
+   - **One-line theming with live reload (Recommended for all extension GUIs):**
+   ```python
+   from core.theme import apply_theme, get_colors, get_color, get_ramp, color_with_alpha, build_scrollbar_qss, theme_manager
+   from core.notification import center_widget_on_cursor_screen, load_ethorax_icon
+
+   class MyExtensionDialog(QDialog):
+       def __init__(self, parent=None) -> None:
+           super().__init__(parent)
+           self.setWindowIcon(load_ethorax_icon())
+           # Applies active Ethorax QSS and auto-updates if the user switches themes
+           apply_theme(self)
+           # For custom styled widgets, query WCAG-verified semantic tokens:
+           colors = get_colors()
+           accent = get_color("accent")
+           soft_badge_bg = color_with_alpha(colors["secondary_fg"], 0.16)
+           success_500 = get_ramp("success").get("500", colors["success"])
+   ```
+   - Available semantic tokens in `get_colors()`: `bg_canvas`, `bg_surface`, `bg_card`, `bg_elevated`, `bg_hover`, `bg_overlay`, `bg_input`, `bg_input_focus`, `primary`, `primary_fg`, `primary_hover`, `on_primary`, `secondary`, `secondary_fg`, `secondary_hover`, `on_secondary`, `accent`, `accent_bright`, `accent_muted`, `border`, `border_subtle`, `border_strong`, `border_focus`, `text_primary`, `text_secondary`, `text_muted`, `text_disabled`, plus harmonized `success`/`warning`/`error`/`info` (each with `_fill`, `_hover`, `_bg`, `_border`, and `on_<role>`).
+   - Named button presets included automatically by `apply_theme(self)`: default primary `QPushButton`, `setObjectName("secondaryBtn")`, `setObjectName("successBtn")`, `setObjectName("dangerBtn")`, and card frames via `frame.setProperty("ethoraxCard", True)`.
+   - Connect custom paint/style refresh hooks to `theme_manager.theme_changed` when building custom-painted widgets.
+   - `theme_manager.play_sound("notify" | "warning" | "error")` plays theme audio non-blockingly (falling back to the default `Ethorax` theme sounds automatically).
    - Always call `self.setWindowIcon(load_ethorax_icon())` and `center_widget_on_cursor_screen(self)` inside `showEvent` for extension dialogs/windows.
 
 6. **Settings Access (`core.settings`)**:
@@ -193,7 +211,7 @@ If the extension includes a GUI window or dialog:
 1. Place UI classes (`QWidget` or `QDialog`) in `gui.py` and keep a module-level reference (`_window_instance: Optional[QDialog] = None`) in `main.py` so Python's garbage collector does not destroy non-modal windows when the tool call returns.
 2. Always use `PySide6` (`QtCore`, `QtGui`, `QtWidgets`) — never `PyQt5`, `PyQt6`, or `tkinter`.
 3. Never auto-hide or close extension windows on outside mouse clicks; allow clean dismissal via `Esc` or a Close button.
-4. Match Ethorax's dark glassmorphic palette (dark surface `#0f131d`, input `#0b0d14`, primary text `#f8fafc`, secondary `#94a3b8`, accent `#38bdf8`) and append `MODERN_SCROLLBAR_QSS` to scrollable views.
+4. **Never hardcode static hex palettes**: Call `apply_theme(self)` from `core.theme` on your root dialog/window and pull dynamic WCAG-accessible tokens via `get_colors()`, `get_color(...)`, `get_ramp(...)`, and `build_scrollbar_qss()` so your GUI automatically follows whichever theme the user selects (Ethorax, Ruby, Amber, Emerald, Obsidian, etc.).
 5. Never block the main Qt UI thread with network calls, Ollama calls, or heavy I/O — run background work in `QThread`, `QRunnable` (`QThreadPool`), or daemon `threading.Thread`, and emit Qt `Signal`s or `QTimer.singleShot(0, ...)` for UI updates.
 6. Clean up all background threads, timers, and open sockets inside `on_deactive()`.
 
@@ -215,4 +233,4 @@ Build an Ethorax extension with the following specifications:
 - **Extension Name:** `__DISPLAY_NAME__`
 - **Category:** `__CATEGORY__`
 - **Has GUI (`gui.py`):** [Yes / No]
-- **Functionality & Tools:** [DESCRIBE WHAT THE EXTENSION SHOULD DO, WHAT TOOLS THE AI SHOULD CALL, ANY QUICK LAUNCH PROMPTS, AND ANY UI ELEMENTS]
+- **Functionality & Tools:** [DESCRIBE WHAT THE EXTENSION SHOULD DO, WHAT TOOLS THE AI SHOULD CALL, ANY Prompt Overlay PROMPTS, AND ANY UI ELEMENTS]

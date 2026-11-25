@@ -1,0 +1,11 @@
+{
+    "id": "obsidian",
+    "name": "Obsidian",
+    "author": "Zigatronz",
+    "description": "Volcanic violet-amethyst highlight over ultra-dark obsidian glass.",
+    "colors": {
+        "primary": "#8B5CF6",
+        "secondary": "#38BDF8",
+        "neutral": "#111116"
+    }
+}

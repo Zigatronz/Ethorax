@@ -1,0 +1,11 @@
+{
+    "id": "azurite",
+    "name": "Azurite",
+    "author": "Zigatronz",
+    "description": "Rich mineral azurite indigo harmonized with malachite green on deep night slate.",
+    "colors": {
+        "primary": "#3B6EF5",
+        "secondary": "#1CA388",
+        "neutral": "#121626"
+    }
+}

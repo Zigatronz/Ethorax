@@ -85,8 +85,8 @@ def get_default_settings() -> Dict[str, Any]:
         "start_with_os": False,
         "log_level": "DEBUG",
         "new_chat_on_open": False,
-        "theme": "glassmorphic_dark",
-        "quick_launch_max_suggestions": 5,
+        "theme": "ethorax",
+        "prompt_overlay_max_suggestions": 5,
         "startup_splash_duration_ms": 1000,
         "notification_style": "ethorax",
         "notification_sound_enabled": True,
@@ -379,7 +379,7 @@ def update_setting(key: str, value: Any) -> Tuple[bool, str]:
         "log_level",
         "new_chat_on_open",
         "theme",
-        "quick_launch_max_suggestions",
+        "prompt_overlay_max_suggestions",
         "startup_splash_duration_ms",
         "notification_style",
         "notification_sound_enabled",
@@ -423,7 +423,7 @@ def update_setting(key: str, value: Any) -> Tuple[bool, str]:
             "slm_debounce_ms",
             "tool_prune_interval",
             "react_max_steps",
-            "quick_launch_max_suggestions",
+            "prompt_overlay_max_suggestions",
             "startup_splash_duration_ms",
             "chat_win_width",
             "chat_win_height",
@@ -493,10 +493,10 @@ def update_setting(key: str, value: Any) -> Tuple[bool, str]:
                 return False, "notification_style must be 'ethorax' or 'os'."
             normalized_val = style_str
         elif clean_key == "theme":
-            from core.notification import theme_manager
+            from core.theme import theme_manager
 
             themes = theme_manager.get_available_themes()
-            t_str: str = str(value).strip()
+            t_str: str = str(value).strip().lower()
             if t_str not in themes:
                 return False, f"Theme '{t_str}' not found. Available themes: {list(themes.keys())}"
             normalized_val = t_str
@@ -523,6 +523,12 @@ def update_setting(key: str, value: Any) -> Tuple[bool, str]:
         from core.mesh import mesh_manager
 
         mesh_manager.invalidate_identity_cache()
+
+    # Notify active theme subscribers if theme changed
+    if clean_key == "theme":
+        from core.theme import theme_manager
+
+        theme_manager.notify_theme_changed()
 
     # Broadcast change to any open SettingsDialog or ChatOverlayWindow
     settings_notifier.setting_changed.emit(clean_key, normalized_val)

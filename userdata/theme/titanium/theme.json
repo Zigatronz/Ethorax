@@ -1,0 +1,11 @@
+{
+    "id": "titanium",
+    "name": "Titanium",
+    "author": "Zigatronz",
+    "description": "Anodized aerospace titanium blue balanced with brushed warm alloy on dark slate.",
+    "colors": {
+        "primary": "#5B9BD5",
+        "secondary": "#A89F91",
+        "neutral": "#171A1F"
+    }
+}

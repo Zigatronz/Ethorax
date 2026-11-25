@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from core.theme import color_with_alpha, get_colors
 from core.ui.widgets import clear_layout
 
 
@@ -178,15 +179,6 @@ class ActiveToolsBar(QFrame):
         self.setObjectName("activeToolsBar")
         self.setMinimumWidth(0)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        self.setStyleSheet(
-            """
-            QFrame#activeToolsBar {
-                background-color: rgba(15, 23, 42, 0.52);
-                border: 1px solid rgba(56, 189, 248, 0.22);
-                border-radius: 8px;
-            }
-            """
-        )
 
         outer: QVBoxLayout = QVBoxLayout(self)
         outer.setContentsMargins(10, 5, 10, 5)
@@ -196,23 +188,6 @@ class ActiveToolsBar(QFrame):
         self.btn_toggle.setMinimumWidth(0)
         self.btn_toggle.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.btn_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_toggle.setStyleSheet(
-            """
-            QPushButton {
-                text-align: left;
-                background: transparent;
-                color: #7dd3fc;
-                font-size: 11px;
-                font-weight: 600;
-                font-family: monospace;
-                border: none;
-                padding: 1px 0;
-            }
-            QPushButton:hover {
-                color: #e0f2fe;
-            }
-            """
-        )
         self.btn_toggle.clicked.connect(self._toggle_expand)
         outer.addWidget(self.btn_toggle)
 
@@ -224,8 +199,38 @@ class ActiveToolsBar(QFrame):
         self.chips_layout.setSpacing(5)
         outer.addWidget(self.chips_container)
 
-        self._rebuild_chips()
+        self.refresh_theme()
         self._sync_header()
+
+    def refresh_theme(self) -> None:
+        c = get_colors()
+        self.setStyleSheet(
+            f"""
+            QFrame#activeToolsBar {{
+                background-color: {color_with_alpha(c['bg_card'], 0.72)};
+                border: 1px solid {color_with_alpha(c['accent'], 0.28)};
+                border-radius: 8px;
+            }}
+            """
+        )
+        self.btn_toggle.setStyleSheet(
+            f"""
+            QPushButton {{
+                text-align: left;
+                background: transparent;
+                color: {c['accent']};
+                font-size: 11px;
+                font-weight: 600;
+                font-family: monospace;
+                border: none;
+                padding: 1px 0;
+            }}
+            QPushButton:hover {{
+                color: {c['accent_bright']};
+            }}
+            """
+        )
+        self._rebuild_chips()
 
     @staticmethod
     def _normalize_tool_names(tool_names: List[str]) -> List[str]:
@@ -251,12 +256,13 @@ class ActiveToolsBar(QFrame):
             self.btn_toggle.setText(f"{arrow} Active Tools ({count})")
 
     def _build_chip_label(self, t_name: str, max_chip_w: int) -> QLabel:
+        c = get_colors()
         chip: QLabel = QLabel(t_name, self.chips_container)
         chip.setMaximumWidth(max(90, max_chip_w))
         chip.setToolTip(t_name)
         chip.setStyleSheet(
-            "background-color: rgba(14, 165, 233, 0.16); color: #7dd3fc; "
-            "border: 1px solid rgba(56, 189, 248, 0.35); border-radius: 5px; "
+            f"background-color: {c['accent_muted']}; color: {c['accent_bright']}; "
+            f"border: 1px solid {color_with_alpha(c['accent'], 0.36)}; border-radius: 5px; "
             "padding: 2px 7px; font-size: 10px; font-weight: 600; font-family: monospace;"
         )
         return chip
@@ -264,8 +270,11 @@ class ActiveToolsBar(QFrame):
     def _rebuild_chips(self) -> None:
         clear_layout(self.chips_layout)
         if not self._tool_names:
+            c = get_colors()
             empty_lbl: QLabel = QLabel("No tools injected for this turn.", self.chips_container)
-            empty_lbl.setStyleSheet("color: #64748b; font-size: 10px; font-style: italic; background: transparent;")
+            empty_lbl.setStyleSheet(
+                f"color: {c['text_muted']}; font-size: 10px; font-style: italic; background: transparent; border: none;"
+            )
             self.chips_layout.addWidget(empty_lbl)
             return
 
