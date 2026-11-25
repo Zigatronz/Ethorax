@@ -1,11 +1,12 @@
 from __future__ import annotations
 import json
 import re
+import subprocess
 import time
 import urllib.error
 import urllib.request
 from datetime import datetime
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set, Tuple
 from PySide6.QtCore import QObject, QThread, Signal
 from core.llm.attachments import to_ethorax_relative_path
 from core.llm.submodels import generate_session_title_via_slm
@@ -21,6 +22,292 @@ from core.ui.settings.config_store import (
 # Global pool of background threads to prevent premature C++ QThread destruction while running
 _ACTIVE_KEEP_ALIVE_THREADS: Set[QThread] = set()
 
+# Cached hardware VRAM (MB) and per-model native context lengths
+_DETECTED_VRAM_MB_CACHE: Optional[int] = None
+_MODEL_CONTEXT_CACHE: Dict[str, int] = {}
+
+
+def detect_gpu_vram_mb() -> int:
+    # Probes total NVIDIA GPU VRAM in MiB via nvidia-smi (cached for process lifetime; 0 on CPU-only hosts)
+    global _DETECTED_VRAM_MB_CACHE
+    if _DETECTED_VRAM_MB_CACHE is not None:
+        return _DETECTED_VRAM_MB_CACHE
+    try:
+        proc = subprocess.run(
+            ["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
+            capture_output=True,
+            text=True,
+            timeout=2.5,
+            check=False,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            vals: List[int] = []
+            for line in proc.stdout.strip().splitlines():
+                cleaned: str = line.strip()
+                if cleaned.isdigit():
+                    vals.append(int(cleaned))
+            if vals:
+                _DETECTED_VRAM_MB_CACHE = max(vals)
+                logger.info(f"[VRAM Guard] Detected GPU VRAM: {_DETECTED_VRAM_MB_CACHE} MiB")
+                return _DETECTED_VRAM_MB_CACHE
+    except Exception as exc:
+        logger.debug(f"[VRAM Guard] nvidia-smi unavailable or CPU-only host: {exc}")
+    _DETECTED_VRAM_MB_CACHE = 0
+    return 0
+
+
+def get_model_native_context_length(host: str, port: int, model_name: str) -> int:
+    # Queries Ollama /api/show once per model to read its native architecture context_length
+    clean_model: str = str(model_name or "").strip()
+    if not clean_model:
+        return 8192
+    cache_key: str = f"{host}:{port}:{clean_model}"
+    if cache_key in _MODEL_CONTEXT_CACHE:
+        return _MODEL_CONTEXT_CACHE[cache_key]
+
+    endpoint: str = f"http://{host}:{port}/api/show"
+    try:
+        raw_data: bytes = json.dumps({"name": clean_model}).encode("utf-8")
+        req = urllib.request.Request(
+            endpoint,
+            data=raw_data,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=4.0) as resp:
+            info: Dict[str, Any] = dict(json.loads(resp.read().decode("utf-8")))
+        model_info: Dict[str, Any] = dict(info.get("model_info") or {})
+        for k, v in model_info.items():
+            if str(k).endswith(".context_length") and isinstance(v, (int, float)) and int(v) >= 1024:
+                native_ctx: int = int(v)
+                _MODEL_CONTEXT_CACHE[cache_key] = native_ctx
+                return native_ctx
+    except Exception as exc:
+        logger.debug(f"[VRAM Guard] Could not query native context_length for '{clean_model}': {exc}")
+
+    _MODEL_CONTEXT_CACHE[cache_key] = 8192
+    return 8192
+
+
+def resolve_vram_aware_num_ctx(
+    host: str = "",
+    port: int = 0,
+    model_name: str = "",
+) -> int:
+    # Computes a safe Ollama num_ctx bounded by detected GPU VRAM and the model's native context limit
+    settings: Dict[str, Any] = load_settings()
+    eff_host: str = str(host or settings.get("ollama_host", "127.0.0.1")).strip() or "127.0.0.1"
+    eff_port: int = int(port or settings.get("ollama_port", 11434) or 11434)
+    eff_model: str = str(model_name or get_configured_main_model(settings)).strip()
+
+    vram_mb: int = detect_gpu_vram_mb()
+    if vram_mb <= 0:
+        hw_cap: int = 4096
+    elif vram_mb <= 6144:
+        hw_cap = 4096
+    elif vram_mb <= 9216:
+        hw_cap = 8192
+    elif vram_mb <= 13312:
+        hw_cap = 16384
+    else:
+        hw_cap = 32768
+
+    native_cap: int = get_model_native_context_length(eff_host, eff_port, eff_model) if eff_model else hw_cap
+    return max(2048, min(hw_cap, native_cap))
+
+
+def estimate_messages_tokens(
+    messages: List[Dict[str, Any]],
+    tools: Optional[List[Dict[str, Any]]] = None,
+) -> int:
+    # Fast character-based token estimator (~4 chars per token) for pre-send context budgeting
+    total_chars: int = 0
+    for msg in (messages or []):
+        total_chars += len(str(msg.get("content", ""))) + 24
+        if msg.get("tool_calls"):
+            try:
+                total_chars += len(json.dumps(msg["tool_calls"], ensure_ascii=False))
+            except Exception:
+                total_chars += 128
+    if tools:
+        try:
+            total_chars += len(json.dumps(tools, ensure_ascii=False))
+        except Exception:
+            total_chars += len(tools) * 200
+    return max(1, total_chars // 4)
+
+
+def trim_messages_to_context_budget(
+    messages: List[Dict[str, Any]],
+    tools: Optional[List[Dict[str, Any]]],
+    max_ctx: int,
+) -> Tuple[List[Dict[str, Any]], int]:
+    # Drops oldest non-system turns when estimated prompt tokens exceed 90% of hardware-safe num_ctx
+    budget: int = max(1024, int(max_ctx * 0.90))
+    working: List[Dict[str, Any]] = list(messages or [])
+    est: int = estimate_messages_tokens(working, tools)
+    if est <= budget or len(working) <= 2:
+        return working, est
+
+    trimmed_count: int = 0
+    while est > budget and len(working) > 2:
+        drop_idx: int = 1 if str(working[0].get("role", "")).lower() == "system" else 0
+        if drop_idx >= len(working) - 1:
+            break
+        working.pop(drop_idx)
+        trimmed_count += 1
+        est = estimate_messages_tokens(working, tools)
+
+    if trimmed_count > 0:
+        logger.info(
+            f"[VRAM Guard] Trimmed {trimmed_count} oldest message(s) to fit context budget "
+            f"(est={est} / max_ctx={max_ctx})."
+        )
+    return working, est
+
+# Cached hardware VRAM (MB) and per-model native context lengths
+_DETECTED_VRAM_MB_CACHE: Optional[int] = None
+_MODEL_CONTEXT_CACHE: Dict[str, int] = {}
+
+
+def detect_gpu_vram_mb() -> int:
+    # Probes total NVIDIA GPU VRAM in MiB via nvidia-smi (cached for process lifetime; 0 on CPU-only hosts)
+    global _DETECTED_VRAM_MB_CACHE
+    if _DETECTED_VRAM_MB_CACHE is not None:
+        return _DETECTED_VRAM_MB_CACHE
+    try:
+        proc = subprocess.run(
+            ["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
+            capture_output=True,
+            text=True,
+            timeout=2.5,
+            check=False,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            vals: List[int] = []
+            for line in proc.stdout.strip().splitlines():
+                cleaned: str = line.strip()
+                if cleaned.isdigit():
+                    vals.append(int(cleaned))
+            if vals:
+                _DETECTED_VRAM_MB_CACHE = max(vals)
+                logger.info(f"[VRAM Guard] Detected GPU VRAM: {_DETECTED_VRAM_MB_CACHE} MiB")
+                return _DETECTED_VRAM_MB_CACHE
+    except Exception as exc:
+        logger.debug(f"[VRAM Guard] nvidia-smi unavailable or CPU-only host: {exc}")
+    _DETECTED_VRAM_MB_CACHE = 0
+    return 0
+
+
+def get_model_native_context_length(host: str, port: int, model_name: str) -> int:
+    # Queries Ollama /api/show once per model to read its native architecture context_length
+    clean_model: str = str(model_name or "").strip()
+    if not clean_model:
+        return 8192
+    cache_key: str = f"{host}:{port}:{clean_model}"
+    if cache_key in _MODEL_CONTEXT_CACHE:
+        return _MODEL_CONTEXT_CACHE[cache_key]
+
+    endpoint: str = f"http://{host}:{port}/api/show"
+    try:
+        raw_data: bytes = json.dumps({"name": clean_model}).encode("utf-8")
+        req = urllib.request.Request(
+            endpoint,
+            data=raw_data,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=4.0) as resp:
+            info: Dict[str, Any] = dict(json.loads(resp.read().decode("utf-8")))
+        model_info: Dict[str, Any] = dict(info.get("model_info") or {})
+        for k, v in model_info.items():
+            if str(k).endswith(".context_length") and isinstance(v, (int, float)) and int(v) >= 1024:
+                native_ctx: int = int(v)
+                _MODEL_CONTEXT_CACHE[cache_key] = native_ctx
+                return native_ctx
+    except Exception as exc:
+        logger.debug(f"[VRAM Guard] Could not query native context_length for '{clean_model}': {exc}")
+
+    _MODEL_CONTEXT_CACHE[cache_key] = 8192
+    return 8192
+
+
+def resolve_vram_aware_num_ctx(
+    host: str = "",
+    port: int = 0,
+    model_name: str = "",
+) -> int:
+    # Computes a safe Ollama num_ctx bounded by detected GPU VRAM and the model's native context limit
+    settings: Dict[str, Any] = load_settings()
+    eff_host: str = str(host or settings.get("ollama_host", "127.0.0.1")).strip() or "127.0.0.1"
+    eff_port: int = int(port or settings.get("ollama_port", 11434) or 11434)
+    eff_model: str = str(model_name or get_configured_main_model(settings)).strip()
+
+    vram_mb: int = detect_gpu_vram_mb()
+    if vram_mb <= 0:
+        hw_cap: int = 4096
+    elif vram_mb <= 6144:
+        hw_cap = 4096
+    elif vram_mb <= 9216:
+        hw_cap = 8192
+    elif vram_mb <= 13312:
+        hw_cap = 16384
+    else:
+        hw_cap = 32768
+
+    native_cap: int = get_model_native_context_length(eff_host, eff_port, eff_model) if eff_model else hw_cap
+    return max(2048, min(hw_cap, native_cap))
+
+
+def estimate_messages_tokens(
+    messages: List[Dict[str, Any]],
+    tools: Optional[List[Dict[str, Any]]] = None,
+) -> int:
+    # Fast character-based token estimator (~4 chars per token) for pre-send context budgeting
+    total_chars: int = 0
+    for msg in (messages or []):
+        total_chars += len(str(msg.get("content", ""))) + 24
+        if msg.get("tool_calls"):
+            try:
+                total_chars += len(json.dumps(msg["tool_calls"], ensure_ascii=False))
+            except Exception:
+                total_chars += 128
+    if tools:
+        try:
+            total_chars += len(json.dumps(tools, ensure_ascii=False))
+        except Exception:
+            total_chars += len(tools) * 200
+    return max(1, total_chars // 4)
+
+
+def trim_messages_to_context_budget(
+    messages: List[Dict[str, Any]],
+    tools: Optional[List[Dict[str, Any]]],
+    max_ctx: int,
+) -> Tuple[List[Dict[str, Any]], int]:
+    # Drops oldest non-system turns when estimated prompt tokens exceed 90% of hardware-safe num_ctx
+    budget: int = max(1024, int(max_ctx * 0.90))
+    working: List[Dict[str, Any]] = list(messages or [])
+    est: int = estimate_messages_tokens(working, tools)
+    if est <= budget or len(working) <= 2:
+        return working, est
+
+    trimmed_count: int = 0
+    while est > budget and len(working) > 2:
+        drop_idx: int = 1 if str(working[0].get("role", "")).lower() == "system" else 0
+        if drop_idx >= len(working) - 1:
+            break
+        working.pop(drop_idx)
+        trimmed_count += 1
+        est = estimate_messages_tokens(working, tools)
+
+    if trimmed_count > 0:
+        logger.info(
+            f"[VRAM Guard] Trimmed {trimmed_count} oldest message(s) to fit context budget "
+            f"(est={est} / max_ctx={max_ctx})."
+        )
+    return working, est
+
 # Lean base system instruction template (tool-specific hints are appended only when matching tools are active)
 DEFAULT_SYSTEM_BASE_PROMPT: str = (
     "You are Ethorax, a desktop AI command launcher. "
@@ -35,6 +322,7 @@ def build_contextual_system_prompt(
     base_content: str,
     tools: Optional[List[Dict[str, Any]]] = None,
     now: Optional[datetime] = None,
+    web_search_grounded: bool = False,
 ) -> str:
     # Appends instructions only for tools actually present in the current turn's tool schemas
     active_names: Set[str] = {
@@ -74,6 +362,24 @@ def build_contextual_system_prompt(
     if "web_search" in active_names and "fetch_webpage" in active_names:
         hints.append(
             "Call 'fetch_webpage' ONLY on verified URLs returned by 'web_search' or explicitly given by the user when deeper page details are needed."
+        )
+    if web_search_grounded and "web_search" in active_names:
+        hints.append(
+            "AI Web Search Grounding Mode is ENABLED: For any factual, current, technical, product, or real-world question, "
+            "distill the user's prompt into clean, focused search keywords and call 'web_search' BEFORE answering "
+            "(skip web search only for pure greetings, trivial arithmetic, or local desktop/file commands). "
+            "When search snippets lack full details, call 'fetch_webpage' on 1 to 2 verified URLs returned by 'web_search'. "
+            "Ground your final Markdown answer strictly in the retrieved findings, include clickable [Source Title](URL) citations, "
+            "and never fabricate URLs."
+        )
+    if web_search_grounded and "web_search" in active_names:
+        hints.append(
+            "AI Web Search Grounding Mode is ENABLED: For any factual, current, technical, product, or real-world question, "
+            "distill the user's prompt into clean, focused search keywords and call 'web_search' BEFORE answering "
+            "(skip web search only for pure greetings, trivial arithmetic, or local desktop/file commands). "
+            "When search snippets lack full details, call 'fetch_webpage' on 1 to 2 verified URLs returned by 'web_search'. "
+            "Ground your final Markdown answer strictly in the retrieved findings, include clickable [Source Title](URL) citations, "
+            "and never fabricate URLs."
         )
     if any("weather" in t_name.lower() for t_name in active_names):
         hints.append(
@@ -422,6 +728,8 @@ class OllamaChatWorker(QThread):
     memory_injected: Signal = Signal(int, str)
     # Emits saved/merged memory payload when <ethorax_mem_commit> tail tag is processed
     memory_committed: Signal = Signal(dict)
+    # Emits (prompt_tokens, eval_tokens, max_ctx) from Ollama token accounting
+    token_usage_updated: Signal = Signal(int, int, int)
     # Emits failure details on network or timeout error
     request_failed: Signal = Signal(str)
 
@@ -434,6 +742,7 @@ class OllamaChatWorker(QThread):
         model_name: str,
         keep_alive: str = "10m",
         strict_tools_only: bool = False,
+        web_search_grounded: bool = False,
         parent: Optional[QObject] = None,
     ) -> None:
         super().__init__(parent)
@@ -448,6 +757,7 @@ class OllamaChatWorker(QThread):
         self.port: int = port
         self.model_name: str = model_name
         self.keep_alive: str = keep_alive
+        self.web_search_grounded: bool = bool(web_search_grounded)
         self._is_aborted: bool = False
         self._active_http_response: Any = None
         self.extra_tool_calls: List[Dict[str, Any]] = []
@@ -585,7 +895,11 @@ class OllamaChatWorker(QThread):
                         f"Assistant identity: Ethorax. Active user's name: {active_username} "
                         f"(never claim the user's name is Ethorax)."
                     )
-                content_str = build_contextual_system_prompt(content_str, tools=self.tools)
+                content_str = build_contextual_system_prompt(
+                    content_str,
+                    tools=self.tools,
+                    web_search_grounded=self.web_search_grounded,
+                )
             if role == "user":
                 last_user_prompt = content_str
             raw_paths = msg.get("image_paths")
@@ -629,7 +943,11 @@ class OllamaChatWorker(QThread):
                 0,
                 {
                     "role": "system",
-                    "content": build_contextual_system_prompt(build_default_system_prompt(), tools=self.tools),
+                    "content": build_contextual_system_prompt(
+                        build_default_system_prompt(),
+                        tools=self.tools,
+                        web_search_grounded=self.web_search_grounded,
+                    ),
                 },
             )
 
@@ -660,6 +978,19 @@ class OllamaChatWorker(QThread):
                 remainder: str = (sys_txt[:rule_start] + sys_txt[rule_end + 1 :]).strip()
                 clean_messages[0]["content"] = f"{remainder}\n\n{extracted_rule}"
 
+        resolved_num_ctx: int = resolve_vram_aware_num_ctx(
+            host=self.host,
+            port=self.port,
+            model_name=self.model_name,
+        )
+        clean_messages, est_prompt_tokens = trim_messages_to_context_budget(
+            clean_messages,
+            self.tools,
+            resolved_num_ctx,
+        )
+        if not self._is_aborted:
+            self.token_usage_updated.emit(est_prompt_tokens, 0, resolved_num_ctx)
+
         payload: Dict[str, Any] = {
             "model": self.model_name,
             "messages": clean_messages,
@@ -668,7 +999,7 @@ class OllamaChatWorker(QThread):
             "keep_alive": self.keep_alive,
             "options": {
                 "temperature": 0.2,
-                "num_ctx": 4096,
+                "num_ctx": resolved_num_ctx,
             },
         }
 
@@ -684,7 +1015,15 @@ class OllamaChatWorker(QThread):
                 return
 
             elapsed_ms: float = (time.time() - start_time) * 1000.0
-            logger.debug(f"Ollama chat response received in {elapsed_ms:.1f}ms")
+            prompt_eval_cnt: int = int(resp_json.get("prompt_eval_count", 0) or 0)
+            eval_cnt: int = int(resp_json.get("eval_count", 0) or 0)
+            reported_prompt: int = prompt_eval_cnt if prompt_eval_cnt > 0 else est_prompt_tokens
+            if not self._is_aborted:
+                self.token_usage_updated.emit(reported_prompt, eval_cnt, resolved_num_ctx)
+            logger.debug(
+                f"Ollama chat response received in {elapsed_ms:.1f}ms "
+                f"(tokens: prompt={reported_prompt}, eval={eval_cnt}, num_ctx={resolved_num_ctx})"
+            )
 
             message_obj: Dict[str, Any] = resp_json.get("message", {})
             raw_tool_calls: List[Dict[str, Any]] = list(message_obj.get("tool_calls", []) or [])

@@ -49,6 +49,9 @@ class ChatSessionManager:
             "updated_at": now_iso,
             "active_tools": [],
             "last_pruned_user_count": 0,
+            "web_search_mode": False,
+            "last_prompt_tokens": 0,
+            "last_max_ctx": 0,
             "messages": [
                 {
                     "role": "system",
@@ -80,6 +83,9 @@ class ChatSessionManager:
                 data: Dict[str, Any] = json.load(file_handle)
                 data.setdefault("active_tools", [])
                 data.setdefault("last_pruned_user_count", 0)
+                data.setdefault("web_search_mode", False)
+                data.setdefault("last_prompt_tokens", 0)
+                data.setdefault("last_max_ctx", 0)
                 self.active_session_id = clean_id
                 self.current_messages = data.get("messages", [])
                 logger.info(f"Loaded session '{clean_id}' ({len(self.current_messages)} messages)")
@@ -335,6 +341,9 @@ class ChatSessionManager:
             "branched_from": clean_src,
             "active_tools": list(src_data.get("active_tools", []) or []),
             "last_pruned_user_count": int(src_data.get("last_pruned_user_count", 0) or 0),
+            "web_search_mode": bool(src_data.get("web_search_mode", False)),
+            "last_prompt_tokens": int(src_data.get("last_prompt_tokens", 0) or 0),
+            "last_max_ctx": int(src_data.get("last_max_ctx", 0) or 0),
             "messages": branched_messages,
         }
         self.active_session_id = new_id
@@ -368,6 +377,28 @@ class ChatSessionManager:
             return True
         except Exception as exc:
             logger.error(f"Failed to update active_tools for session '{clean_id}': {exc}")
+            return False
+
+    def update_session_web_search_mode(
+        self,
+        session_id: str,
+        enabled: bool,
+    ) -> bool:
+        # Persists the AI Web Search (SearXNG) grounding toggle for the given session on disk
+        clean_id: str = str(session_id or "").strip()
+        if not clean_id:
+            return False
+        file_path: Path = HISTORY_DIR / f"{clean_id}.json"
+        if not file_path.is_file():
+            return False
+        try:
+            with open(file_path, "r", encoding="utf-8") as fh:
+                data: Dict[str, Any] = json.load(fh)
+            data["web_search_mode"] = bool(enabled)
+            self.save_session(data)
+            return True
+        except Exception as exc:
+            logger.error(f"Failed to update web_search_mode for session '{clean_id}': {exc}")
             return False
 
     def delete_session(self, session_id: str) -> bool:

@@ -751,7 +751,11 @@
                         },
                         "max_chars": {
                             "type": "integer",
-                            "description": "Optional character cap for extracted Markdown (default 6000)."
+                            "description": "Optional maximum output length in characters for extracted Markdown (default 4000, automatically capped to stay gentle on the active LLM context window)."
+                        },
+                        "max_length": {
+                            "type": "integer",
+                            "description": "Alias for max_chars: maximum output length in characters to return from the webpage."
                         }
                     },
                     "required": [

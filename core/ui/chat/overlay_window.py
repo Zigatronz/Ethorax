@@ -2,6 +2,7 @@ from __future__ import annotations
 import json
 import re
 import sys
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 from PySide6.QtCore import QEvent, QPoint, QSize, Qt, QThread, QTimer, Signal
@@ -33,6 +34,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from core.llm.ollama_workers import resolve_vram_aware_num_ctx
 from core.chat import (
     OllamaChatWorker,
     OllamaHealthCheckWorker,
@@ -162,6 +164,10 @@ class ChatOverlayWindow(QWidget):
         self._pending_images: List[Dict[str, Any]] = []
         self._pending_pdfs: List[Dict[str, Any]] = []
         self._deep_research_mode: bool = False
+        self._web_search_mode: bool = False
+        self._turn_start_ts: float = 0.0
+        self._last_prompt_tokens: int = 0
+        self._last_max_ctx: int = 0
         self._inline_status_widget: Optional[QFrame] = None
         self._active_ai_steps_card: Optional[AIStepsCard] = None
         self._active_tools_bar: Optional[ActiveToolsBar] = None
@@ -560,6 +566,15 @@ class ChatOverlayWindow(QWidget):
         self.combo_main_model.currentTextChanged.connect(self._on_main_model_combo_changed)
         header_box.addWidget(self.combo_main_model)
 
+        self.lbl_token_usage: QLabel = QLabel("0 / 4,096 tok (0%)")
+        self.lbl_token_usage.setToolTip("Tokens fed into Ollama vs. hardware/VRAM-safe context window")
+        self.lbl_token_usage.setStyleSheet(
+            "background-color: rgba(16, 185, 129, 0.14); color: #34d399; "
+            "border: 1px solid rgba(52, 211, 153, 0.35); border-radius: 6px; "
+            "padding: 3px 8px; font-size: 10px; font-weight: 700; font-family: monospace;"
+        )
+        header_box.addWidget(self.lbl_token_usage)
+
         self.btn_settings_quick: QPushButton = QPushButton("Settings")
         self.btn_settings_quick.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_settings_quick.setStyleSheet(
@@ -611,7 +626,7 @@ class ChatOverlayWindow(QWidget):
         self.btn_plus_menu.setFixedSize(42, 44)
         self.btn_plus_menu.setIconSize(QSize(18, 18))
         self.btn_plus_menu.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_plus_menu.setToolTip("Attach image, attach PDF, or toggle Deep Research mode")
+        self.btn_plus_menu.setToolTip("Attach image, attach PDF, or toggle AI Web Search / Deep Research")
         self._apply_plus_button_style()
         self.btn_plus_menu.clicked.connect(self._open_plus_menu)
         input_box.addWidget(self.btn_plus_menu, 0, Qt.AlignmentFlag.AlignBottom)
@@ -971,6 +986,7 @@ class ChatOverlayWindow(QWidget):
         self._session_active_tools = tool_extractor.expand_tool_groups(
             list(session_data.get("active_tools", []) or [])
         )
+        self._sync_web_search_mode_from_session(session_data)
         self._render_transcript(session_data)
 
         self._refresh_session_list()
@@ -1006,6 +1022,7 @@ class ChatOverlayWindow(QWidget):
         self._session_active_tools = tool_extractor.expand_tool_groups(
             list(session_data.get("active_tools", []) or [])
         )
+        self._sync_web_search_mode_from_session(session_data)
         logger.debug(
             f"Refreshed local Chat GUI view (session='{session_data.get('id', '')}', "
             f"messages={len(session_data.get('messages', []))}, active_tools={len(self._session_active_tools)})"
@@ -1035,6 +1052,7 @@ class ChatOverlayWindow(QWidget):
             self._session_active_tools = tool_extractor.expand_tool_groups(
                 list(fresh_session.get("active_tools", []) or [])
             )
+            self._sync_web_search_mode_from_session(fresh_session)
             self._render_transcript(fresh_session)
             self._refresh_session_list()
             self.input_field.clear()
@@ -1234,6 +1252,7 @@ class ChatOverlayWindow(QWidget):
         )
         self._clear_pending_attachments()
         self._set_deep_research_mode(False)
+        self._set_web_search_mode(False, persist=False)
         self.combo_main_model.setEnabled(False)
         self.on_searxng_status_changed(searxng_manager.is_available(), searxng_manager.get_active_url())
         self._update_machine_status_label("Syncing...")
@@ -1569,6 +1588,7 @@ class ChatOverlayWindow(QWidget):
             self._candidate_tool_names = []
             self._session_injected_memories = dict(session_data.get('injected_memories') or {})
             self._memory_candidates = []
+            self._sync_web_search_mode_from_session(session_data)
             self._render_transcript(session_data)
             self._refresh_session_list()
             self._update_tool_pills([])
@@ -1605,6 +1625,7 @@ class ChatOverlayWindow(QWidget):
         self._memory_candidates = []
         self._session_active_tools = []
         self._candidate_tool_names = []
+        self._sync_web_search_mode_from_session(new_data)
         self._render_transcript(new_data)
         self._refresh_session_list()
         self._update_tool_pills([])
@@ -1656,9 +1677,63 @@ class ChatOverlayWindow(QWidget):
                 continue
         self._user_bubbles = alive_user
 
+    @staticmethod
+    def _format_duration_label(duration_sec: float) -> str:
+        # Formats elapsed generation seconds into compact human text (e.g. 'took 4.2s' or 'took 1m 23s')
+        secs: float = max(0.0, float(duration_sec))
+        if secs < 60.0:
+            return f"took {secs:.1f}s"
+        total_int: int = int(round(secs))
+        mins: int = total_int // 60
+        rem_s: int = total_int % 60
+        if mins < 60:
+            return f"took {mins}m {rem_s}s"
+        hrs: int = mins // 60
+        rem_m: int = mins % 60
+        return f"took {hrs}h {rem_m}m {rem_s}s"
+
+    def _update_token_usage_label(self, prompt_tokens: int, eval_tokens: int, max_ctx: int) -> None:
+        # Renders live token usage vs. VRAM-aware max context with color-coded load thresholds
+        safe_max: int = max(1, int(max_ctx or 0))
+        used: int = max(0, int(prompt_tokens or 0))
+        self._last_prompt_tokens = used
+        self._last_max_ctx = safe_max
+        pct: int = min(999, int(round((used / safe_max) * 100.0)))
+
+        if pct >= 90:
+            fg, bg, bd = "#f87171", "rgba(239, 68, 68, 0.18)", "rgba(248, 113, 113, 0.45)"
+        elif pct >= 70:
+            fg, bg, bd = "#fbbf24", "rgba(245, 158, 11, 0.18)", "rgba(251, 191, 36, 0.45)"
+        else:
+            fg, bg, bd = "#34d399", "rgba(16, 185, 129, 0.14)", "rgba(52, 211, 153, 0.35)"
+
+        self.lbl_token_usage.setText(f"{used:,} / {safe_max:,} tok ({pct}%)")
+        extra_eval: str = f" | Last reply output: {eval_tokens:,} tok" if eval_tokens > 0 else ""
+        self.lbl_token_usage.setToolTip(
+            f"Context fed to Ollama: {used:,} / {safe_max:,} tokens ({pct}%){extra_eval}"
+        )
+        self.lbl_token_usage.setStyleSheet(
+            f"background-color: {bg}; color: {fg}; border: 1px solid {bd}; "
+            "border-radius: 6px; padding: 3px 8px; font-size: 10px; font-weight: 700; font-family: monospace;"
+        )
+
+    def _on_llm_token_usage_updated(self, prompt_tokens: int, eval_tokens: int, max_ctx: int) -> None:
+        if self._is_viewing_request_session():
+            self._update_token_usage_label(prompt_tokens, eval_tokens, max_ctx)
+        if not self._is_remote_mode() and self._active_request_session_id:
+            target_session = self._load_target_session_without_switching_view(self._active_request_session_id)
+            target_session["last_prompt_tokens"] = int(prompt_tokens)
+            target_session["last_max_ctx"] = int(max_ctx)
+            chat_session_manager.save_session(target_session)
+
     def _render_transcript(self, session_data: Dict[str, Any]) -> None:
         # Recursively clears previous widgets and renders clean messages in the Center Pane
         self.lbl_session_title.setText(session_data.get("title", "Conversation"))
+        saved_tok: int = int(session_data.get("last_prompt_tokens", 0) or 0)
+        saved_max: int = int(session_data.get("last_max_ctx", 0) or 0)
+        if saved_max <= 0:
+            saved_max = resolve_vram_aware_num_ctx()
+        self._update_token_usage_label(saved_tok, 0, saved_max)
         self._inline_status_widget = None
         self._active_ai_steps_card = None
         self._active_tools_bar = None
@@ -1731,6 +1806,8 @@ class ChatOverlayWindow(QWidget):
                 continue
 
             if role in ("user", "assistant", "system", "tool"):
+                raw_dur: Any = msg.get("duration_sec")
+                msg_dur: Optional[float] = float(raw_dur) if isinstance(raw_dur, (int, float)) else None
                 self._add_message_bubble(
                     role,
                     content,
@@ -1739,6 +1816,7 @@ class ChatOverlayWindow(QWidget):
                     image_paths=msg_image_paths,
                     pdf_paths=msg_pdf_paths,
                     msg_index=idx,
+                    duration_sec=msg_dur,
                 )
 
             if role == "user" and "active_tools" in msg:
@@ -1860,6 +1938,7 @@ class ChatOverlayWindow(QWidget):
             list(branched.get("active_tools", []) or [])
         )
         self._candidate_tool_names = []
+        self._sync_web_search_mode_from_session(branched)
         self._render_transcript(branched)
         self._refresh_session_list()
         self._update_tool_pills([])
@@ -1943,6 +2022,7 @@ class ChatOverlayWindow(QWidget):
         image_paths: Optional[List[str]] = None,
         pdf_paths: Optional[List[str]] = None,
         msg_index: Optional[int] = None,
+        duration_sec: Optional[float] = None,
     ) -> None:
         # Creates a styled message card with sender tags, clickable images, PDF badges, Markdown, and Branch action
         settings: Dict[str, Any] = load_settings()
@@ -2082,6 +2162,13 @@ class ChatOverlayWindow(QWidget):
                     res_img_row.addStretch()
                     msg_vbox.addLayout(res_img_row)
 
+            if duration_sec is not None and duration_sec > 0.0:
+                dur_lbl: QLabel = QLabel(self._format_duration_label(duration_sec))
+                dur_lbl.setStyleSheet(
+                    "color: #64748b; font-size: 10px; font-family: monospace; padding-left: 4px; background: transparent;"
+                )
+                msg_vbox.addWidget(dur_lbl)
+
             if msg_index is not None and not self._is_remote_mode():
                 action_row: QHBoxLayout = QHBoxLayout()
                 action_row.setContentsMargins(2, 2, 0, 0)
@@ -2136,6 +2223,21 @@ class ChatOverlayWindow(QWidget):
                 }
                 QPushButton:hover {
                     background-color: rgba(14, 165, 233, 0.42);
+                }
+                """
+            )
+        elif self._web_search_mode:
+            self.btn_plus_menu.setIcon(build_centered_plus_icon("#34d399", size=18))
+            self.btn_plus_menu.setStyleSheet(
+                """
+                QPushButton {
+                    background-color: rgba(16, 185, 129, 0.24);
+                    border: 1.5px solid #10b981;
+                    border-radius: 10px;
+                    padding: 0px;
+                }
+                QPushButton:hover {
+                    background-color: rgba(16, 185, 129, 0.38);
                 }
                 """
             )
@@ -2199,6 +2301,17 @@ class ChatOverlayWindow(QWidget):
         menu.addSeparator()
 
         can_research: bool = searxng_manager.is_available() and not self._is_remote_mode()
+        ws_label: str = (
+            "🌐  AI Web Search (SearXNG)"
+            if can_research
+            else "🌐  AI Web Search (SearXNG Unavailable)"
+        )
+        act_web_search: QAction = menu.addAction(ws_label)
+        act_web_search.setCheckable(True)
+        act_web_search.setChecked(self._web_search_mode and can_research)
+        act_web_search.setEnabled(can_research)
+        act_web_search.toggled.connect(self._set_web_search_mode)
+
         dr_label: str = (
             "🔬  Deep Research Mode"
             if can_research
@@ -2216,34 +2329,75 @@ class ChatOverlayWindow(QWidget):
         menu.exec(anchor)
 
     def on_searxng_status_changed(self, available: bool, active_url: str = "") -> None:
-        # Syncs Deep Research availability when SearXNG connects/disconnects or switching Remote mode
+        # Syncs AI Web Search and Deep Research availability when SearXNG connects/disconnects or switching Remote mode
         can_research: bool = bool(available) and not self._is_remote_mode()
         if not can_research and self._deep_research_mode:
             self._set_deep_research_mode(False)
+        if not can_research and self._web_search_mode:
+            self._set_web_search_mode(False, persist=False)
+            if not available and not self._is_remote_mode():
+                notification_manager.notify(
+                    title="AI Web Search Paused",
+                    message="SearXNG went offline. Reconnect SearXNG in Settings -> AI & Ollama to resume AI Web Search.",
+                    level="warning",
+                )
+        elif can_research and not self._web_search_mode and not self._deep_research_mode:
+            active_sess: Optional[Dict[str, Any]] = None
+            if chat_session_manager.active_session_id:
+                active_sess = chat_session_manager.load_session(chat_session_manager.active_session_id)
+            if active_sess and bool(active_sess.get("web_search_mode", False)):
+                self._set_web_search_mode(True, persist=False)
         if can_research and active_url:
             self.btn_plus_menu.setToolTip(
-                f"Attach image, attach PDF, or toggle Deep Research (SearXNG: {active_url})"
+                f"Attach image, attach PDF, or toggle AI Web Search / Deep Research (SearXNG: {active_url})"
             )
         else:
-            self.btn_plus_menu.setToolTip("Attach image, attach PDF, or toggle Deep Research mode")
+            self.btn_plus_menu.setToolTip("Attach image, attach PDF, or toggle AI Web Search / Deep Research")
         self._update_tool_pills(self._candidate_tool_names)
+
+    def _sync_web_search_mode_from_session(self, session_data: Dict[str, Any]) -> None:
+        # Restores session-persistent AI Web Search toggle without re-writing session JSON on disk
+        desired: bool = bool(session_data.get("web_search_mode", False))
+        self._set_web_search_mode(desired, persist=False)
+
+    def _refresh_input_placeholder(self) -> None:
+        # Keeps the prompt placeholder synchronized with Remote, Deep Research, and AI Web Search states
+        if self._deep_research_mode:
+            self.input_field.setPlaceholderText("Deep Research topic (SearXNG multi-step planner & web synthesis)...")
+        elif self._web_search_mode:
+            self.input_field.setPlaceholderText("AI Web Search active (SearXNG grounding — Shift+Enter for new line)...")
+        elif self._is_remote_mode():
+            self.input_field.setPlaceholderText(f"Remote command for {self._target_machine_name}...")
+        else:
+            self.input_field.setPlaceholderText("Ask AI, paste/drop an image or PDF (Shift+Enter for new line)...")
+
+    def _set_web_search_mode(self, enabled: bool, persist: bool = True) -> None:
+        # Toggles session-persistent SearXNG AI Web Search grounding and keeps it mutually exclusive with Deep Research
+        can_enable: bool = bool(enabled) and searxng_manager.is_available() and not self._is_remote_mode()
+        if can_enable and self._deep_research_mode:
+            self._deep_research_mode = False
+            if not self._is_processing:
+                self.btn_send.setText("Run")
+        self._web_search_mode = can_enable
+        if persist and not self._is_remote_mode() and chat_session_manager.active_session_id:
+            chat_session_manager.update_session_web_search_mode(
+                chat_session_manager.active_session_id,
+                can_enable,
+            )
+        self._apply_plus_button_style()
+        self._refresh_input_placeholder()
+        self._refresh_pending_attachments_bar()
 
     def _set_deep_research_mode(self, enabled: bool) -> None:
         # Updates Deep Research mode state, input prompt hint, and pending chip bar
         can_enable: bool = bool(enabled) and searxng_manager.is_available() and not self._is_remote_mode()
+        if can_enable and self._web_search_mode:
+            self._set_web_search_mode(False, persist=True)
         self._deep_research_mode = can_enable
         self._apply_plus_button_style()
-        if can_enable:
-            self.input_field.setPlaceholderText("Deep Research topic (SearXNG multi-step planner & web synthesis)...")
-            if not self._is_processing:
-                self.btn_send.setText("Research")
-        else:
-            if self._is_remote_mode():
-                self.input_field.setPlaceholderText(f"Remote command for {self._target_machine_name}...")
-            else:
-                self.input_field.setPlaceholderText("Ask AI, paste/drop an image or PDF (Shift+Enter for new line)...")
-            if not self._is_processing:
-                self.btn_send.setText("Run")
+        self._refresh_input_placeholder()
+        if not self._is_processing:
+            self.btn_send.setText("Research" if can_enable else "Run")
         self._refresh_pending_attachments_bar()
 
     def _ensure_vlm_configured(self) -> Optional[str]:
@@ -2360,11 +2514,41 @@ class ChatOverlayWindow(QWidget):
         # Renders active Deep Research chip, pending image thumbnails, and pending PDF badges
         clear_layout(self.pending_attachments_layout)
         has_anything: bool = bool(
-            self._deep_research_mode or self._pending_images or self._pending_pdfs
+            self._deep_research_mode
+            or self._web_search_mode
+            or self._pending_images
+            or self._pending_pdfs
         )
         if not has_anything:
             self.pending_attachments_bar.setVisible(False)
             return
+
+        if self._web_search_mode:
+            ws_chip: QFrame = QFrame()
+            ws_chip.setStyleSheet(
+                "QFrame { background-color: rgba(16, 185, 129, 0.20); "
+                "border: 1px solid #10b981; border-radius: 6px; }"
+            )
+            ws_row: QHBoxLayout = QHBoxLayout(ws_chip)
+            ws_row.setContentsMargins(7, 3, 5, 3)
+            ws_row.setSpacing(6)
+
+            ws_lbl: QLabel = QLabel("🌐 AI Web Search ON")
+            ws_lbl.setStyleSheet(
+                "color: #34d399; font-size: 10px; font-weight: 700; font-family: monospace; border: none;"
+            )
+            ws_row.addWidget(ws_lbl)
+
+            btn_ws_off: QPushButton = QPushButton("✕")
+            btn_ws_off.setFixedSize(16, 16)
+            btn_ws_off.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn_ws_off.setStyleSheet(
+                "QPushButton { background: transparent; color: #6ee7b7; border: none; font-size: 10px; font-weight: 700; }"
+                "QPushButton:hover { color: #ffffff; }"
+            )
+            btn_ws_off.clicked.connect(lambda: self._set_web_search_mode(False))
+            ws_row.addWidget(btn_ws_off)
+            self.pending_attachments_layout.addWidget(ws_chip)
 
         if self._deep_research_mode:
             dr_chip: QFrame = QFrame()
@@ -3210,6 +3394,7 @@ class ChatOverlayWindow(QWidget):
         if self._is_processing:
             return
         self._user_stop_requested = False
+        self._turn_start_ts = time.perf_counter()
 
         user_text: str = self.input_field.text().strip()
         has_images: bool = len(self._pending_images) > 0
@@ -3435,6 +3620,10 @@ class ChatOverlayWindow(QWidget):
             return
 
         steps_snapshot: List[Dict[str, str]] = self._finalize_active_ai_steps(auto_collapse=True)
+        elapsed_sec: Optional[float] = None
+        if self._turn_start_ts > 0.0:
+            elapsed_sec = round(max(0.0, time.perf_counter() - self._turn_start_ts), 2)
+            self._turn_start_ts = 0.0
 
         report_md: str = str(
             result.get("report_markdown") or result.get("report", "")
@@ -3452,6 +3641,8 @@ class ChatOverlayWindow(QWidget):
             "model": used_model,
             "content": report_md,
         }
+        if elapsed_sec is not None:
+            assistant_record["duration_sec"] = elapsed_sec
         if res_image_paths:
             assistant_record["image_paths"] = res_image_paths
         if steps_snapshot:
@@ -3468,6 +3659,7 @@ class ChatOverlayWindow(QWidget):
                 model_name=used_model,
                 image_paths=res_image_paths,
                 msg_index=saved_idx,
+                duration_sec=elapsed_sec,
             )
         self._maybe_auto_rename_session_after_first_reply(target_session)
 
@@ -3507,6 +3699,16 @@ class ChatOverlayWindow(QWidget):
             merged_raw_tools.append("analyze_image")
         if session_has_pdfs and "read_pdf" not in merged_raw_tools:
             merged_raw_tools.append("read_pdf")
+
+        web_search_grounded: bool = bool(
+            self._web_search_mode
+            and searxng_manager.is_available()
+            and not self._is_remote_mode()
+        )
+        if web_search_grounded:
+            for ws_tool in ("web_search", "fetch_webpage"):
+                if ws_tool not in merged_raw_tools:
+                    merged_raw_tools.append(ws_tool)
 
         effective_tools: List[str] = tool_extractor.expand_tool_groups(merged_raw_tools)
         active_session["active_tools"] = list(effective_tools)
@@ -3579,6 +3781,7 @@ class ChatOverlayWindow(QWidget):
             host=str(settings.get("ollama_host", "127.0.0.1")),
             port=int(settings.get("ollama_port", 11434)),
             model_name=selected_model,
+            web_search_grounded=web_search_grounded,
             parent=None,
         )
         self._register_worker(worker)
@@ -3586,6 +3789,7 @@ class ChatOverlayWindow(QWidget):
         worker.token_streamed.connect(self._on_llm_token_streamed)
         worker.thinking_extracted.connect(self._on_llm_thinking_extracted)
         worker.memory_injected.connect(self._on_llm_memory_injected)
+        worker.token_usage_updated.connect(self._on_llm_token_usage_updated)
         worker.response_ready.connect(self._on_llm_response)
         worker.tool_call_requested.connect(self._on_tool_call_requested)
         worker.request_failed.connect(self._on_chat_failed)
@@ -3684,6 +3888,43 @@ class ChatOverlayWindow(QWidget):
 
         self._scroll_transcript_to_bottom(force=False)
 
+    @staticmethod
+    def _should_enforce_web_search_for_prompt(prompt_low: str) -> bool:
+        # Skips forced web search for trivial greetings, short acknowledgements, or simple arithmetic
+        cleaned: str = re.sub(r"[^a-z0-9\s+\-*/=()]", " ", str(prompt_low or "").lower()).strip()
+        cleaned = re.sub(r"\s+", " ", cleaned)
+        if len(cleaned) < 4:
+            return False
+        trivial_exact: Set[str] = {
+            "hi",
+            "hey",
+            "hello",
+            "yo",
+            "sup",
+            "thanks",
+            "thank you",
+            "thx",
+            "ok",
+            "okay",
+            "cool",
+            "nice",
+            "great",
+            "bye",
+            "goodbye",
+            "good morning",
+            "good afternoon",
+            "good evening",
+            "good night",
+            "test",
+            "testing",
+            "ping",
+        }
+        if cleaned in trivial_exact:
+            return False
+        if re.fullmatch(r"[0-9\s+\-*/().=]+", cleaned):
+            return False
+        return True
+
     def _maybe_continue_incomplete_react_turn(self, _draft_reply: str) -> bool:
         # Forces unfulfilled multi-step tool requirements (e.g. analyze_image -> web_search) using isolated tool schemas & user-turn nudge
         if self._react_nudge_count >= 1:
@@ -3747,6 +3988,23 @@ class ChatOverlayWindow(QWidget):
                 "Call the 'web_search' tool now using the account name, handle, or subject identified in the image "
                 "(for example, searching the handle/username and keywords from the user's question)."
             )
+        # Case 3: AI Web Search Grounding mode is ON, but model answered from memory without calling web_search
+        elif (
+            self._web_search_mode
+            and searxng_manager.is_available()
+            and not self._is_remote_mode()
+            and "web_search" in available_names
+            and "web_search" not in self._executed_tools_in_turn
+            and not self._executed_tools_in_turn
+            and self._should_enforce_web_search_for_prompt(prompt_low)
+        ):
+            missing_tool = "web_search"
+            step_detail = "AI Web Search mode is active; enforcing SearXNG 'web_search' lookup before answering."
+            nudge_user_msg = (
+                "AI Web Search mode is enabled. Do not answer from memory alone — call the 'web_search' tool right now "
+                "using concise, high-signal search keywords distilled from the user's prompt so you can give an accurate, "
+                "source-grounded answer."
+            )
 
         if not missing_tool:
             return False
@@ -3788,6 +4046,7 @@ class ChatOverlayWindow(QWidget):
         worker.token_streamed.connect(self._on_llm_token_streamed)
         worker.thinking_extracted.connect(self._on_llm_thinking_extracted)
         worker.memory_injected.connect(self._on_llm_memory_injected)
+        worker.token_usage_updated.connect(self._on_llm_token_usage_updated)
         worker.response_ready.connect(self._on_llm_response)
         worker.tool_call_requested.connect(self._on_tool_call_requested)
         worker.request_failed.connect(self._on_chat_failed)
@@ -3805,6 +4064,11 @@ class ChatOverlayWindow(QWidget):
         self._is_processing = False
         self._set_send_button_running(False)
         self._set_inline_processing_status("")
+
+        elapsed_sec: Optional[float] = None
+        if self._turn_start_ts > 0.0:
+            elapsed_sec = round(max(0.0, time.perf_counter() - self._turn_start_ts), 2)
+            self._turn_start_ts = 0.0
 
         steps_snapshot: List[Dict[str, str]] = self._finalize_active_ai_steps(auto_collapse=True)
         assistant_image_paths: List[str] = self._collect_response_images(text)
@@ -3829,6 +4093,8 @@ class ChatOverlayWindow(QWidget):
             "model": used_model,
             "content": text,
         }
+        if elapsed_sec is not None:
+            assistant_record["duration_sec"] = elapsed_sec
         if assistant_image_paths:
             assistant_record["image_paths"] = assistant_image_paths
         if steps_snapshot:
@@ -3845,6 +4111,7 @@ class ChatOverlayWindow(QWidget):
                 model_name=used_model,
                 image_paths=assistant_image_paths,
                 msg_index=saved_idx,
+                duration_sec=elapsed_sec,
             )
         self._maybe_auto_rename_session_after_first_reply(target_session)
         self._maybe_schedule_tool_pruning(target_session)
@@ -4057,12 +4324,18 @@ class ChatOverlayWindow(QWidget):
             )
             next_messages.append({"role": "system", "content": recovery_hint})
 
+        web_search_grounded: bool = bool(
+            self._web_search_mode
+            and searxng_manager.is_available()
+            and not self._is_remote_mode()
+        )
         worker = OllamaChatWorker(
             messages=next_messages,
             tools=remaining_schemas,
             host=str(settings.get("ollama_host", "127.0.0.1")),
             port=int(settings.get("ollama_port", 11434)),
             model_name=selected_model,
+            web_search_grounded=web_search_grounded,
             parent=None,
         )
         self._register_worker(worker)
@@ -4070,6 +4343,7 @@ class ChatOverlayWindow(QWidget):
         worker.token_streamed.connect(self._on_llm_token_streamed)
         worker.thinking_extracted.connect(self._on_llm_thinking_extracted)
         worker.memory_injected.connect(self._on_llm_memory_injected)
+        worker.token_usage_updated.connect(self._on_llm_token_usage_updated)
         worker.response_ready.connect(self._on_llm_response)
         worker.tool_call_requested.connect(self._on_tool_call_requested)
         worker.request_failed.connect(self._on_chat_failed)
@@ -4209,7 +4483,20 @@ class ChatOverlayWindow(QWidget):
         processed_user_count: int,
     ) -> None:
         # Persists pruned active_tools to disk and refreshes Right Pane pills if still on that session
-        clean_remaining: List[str] = tool_extractor.expand_tool_groups(list(remaining_tools or []))
+        preserved_raw: List[str] = list(remaining_tools or [])
+        keep_web_mode: bool = (
+            not self._is_remote_mode()
+            and chat_session_manager.active_session_id == session_id
+            and self._web_search_mode
+        )
+        if not keep_web_mode and not self._is_remote_mode():
+            disk_sess: Optional[Dict[str, Any]] = self._load_target_session_without_switching_view(session_id)
+            keep_web_mode = bool(disk_sess and disk_sess.get("web_search_mode", False))
+        if keep_web_mode and searxng_manager.is_available():
+            for ws_tool in ("web_search", "fetch_webpage"):
+                if ws_tool not in preserved_raw:
+                    preserved_raw.append(ws_tool)
+        clean_remaining: List[str] = tool_extractor.expand_tool_groups(preserved_raw)
         chat_session_manager.update_session_active_tools(
             session_id=session_id,
             active_tools=clean_remaining,

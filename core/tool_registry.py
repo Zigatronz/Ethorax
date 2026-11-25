@@ -953,14 +953,24 @@ def _handle_search_web_images(
 @register_core_tool("fetch_webpage", ui_bound=False)
 def _handle_fetch_webpage(arguments: Dict[str, Any], _context: Optional[Dict[str, Any]]) -> Tuple[Dict[str, Any], bool]:
     from core.deep_research import fetch_webpage_markdown
+    from core.llm.ollama_workers import resolve_vram_aware_num_ctx
 
     target_url: str = str(arguments.get("url", "")).strip()
     if target_url and not target_url.lower().startswith(("http://", "https://")) and target_url.lower().startswith("www."):
         target_url = f"https://{target_url}"
+
+    # Cap webpage output relative to active VRAM-aware context budget (~25% of num_ctx in chars)
+    active_ctx: int = resolve_vram_aware_num_ctx()
+    vram_safe_cap: int = max(2000, min(16000, int(active_ctx)))
+    default_cap: int = min(4000, vram_safe_cap)
+    raw_limit: Any = arguments.get("max_chars")
+    if raw_limit is None:
+        raw_limit = arguments.get("max_length")
     try:
-        max_chars: int = max(500, min(20000, int(arguments.get("max_chars", 7500))))
+        requested_chars: int = int(raw_limit) if raw_limit is not None else default_cap
+        max_chars: int = max(500, min(vram_safe_cap, requested_chars))
     except Exception:
-        max_chars = 7500
+        max_chars = default_cap
     return fetch_webpage_markdown(target_url, max_chars=max_chars), True
 
 
