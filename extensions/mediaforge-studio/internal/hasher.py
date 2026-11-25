@@ -39,8 +39,10 @@ except ImportError as exc:
 
 try:
     import rawpy
+    _ = rawpy.imread
     HAS_RAWPY = True
-except ImportError:
+except (ImportError, ValueError, RuntimeError, AttributeError) as exc:
+    _ = exc
     rawpy = None
     HAS_RAWPY = False
 

@@ -109,6 +109,13 @@ const api = {
     }
     return { status: 'success', data_url: `/api/image?path=${encodeURIComponent(path)}` };
   },
+  async getEthoraxTheme() {
+    if (isPyWebView() && window.pywebview.api.get_ethorax_theme) {
+      return window.pywebview.api.get_ethorax_theme();
+    }
+    const res = await fetch('/api/theme');
+    return res.json();
+  },
   async getSettings() {
     if (isPyWebView()) return window.pywebview.api.get_settings();
     const res = await fetch('/api/settings');
@@ -291,6 +298,79 @@ function escapeHtml(str) {
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
+}
+
+function applyEthoraxThemePayload(payload) {
+  if (!payload || typeof payload !== 'object') return;
+  const root = document.documentElement;
+  if (root) {
+    if (payload.mode) root.dataset.themeMode = String(payload.mode);
+    if (payload.id) root.dataset.themeId = String(payload.id);
+  }
+  const cssText = typeof payload.css === 'string' ? payload.css : '';
+  if (cssText) {
+    const target = document.head || root;
+    if (target) {
+      let el = document.getElementById('ethorax-theme-override');
+      if (!el) {
+        el = document.createElement('style');
+        el.id = 'ethorax-theme-override';
+        target.appendChild(el);
+      }
+      el.textContent = cssText;
+    }
+    return;
+  }
+  const colors = payload.colors || {};
+  if (!root || !colors || typeof colors !== 'object') return;
+  const map = {
+    '--bg-canvas': colors.bg_canvas,
+    '--bg-sidebar': colors.bg_surface,
+    '--bg-surface': colors.bg_surface,
+    '--bg-card': colors.bg_card,
+    '--bg-elevated': colors.bg_elevated,
+    '--bg-hover': colors.bg_hover,
+    '--bg-input': colors.bg_input || colors.bg_canvas,
+    '--bg-well': colors.bg_canvas,
+    '--bg-overlay': colors.bg_overlay || colors.bg_surface,
+    '--border-hairline': colors.border,
+    '--border-control': colors.border_strong || colors.border,
+    '--border-subtle': colors.border_subtle || colors.border,
+    '--text-primary': colors.text_primary,
+    '--text-secondary': colors.text_secondary,
+    '--text-muted': colors.text_muted,
+    '--text-dim': colors.text_disabled || colors.text_muted,
+    '--accent-cobalt': colors.primary,
+    '--accent-cobalt-hover': colors.primary_hover,
+    '--accent-bright': colors.accent_bright || colors.accent,
+    '--accent-muted': colors.accent_muted,
+    '--on-primary': colors.on_primary,
+    '--accent-emerald': colors.success,
+    '--accent-emerald-bg': colors.success_bg,
+    '--accent-emerald-border': colors.success_border,
+    '--accent-crimson': colors.error_fill || colors.error,
+    '--accent-crimson-hover': colors.error_hover || colors.error,
+    '--accent-crimson-fg': colors.error,
+    '--accent-crimson-bg': colors.error_bg,
+    '--accent-crimson-border': colors.error_border,
+    '--on-danger': colors.on_error,
+    '--accent-amber': colors.warning,
+    '--accent-amber-bg': colors.warning_bg,
+    '--accent-amber-border': colors.warning_border,
+    '--accent-sky': colors.accent,
+  };
+  Object.entries(map).forEach(([varName, val]) => {
+    if (val) root.style.setProperty(varName, String(val));
+  });
+}
+
+async function syncEthoraxTheme() {
+  try {
+    const theme = await api.getEthoraxTheme();
+    applyEthoraxThemePayload(theme);
+  } catch (_err) {
+    // Keep current stylesheet defaults when theme API is unavailable
+  }
 }
 
 // --- Left Sidebar Tasks Manager (Supports Progress & Indeterminate Tasks, Max 4 Visible Rows + Scrollbar) ---
@@ -488,8 +568,8 @@ function showInlineViewError(message, level = 'error') {
     }
   }
   const isWarn = level === 'warning';
-  banner.style.borderColor = isWarn ? 'rgba(210, 153, 34, 0.55)' : 'rgba(248, 81, 73, 0.55)';
-  banner.style.background = isWarn ? 'rgba(210, 153, 34, 0.12)' : 'rgba(218, 54, 51, 0.14)';
+  banner.style.borderColor = isWarn ? 'var(--accent-amber-border)' : 'var(--accent-crimson-border)';
+  banner.style.background = isWarn ? 'var(--accent-amber-bg)' : 'var(--accent-crimson-bg)';
   banner.innerHTML = `
     <span class="${isWarn ? 'amber' : 'crimson'}" style="font-weight:500;">${escapeHtml(message)}</span>
     <button type="button" class="btn-icon" aria-label="Dismiss error">&times;</button>
@@ -576,6 +656,11 @@ const elToastStack = document.getElementById('toast-stack');
 
 window.handleBackendUpdate = function (data) {
   const payload = typeof data === 'string' ? JSON.parse(data) : data;
+
+  if (payload.type === 'theme_refresh') {
+    applyEthoraxThemePayload(payload.theme || payload);
+    return;
+  }
 
   if (payload.type === 'undo_completed') {
     const undoRes = payload.result || {};
@@ -943,7 +1028,7 @@ async function executeBenchmark() {
           <span class="mono emerald">${r.optimized.total_ms} ms</span>
         </div>
         <div class="bar-track"><div class="bar-fill-opt" style="width:${Math.max(2, (r.optimized.total_ms / maxMs) * 100)}%"></div></div>
-        <div class="mono" style="font-size:11px;color:#8b949e;display:grid;gap:4px;">
+        <div class="mono" style="font-size:11px;color:var(--text-muted);display:grid;gap:4px;">
           <div>1. DB Lookup: <span class="crimson">${r.legacy.db_lookup_ms}ms</span> &rarr; <span class="emerald">${r.optimized.db_lookup_ms}ms</span></div>
           <div>2. BK-Tree Match: <span class="crimson">${r.legacy.comparison_ms}ms</span> &rarr; <span class="emerald">${r.optimized.comparison_ms}ms</span></div>
           <div>3. Page 1 Hydration: <span class="crimson">${r.legacy.page_thumb_ms}ms</span> &rarr; <span class="emerald">${r.optimized.page_thumb_ms}ms</span></div>
@@ -951,12 +1036,12 @@ async function executeBenchmark() {
       </div>
       <div class="bench-box">
         <strong style="font-size:13px;display:block;margin-bottom:10px;">SQLite EXPLAIN QUERY PLAN</strong>
-        <div style="font-size:11px;color:#f85149;margin-bottom:4px;">Legacy Unindexed Scan:</div>
-        <div class="mono" style="font-size:11px;background:#161b22;padding:8px;border-radius:4px;border:1px solid #262c36;margin-bottom:10px;">
+        <div style="font-size:11px;color:var(--accent-crimson-fg);margin-bottom:4px;">Legacy Unindexed Scan:</div>
+        <div class="mono" style="font-size:11px;background:var(--bg-card);padding:8px;border-radius:4px;border:1px solid var(--border-hairline);margin-bottom:10px;">
           ${escapeHtml((r.query_plans.legacyPlan || []).join('\n'))}
         </div>
-        <div style="font-size:11px;color:#3fb950;margin-bottom:4px;">Optimized Index Seek:</div>
-        <div class="mono" style="font-size:11px;background:#161b22;padding:8px;border-radius:4px;border:1px solid #262c36;">
+        <div style="font-size:11px;color:var(--accent-emerald);margin-bottom:4px;">Optimized Index Seek:</div>
+        <div class="mono" style="font-size:11px;background:var(--bg-card);padding:8px;border-radius:4px;border:1px solid var(--border-hairline);">
           ${escapeHtml((r.query_plans.optimizedPlan || []).join('\n'))}
         </div>
       </div>
@@ -1883,7 +1968,7 @@ async function executeToJpgConversion(items) {
           : `<span class="amber">+${Math.abs(r.saved_pct)}%</span>`;
         return `
         <div class="mp4-result-card">
-          ${r.preview_data_url ? `<img src="${r.preview_data_url}" alt="${escapeHtml(r.output_name)}" style="width:54px;height:54px;object-fit:contain;background:#0b0e13;border-radius:4px;border:1px solid #262c36;" />` : ''}
+          ${r.preview_data_url ? `<img src="${r.preview_data_url}" alt="${escapeHtml(r.output_name)}" style="width:54px;height:54px;object-fit:contain;background:var(--bg-well);border-radius:4px;border:1px solid var(--border-hairline);" />` : ''}
           <div style="min-width:0;flex:1;">
             <div class="file-title">
               <span class="emerald">Converted (${r.quality}% JPG):</span> ${escapeHtml(r.output_name)}
@@ -3087,7 +3172,7 @@ function openDirInspector(fullPath) {
   document.getElementById('dir-tree').innerHTML = parts
     .map((seg, idx) => {
       const isLast = idx === parts.length - 1;
-      return `<div style="padding-left: ${idx * 14}px; color: ${isLast ? '#ffffff' : '#8b949e'}; font-weight: ${
+      return `<div style="padding-left: ${idx * 14}px; color: ${isLast ? 'var(--text-primary)' : 'var(--text-muted)'}; font-weight: ${
         isLast ? '600' : '400'
       };">${escapeHtml(seg)}</div>`;
     })
@@ -3109,6 +3194,7 @@ async function initApp() {
   const [settings, initialTasks] = await Promise.all([
     api.getSettings(),
     api.getTasks().catch(() => []),
+    syncEthoraxTheme(),
   ]);
   applySettingsToUi(settings);
   backendTasks = Array.isArray(initialTasks) ? initialTasks : [];
@@ -3119,6 +3205,7 @@ async function initApp() {
     document.querySelectorAll('.pywebview-only').forEach((btn) => {
       btn.style.display = 'inline-block';
     });
+    syncEthoraxTheme();
   };
 
   if (isPyWebView()) {
@@ -3133,7 +3220,7 @@ async function initApp() {
 
   refreshTrashView();
 
-  // Support deep-linking a specific tab (e.g. from Ethorax via app.pyw --tab qr-tools)
+  // Support deep-linking a specific tab (e.g. from Ethorax via internal/gui.py --tab qr-tools)
   try {
     const params = new URLSearchParams(window.location.search);
     const reqTab = params.get('tab');

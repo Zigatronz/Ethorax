@@ -13,8 +13,9 @@ import threading
 import time
 import traceback
 import urllib.parse
+import webbrowser
 
-EXT_ROOT: Path = Path(__file__).resolve().parent
+EXT_ROOT: Path = Path(__file__).resolve().parent.parent
 ETHORAX_ROOT: Path = EXT_ROOT.parent.parent
 if str(EXT_ROOT) not in sys.path:
     sys.path.insert(0, str(EXT_ROOT))
@@ -28,6 +29,223 @@ from internal.utils import open_file_externally, reveal_file_in_explorer
 
 BROWSER_SAFE_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".jpe", ".jfif", ".webp", ".gif", ".bmp", ".svg", ".avif"}
 _STDOUT_NOTIFY_LOCK = threading.Lock()
+
+
+def _default_ethorax_colors() -> dict:
+    return {
+        "bg_canvas": "#0B0F17",
+        "bg_surface": "#111722",
+        "bg_card": "#182132",
+        "bg_elevated": "#212D42",
+        "bg_hover": "#2B3A54",
+        "bg_overlay": "rgba(17, 23, 34, 0.95)",
+        "bg_input": "#0B0F17",
+        "primary": "#2589E5",
+        "primary_hover": "#1D72C2",
+        "on_primary": "#FFFFFF",
+        "secondary": "#18A56B",
+        "accent": "#4DA3F5",
+        "accent_bright": "#79BCFA",
+        "accent_muted": "rgba(77, 163, 245, 0.16)",
+        "border": "rgba(226, 232, 240, 0.13)",
+        "border_subtle": "rgba(226, 232, 240, 0.07)",
+        "border_strong": "rgba(226, 232, 240, 0.24)",
+        "text_primary": "#F1F5F9",
+        "text_secondary": "#CBD5E1",
+        "text_muted": "#94A3B8",
+        "text_disabled": "#64748B",
+        "success": "#34D399",
+        "success_bg": "rgba(52, 211, 153, 0.16)",
+        "success_border": "rgba(52, 211, 153, 0.42)",
+        "warning": "#FBBF24",
+        "warning_bg": "rgba(251, 191, 36, 0.16)",
+        "warning_border": "rgba(251, 191, 36, 0.42)",
+        "error": "#F87171",
+        "error_fill": "#DC2626",
+        "error_hover": "#B91C1C",
+        "error_bg": "rgba(248, 113, 113, 0.16)",
+        "error_border": "rgba(248, 113, 113, 0.42)",
+        "on_error": "#FFFFFF",
+    }
+
+
+def build_ethorax_theme_css(colors: dict, mode: str = "dark") -> str:
+    # Maps Ethorax OKLCH semantic tokens onto every MediaForge Studio CSS custom property
+    defaults = _default_ethorax_colors()
+    c = {**defaults, **(colors or {})}
+    clean_mode = "light" if str(mode or "dark").strip().lower() == "light" else "dark"
+
+    bg_canvas = c["bg_canvas"]
+    bg_surface = c["bg_surface"]
+    bg_card = c["bg_card"]
+    bg_elevated = c["bg_elevated"]
+    bg_hover = c["bg_hover"]
+    bg_input = c["bg_input"]
+    bg_overlay = c["bg_overlay"]
+    border_hairline = c["border"]
+    border_control = c["border_strong"]
+    border_subtle = c["border_subtle"]
+    text_primary = c["text_primary"]
+    text_secondary = c["text_secondary"]
+    text_muted = c["text_muted"]
+    text_dim = c["text_disabled"]
+    primary = c["primary"]
+    primary_hover = c["primary_hover"]
+    on_primary = c["on_primary"]
+    accent = c["accent"]
+    accent_bright = c["accent_bright"]
+    accent_muted = c["accent_muted"]
+    success = c["success"]
+    success_bg = c["success_bg"]
+    success_border = c["success_border"]
+    warning = c["warning"]
+    warning_bg = c["warning_bg"]
+    warning_border = c["warning_border"]
+    error_fg = c["error"]
+    error_fill = c["error_fill"]
+    error_hover = c["error_hover"]
+    error_bg = c["error_bg"]
+    error_border = c["error_border"]
+    on_error = c["on_error"]
+
+    return (
+        ":root {"
+        f"color-scheme: {clean_mode};"
+        f"--ethorax-bg-canvas: {bg_canvas};"
+        f"--ethorax-bg-surface: {bg_surface};"
+        f"--ethorax-bg-card: {bg_card};"
+        f"--ethorax-bg-elevated: {bg_elevated};"
+        f"--ethorax-bg-hover: {bg_hover};"
+        f"--ethorax-accent: {accent};"
+        f"--ethorax-primary: {primary};"
+        f"--ethorax-primary-hover: {primary_hover};"
+        f"--ethorax-on-primary: {on_primary};"
+        f"--ethorax-text: {text_primary};"
+        f"--ethorax-text-muted: {text_muted};"
+        f"--ethorax-border: {border_hairline};"
+        f"--bg-canvas: {bg_canvas};"
+        f"--bg-sidebar: {bg_surface};"
+        f"--bg-surface: {bg_surface};"
+        f"--bg-card: {bg_card};"
+        f"--bg-elevated: {bg_elevated};"
+        f"--bg-hover: {bg_hover};"
+        f"--bg-input: {bg_input};"
+        f"--bg-well: {bg_canvas};"
+        f"--bg-overlay: {bg_overlay};"
+        f"--border-hairline: {border_hairline};"
+        f"--border-control: {border_control};"
+        f"--border-subtle: {border_subtle};"
+        f"--text-primary: {text_primary};"
+        f"--text-secondary: {text_secondary};"
+        f"--text-muted: {text_muted};"
+        f"--text-dim: {text_dim};"
+        f"--accent-cobalt: {primary};"
+        f"--accent-cobalt-hover: {primary_hover};"
+        f"--accent-bright: {accent_bright};"
+        f"--accent-muted: {accent_muted};"
+        f"--on-primary: {on_primary};"
+        f"--accent-emerald: {success};"
+        f"--accent-emerald-bg: {success_bg};"
+        f"--accent-emerald-border: {success_border};"
+        f"--accent-crimson: {error_fill};"
+        f"--accent-crimson-hover: {error_hover};"
+        f"--accent-crimson-fg: {error_fg};"
+        f"--accent-crimson-bg: {error_bg};"
+        f"--accent-crimson-border: {error_border};"
+        f"--on-danger: {on_error};"
+        f"--accent-amber: {warning};"
+        f"--accent-amber-bg: {warning_bg};"
+        f"--accent-amber-border: {warning_border};"
+        f"--accent-sky: {accent};"
+        f"--bg: {bg_canvas};"
+        f"--bg-primary: {bg_canvas};"
+        f"--bg-secondary: {bg_surface};"
+        f"--surface: {bg_surface};"
+        f"--card: {bg_card};"
+        f"--card-bg: {bg_card};"
+        f"--panel-bg: {bg_surface};"
+        f"--sidebar-bg: {bg_surface};"
+        f"--primary: {primary};"
+        f"--primary-hover: {primary_hover};"
+        f"--accent: {accent};"
+        f"--accent-hover: {primary_hover};"
+        f"--border: {border_hairline};"
+        f"--border-color: {border_hairline};"
+        f"--text: {text_primary};"
+        f"--success: {success};"
+        f"--warning: {warning};"
+        f"--danger: {error_fg};"
+        f"--error: {error_fg};"
+        "}"
+        f"html, body {{ background-color: {bg_canvas} !important; color: {text_primary} !important; }}"
+    )
+
+
+def get_ethorax_theme_payload(override: dict | None = None) -> dict:
+    # Reads the active Ethorax OKLCH theme palette dynamically for web/pywebview styling
+    if isinstance(override, dict) and isinstance(override.get("colors"), dict):
+        colors = dict(override.get("colors", {}))
+        mode = str(override.get("mode", "dark"))
+        return {
+            "status": "success",
+            "id": str(override.get("id", "ethorax")),
+            "name": str(override.get("name", "Ethorax")),
+            "mode": mode,
+            "colors": colors,
+            "css": build_ethorax_theme_css(colors, mode=mode),
+        }
+    try:
+        from core.theme import theme_manager
+
+        theme_manager.scan_themes()
+        theme = theme_manager.get_active_theme()
+        colors = dict(theme.get("colors", {}))
+        mode = str(theme.get("mode", "dark"))
+        return {
+            "status": "success",
+            "id": str(theme.get("id", "ethorax")),
+            "name": str(theme.get("name", "Ethorax")),
+            "mode": mode,
+            "colors": colors,
+            "css": build_ethorax_theme_css(colors, mode=mode),
+        }
+    except Exception:
+        colors = _default_ethorax_colors()
+        return {
+            "status": "fallback",
+            "id": "ethorax",
+            "name": "Ethorax",
+            "mode": "dark",
+            "colors": colors,
+            "css": build_ethorax_theme_css(colors, mode="dark"),
+        }
+
+
+def apply_ethorax_theme_to_webview(win, theme_payload: dict | None = None) -> None:
+    if win is None:
+        return
+    try:
+        payload = get_ethorax_theme_payload(override=theme_payload)
+        css_text = str(payload.get("css") or build_ethorax_theme_css(payload.get("colors", {}), mode=str(payload.get("mode", "dark"))))
+        mode_str = str(payload.get("mode", "dark"))
+        theme_id = str(payload.get("id", "ethorax"))
+        js_code = (
+            "(function(){"
+            f"var css={json.dumps(css_text)};"
+            f"var mode={json.dumps(mode_str)};"
+            f"var tid={json.dumps(theme_id)};"
+            "var root=document.documentElement;"
+            "if(root){root.dataset.themeMode=mode;root.dataset.themeId=tid;}"
+            "var target=document.head||root;"
+            "if(!target){return;}"
+            "var el=document.getElementById('ethorax-theme-override');"
+            "if(!el){el=document.createElement('style');el.id='ethorax-theme-override';target.appendChild(el);}"
+            "el.textContent=css;"
+            "})();"
+        )
+        win.evaluate_js(js_code)
+    except Exception:
+        return
 
 
 def emit_ethorax_notification(
@@ -243,6 +461,9 @@ class PyWebViewApi:
     def delete_all_permanent(self):
         return self._manager.delete_all_permanent()
 
+    def get_ethorax_theme(self):
+        return get_ethorax_theme_payload()
+
     def get_settings(self):
         return self._manager.get_settings()
 
@@ -381,7 +602,7 @@ class PyWebViewApi:
 
 
 def create_http_handler(manager):
-    web_root = Path(__file__).resolve().parent.joinpath("web").resolve()
+    web_root = EXT_ROOT.joinpath("web").resolve()
     sse_clients = set()
     sse_lock = threading.Lock()
 
@@ -432,6 +653,10 @@ def create_http_handler(manager):
 
             if route == "/api/tasks":
                 self._send_json({"tasks": manager.get_active_tasks()})
+                return
+
+            if route == "/api/theme":
+                self._send_json(get_ethorax_theme_payload())
                 return
 
             if route == "/api/settings":
@@ -562,6 +787,23 @@ def create_http_handler(manager):
 
             mime, _ = mimetypes.guess_type(str(candidate))
             content = candidate.read_bytes()
+            if candidate.name == "index.html":
+                try:
+                    html_str = content.decode("utf-8")
+                    theme_payload = get_ethorax_theme_payload()
+                    theme_css = str(
+                        theme_payload.get("css")
+                        or build_ethorax_theme_css(
+                            theme_payload.get("colors", {}),
+                            mode=str(theme_payload.get("mode", "dark")),
+                        )
+                    )
+                    style_tag = f'<style id="ethorax-theme-override">{theme_css}</style></head>'
+                    if "</head>" in html_str:
+                        html_str = html_str.replace("</head>", style_tag, 1)
+                        content = html_str.encode("utf-8")
+                except Exception:
+                    pass
             self.send_response(200)
             self.send_header("Content-Type", mime or "application/octet-stream")
             self.send_header("Content-Length", str(len(content)))
@@ -831,7 +1073,14 @@ def _is_parent_alive(parent_pid):
         return False
 
 
-def _start_parent_watchdog(parent_pid, watch_stdin, shutdown_cb, manager=None):
+def _start_parent_watchdog(
+    parent_pid,
+    watch_stdin,
+    shutdown_cb,
+    manager=None,
+    on_theme_refresh=None,
+    on_focus_tab=None,
+):
     triggered = threading.Event()
 
     def _trigger_once():
@@ -865,6 +1114,24 @@ def _start_parent_watchdog(parent_pid, watch_stdin, shutdown_cb, manager=None):
                         continue
                     if line_str == "q":
                         break
+                    if line_str == "THEME_REFRESH" or line_str.startswith("THEME_REFRESH:"):
+                        if on_theme_refresh is not None:
+                            payload_override = None
+                            if line_str.startswith("THEME_REFRESH:"):
+                                raw_payload = line_str[len("THEME_REFRESH:"):].strip()
+                                if raw_payload:
+                                    try:
+                                        parsed_payload = json.loads(raw_payload)
+                                        if isinstance(parsed_payload, dict) and isinstance(parsed_payload.get("colors"), dict):
+                                            payload_override = parsed_payload
+                                    except Exception:
+                                        payload_override = None
+                            on_theme_refresh(payload_override)
+                        continue
+                    if line_str.startswith("FOCUS:"):
+                        if on_focus_tab is not None:
+                            on_focus_tab(line_str[6:].strip())
+                        continue
                     if line_str.startswith("UNDO:") and manager is not None:
                         tok = line_str[5:].strip()
                         if tok:
@@ -887,7 +1154,7 @@ def _start_parent_watchdog(parent_pid, watch_stdin, shutdown_cb, manager=None):
         threading.Thread(target=_pid_loop, daemon=True).start()
 
 
-def run_web_server(port=3000, parent_pid=0, watch_stdin=False):
+def run_web_server(port=3000, parent_pid=0, watch_stdin=False, initial_tab="", open_browser=False):
     manager = PipelineManager()
     _install_process_exception_logging(manager)
     handler_cls = create_http_handler(manager)
@@ -905,9 +1172,27 @@ def run_web_server(port=3000, parent_pid=0, watch_stdin=False):
             except Exception as exc:
                 _ = exc
 
-        _start_parent_watchdog(parent_pid, watch_stdin, _shutdown_web, manager=manager)
+        def _on_web_theme_refresh(theme_payload=None):
+            try:
+                payload = get_ethorax_theme_payload(override=theme_payload)
+                manager._emit({"type": "theme_refresh", "theme": payload})
+            except Exception:
+                return
 
-    print(f"MediaForge Studio (Python) running on http://0.0.0.0:{port}")
+        _start_parent_watchdog(
+            parent_pid,
+            watch_stdin,
+            _shutdown_web,
+            manager=manager,
+            on_theme_refresh=_on_web_theme_refresh,
+        )
+
+    url = f"http://127.0.0.1:{port}"
+    if initial_tab:
+        url = f"{url}/?tab={urllib.parse.quote(initial_tab)}"
+    print(f"MediaForge Studio (Python) running on {url}")
+    if open_browser:
+        threading.Timer(0.35, lambda: webbrowser.open(url)).start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:
@@ -931,19 +1216,45 @@ def run_desktop_webview(initial_tab="", parent_pid=0, watch_stdin=False):
     manager = PipelineManager(ui_update_callback=push_to_ui)
     _install_process_exception_logging(manager)
     api = PyWebViewApi(manager, window_holder=window_holder)
-    index_path = Path(__file__).resolve().parent.joinpath("web", "index.html")
+    index_path = EXT_ROOT.joinpath("web", "index.html")
     url_str = index_path.as_uri()
     if initial_tab:
         url_str = f"{url_str}?tab={urllib.parse.quote(initial_tab)}"
 
+    bg_canvas = str(get_ethorax_theme_payload().get("colors", {}).get("bg_canvas", "#0B0F17"))
     window = webview.create_window(
         "MediaForge Studio",
         url=url_str,
         js_api=api,
         width=1280,
         height=820,
+        background_color=bg_canvas,
     )
     window_holder["win"] = window
+
+    def _on_theme_refresh(theme_payload=None):
+        apply_ethorax_theme_to_webview(window_holder.get("win"), theme_payload=theme_payload)
+
+    try:
+        window.events.loaded += lambda: apply_ethorax_theme_to_webview(window_holder.get("win"))
+    except Exception:
+        pass
+
+    def _on_focus_tab(tab_name):
+        win = window_holder.get("win")
+        if win is None:
+            return
+        try:
+            if hasattr(win, "restore"):
+                win.restore()
+            if hasattr(win, "show"):
+                win.show()
+            if tab_name:
+                win.evaluate_js(
+                    f"window.switchView && window.switchView({json.dumps(tab_name)})"
+                )
+        except Exception:
+            return
 
     if parent_pid > 0 or watch_stdin:
         def _shutdown_desktop():
@@ -958,9 +1269,17 @@ def run_desktop_webview(initial_tab="", parent_pid=0, watch_stdin=False):
                 except Exception:
                     return
 
-        _start_parent_watchdog(parent_pid, watch_stdin, _shutdown_desktop, manager=manager)
+        _start_parent_watchdog(
+            parent_pid,
+            watch_stdin,
+            _shutdown_desktop,
+            manager=manager,
+            on_theme_refresh=_on_theme_refresh,
+            on_focus_tab=_on_focus_tab,
+        )
 
     def bind_native_drop(win):
+        apply_ethorax_theme_to_webview(win)
         try:
             from webview.dom import DOMEventHandler
 
@@ -984,9 +1303,10 @@ def run_desktop_webview(initial_tab="", parent_pid=0, watch_stdin=False):
     webview.start(bind_native_drop, window)
 
 
-if __name__ == "__main__":
+def main() -> None:
     parser = argparse.ArgumentParser(description="MediaForge Studio")
     parser.add_argument("--web", action="store_true", help="Run as HTTP web server instead of pywebview")
+    parser.add_argument("--open-browser", action="store_true", help="Open browser automatically in web mode")
     parser.add_argument("--port", type=int, default=3000, help="HTTP server port (default: 3000)")
     parser.add_argument("--tab", type=str, default="", help="Initial workspace tab to open")
     parser.add_argument("--parent-pid", type=int, default=0, help="Auto-close when the given parent PID exits")
@@ -994,11 +1314,29 @@ if __name__ == "__main__":
     args = parser.parse_args()
 
     if args.web:
-        run_web_server(port=args.port, parent_pid=args.parent_pid, watch_stdin=args.watch_stdin)
+        run_web_server(
+            port=args.port,
+            parent_pid=args.parent_pid,
+            watch_stdin=args.watch_stdin,
+            initial_tab=args.tab,
+            open_browser=args.open_browser,
+        )
     else:
         try:
             import webview
             _ = webview
             run_desktop_webview(initial_tab=args.tab, parent_pid=args.parent_pid, watch_stdin=args.watch_stdin)
-        except ImportError:
-            run_web_server(port=args.port, parent_pid=args.parent_pid, watch_stdin=args.watch_stdin)
+        except Exception as exc:
+            sys.stderr.write(f"Desktop webview failed ({exc}); falling back to local web server.\n")
+            sys.stderr.flush()
+            run_web_server(
+                port=args.port,
+                parent_pid=args.parent_pid,
+                watch_stdin=args.watch_stdin,
+                initial_tab=args.tab,
+                open_browser=True,
+            )
+
+
+if __name__ == "__main__":
+    main()

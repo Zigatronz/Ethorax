@@ -10,6 +10,7 @@ import subprocess
 import sys
 import threading
 import time
+import webbrowser
 from typing import Any, Callable, Dict, List, Optional
 
 EXT_DIR: Path = Path(__file__).resolve().parent
@@ -97,7 +98,11 @@ except ImportError:
 
 _NO_WINDOW_FLAGS: int = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
 _studio_process: Optional[subprocess.Popen[bytes]] = None
+_studio_launch_mode: str = "desktop"
+_studio_web_port: int = 3000
+_studio_recent_logs: List[str] = []
 _qt_quit_hooked: bool = False
+_theme_hooked: bool = False
 
 
 def _terminate_studio_process() -> None:
@@ -151,14 +156,65 @@ def _terminate_studio_process() -> None:
         logger.error(f"Error stopping {EXT_NAME} process: {exc}")
 
 
+def _send_studio_stdin_cmd(proc: Optional[subprocess.Popen[bytes]], cmd_line: str) -> bool:
+    if proc is None or proc.poll() is not None or proc.stdin is None:
+        return False
+    try:
+        proc.stdin.write(f"{cmd_line}\n".encode("utf-8"))
+        proc.stdin.flush()
+        return True
+    except Exception as exc:
+        logger.debug(f"Failed sending '{cmd_line}' to {EXT_NAME}: {exc}")
+        return False
+
+
 def _send_studio_undo(proc: subprocess.Popen[bytes], undo_token: str) -> None:
-    if not undo_token or proc.poll() is not None or proc.stdin is None:
+    if not undo_token:
+        return
+    _send_studio_stdin_cmd(proc, f"UNDO:{undo_token}")
+
+
+def _on_ethorax_theme_changed(payload: Any = None) -> None:
+    if isinstance(payload, dict) and isinstance(payload.get("colors"), dict):
+        compact_payload: Dict[str, Any] = {
+            "id": str(payload.get("id", "ethorax")),
+            "name": str(payload.get("name", "Ethorax")),
+            "mode": str(payload.get("mode", "dark")),
+            "colors": dict(payload.get("colors", {})),
+        }
+        try:
+            encoded: str = json.dumps(compact_payload, separators=(",", ":"))
+            _send_studio_stdin_cmd(_studio_process, f"THEME_REFRESH:{encoded}")
+            return
+        except Exception:
+            pass
+    _send_studio_stdin_cmd(_studio_process, "THEME_REFRESH")
+
+
+def _hook_theme_changes() -> None:
+    global _theme_hooked
+    if _theme_hooked:
         return
     try:
-        proc.stdin.write(f"UNDO:{undo_token}\n".encode("utf-8"))
-        proc.stdin.flush()
-    except Exception as exc:
-        logger.debug(f"Failed sending undo token to {EXT_NAME}: {exc}")
+        from core.theme import theme_manager
+
+        theme_manager.theme_changed.connect(_on_ethorax_theme_changed)
+        _theme_hooked = True
+    except Exception:
+        return
+
+
+def _unhook_theme_changes() -> None:
+    global _theme_hooked
+    if not _theme_hooked:
+        return
+    try:
+        from core.theme import theme_manager
+
+        theme_manager.theme_changed.disconnect(_on_ethorax_theme_changed)
+    except Exception:
+        pass
+    _theme_hooked = False
 
 
 def _start_studio_stdout_bridge(proc: subprocess.Popen[bytes]) -> None:
@@ -177,6 +233,9 @@ def _start_studio_stdout_bridge(proc: subprocess.Popen[bytes]) -> None:
                 if not line:
                     continue
                 if not line.startswith(prefix):
+                    _studio_recent_logs.append(line)
+                    if len(_studio_recent_logs) > 25:
+                        del _studio_recent_logs[:-25]
                     logger.warning(f"[{EXT_NAME} subprocess] {line}")
                     continue
                 payload_str: str = line[len(prefix):].strip()
@@ -263,13 +322,14 @@ def _launch_studio_app(
     launch_mode: str = "desktop",
     port: int = 3000,
 ) -> Dict[str, Any]:
-    global _studio_process
+    global _studio_process, _studio_launch_mode, _studio_web_port
 
     _hook_qt_about_to_quit()
+    _hook_theme_changes()
 
-    app_script: Path = EXT_DIR / "app.py"
-    if not app_script.exists():
-        msg: str = f"MediaForge Studio entrypoint not found at {app_script}"
+    gui_script: Path = EXT_DIR / "internal" / "gui.py"
+    if not gui_script.exists():
+        msg: str = f"MediaForge Studio GUI entrypoint not found at {gui_script}"
         logger.error(msg)
         return {"status": "error", "message": msg}
 
@@ -289,26 +349,46 @@ def _launch_studio_app(
     if clean_tab and clean_tab not in VALID_TABS:
         clean_tab = ""
 
+    safe_port: int = int(port) if int(port) > 0 else 3000
+
     if _studio_process is not None and _studio_process.poll() is None:
+        if _studio_launch_mode == "web":
+            url: str = f"http://127.0.0.1:{_studio_web_port}"
+            if clean_tab:
+                url = f"{url}/?tab={clean_tab}"
+            webbrowser.open(url)
+            return {
+                "status": "success",
+                "already_running": True,
+                "pid": _studio_process.pid,
+                "launch_mode": "web",
+                "url": url,
+                "tab": clean_tab or "cleaner",
+                "message": f"{EXT_NAME} is already running; opened {url} in browser.",
+            }
+        _send_studio_stdin_cmd(_studio_process, f"FOCUS:{clean_tab}")
         return {
             "status": "success",
             "already_running": True,
             "pid": _studio_process.pid,
+            "launch_mode": "desktop",
             "tab": clean_tab or "cleaner",
-            "message": f"{EXT_NAME} is already running (PID {_studio_process.pid}).",
+            "message": f"{EXT_NAME} is already running (PID {_studio_process.pid}); brought window to front.",
         }
 
+    _studio_recent_logs.clear()
     py_bin: str = _resolve_python_executable(clean_mode)
     cmd: List[str] = [
         py_bin,
-        str(app_script),
+        str(gui_script),
         "--parent-pid",
         str(os.getpid()),
         "--watch-stdin",
+        "--port",
+        str(safe_port),
     ]
-    safe_port: int = int(port) if int(port) > 0 else 3000
     if clean_mode == "web":
-        cmd.extend(["--web", "--port", str(safe_port)])
+        cmd.extend(["--web", "--open-browser"])
     if clean_tab:
         cmd.extend(["--tab", clean_tab])
 
@@ -321,7 +401,29 @@ def _launch_studio_app(
         creationflags=_NO_WINDOW_FLAGS,
     )
     _studio_process = proc
+    _studio_launch_mode = clean_mode
+    _studio_web_port = safe_port
     _start_studio_stdout_bridge(proc)
+
+    # Brief startup health check so immediate import/runtime crashes are surfaced instead of silent failure
+    time.sleep(0.55)
+    exit_code: Optional[int] = proc.poll()
+    if exit_code is not None:
+        _studio_process = None
+        tail_err: str = " | ".join(_studio_recent_logs[-4:]) if _studio_recent_logs else f"Exit code {exit_code}"
+        err_msg: str = f"{EXT_NAME} failed to start ({tail_err})."
+        logger.error(err_msg)
+        notification_manager.notify(
+            f"{EXT_NAME} Launch Failed",
+            tail_err[:220],
+            level="error",
+            duration_ms=7000,
+        )
+        return {
+            "status": "error",
+            "exit_code": exit_code,
+            "message": err_msg,
+        }
 
     target_desc: str = f" on tab '{clean_tab}'" if clean_tab else ""
     notification_manager.notify(
@@ -718,6 +820,7 @@ def on_active() -> None:
 def on_deactive() -> None:
     # Lifecycle hook called when the extension is disabled or on Ethorax exit
     try:
+        _unhook_theme_changes()
         _terminate_studio_process()
         _ensure_ext_on_sys_path()
         from internal.settings import cleanup_uploads_dir
