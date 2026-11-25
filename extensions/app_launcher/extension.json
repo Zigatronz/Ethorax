@@ -1,0 +1,230 @@
+{
+    "id": "app_launcher",
+    "name": "App Launcher",
+    "version": "1.0.0",
+    "author": "Zigatronz",
+    "type": "productivity",
+    "persist_chat": true,
+    "description": "Scans, searches, registers, and launches installed desktop applications on Windows and Linux, with a Quick Launch picker when invoked without an app name.",
+    "tools": [
+        {
+            "type": "function",
+            "ui_bound": true,
+            "keywords": [
+                "launch",
+                "open",
+                "start",
+                "run",
+                "app",
+                "application",
+                "program",
+                "software"
+            ],
+            "function": {
+                "name": "app_launch",
+                "description": "Launches an installed or manually registered application by name. If 'app' is omitted or null, spawns the Quick Launch picker UI so the user can choose an app to launch.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "app": {
+                            "type": "string",
+                            "description": "Optional application name to launch (exact or fuzzy match). Omit or pass null to open the Quick Launch picker UI."
+                        }
+                    },
+                    "required": []
+                }
+            }
+        },
+        {
+            "type": "function",
+            "ui_bound": false,
+            "keywords": [
+                "list",
+                "apps",
+                "applications",
+                "programs",
+                "installed",
+                "software"
+            ],
+            "function": {
+                "name": "app_list",
+                "description": "Lists all discovered and manually registered applications after filtering out noise keywords.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {},
+                    "required": []
+                }
+            }
+        },
+        {
+            "type": "function",
+            "ui_bound": false,
+            "keywords": [
+                "search",
+                "find",
+                "app",
+                "apps",
+                "application",
+                "program"
+            ],
+            "function": {
+                "name": "app_search",
+                "description": "Searches installed and registered applications by query and returns the top N ranked matches.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "q": {
+                            "type": "string",
+                            "description": "Search query string for matching application names."
+                        },
+                        "n": {
+                            "type": "integer",
+                            "description": "Maximum number of matching applications to return (default 10)."
+                        }
+                    },
+                    "required": [
+                        "q"
+                    ]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "ui_bound": false,
+            "keywords": [
+                "register",
+                "add",
+                "custom",
+                "app",
+                "application",
+                "command"
+            ],
+            "function": {
+                "name": "app_register",
+                "description": "Manually registers a custom application name and launch command or executable path.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "name": {
+                            "type": "string",
+                            "description": "Display name for the application."
+                        },
+                        "command": {
+                            "type": "string",
+                            "description": "Executable path, shortcut path, or shell command to run."
+                        }
+                    },
+                    "required": [
+                        "name",
+                        "command"
+                    ]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "ui_bound": false,
+            "keywords": [
+                "unregister",
+                "remove",
+                "delete",
+                "custom",
+                "app",
+                "application"
+            ],
+            "function": {
+                "name": "app_unregister",
+                "description": "Removes a manually registered application by name.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "name": {
+                            "type": "string",
+                            "description": "Exact name of the manually registered application to remove."
+                        }
+                    },
+                    "required": [
+                        "name"
+                    ]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "ui_bound": false,
+            "keywords": [
+                "noise",
+                "keyword",
+                "keywords",
+                "filter",
+                "blocked",
+                "app"
+            ],
+            "function": {
+                "name": "app_noise_keyword_list",
+                "description": "Lists the active noise keywords used to filter out unwanted entries from the scanned application list.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {},
+                    "required": []
+                }
+            }
+        },
+        {
+            "type": "function",
+            "ui_bound": false,
+            "keywords": [
+                "noise",
+                "keyword",
+                "add",
+                "block",
+                "filter",
+                "app"
+            ],
+            "function": {
+                "name": "app_noise_keyword_add",
+                "description": "Adds a noise keyword to filter out matching entries from the scanned application list.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "key": {
+                            "type": "string",
+                            "description": "Case-insensitive keyword substring to block from scanned app names."
+                        }
+                    },
+                    "required": [
+                        "key"
+                    ]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "ui_bound": false,
+            "keywords": [
+                "noise",
+                "keyword",
+                "remove",
+                "unblock",
+                "filter",
+                "app"
+            ],
+            "function": {
+                "name": "app_noise_keyword_remove",
+                "description": "Removes a noise keyword from the application filter list.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "key": {
+                            "type": "string",
+                            "description": "Case-insensitive keyword substring to remove from the noise filter."
+                        }
+                    },
+                    "required": [
+                        "key"
+                    ]
+                }
+            }
+        }
+    ]
+}
