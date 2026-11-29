@@ -115,8 +115,8 @@ class SettingsDialog(SettingsDialogControllerMixin, QDialog):
             "themes": 1,
             "models": 2,
             "ollama": 2,
-            "quick_launch": 3,
-            "quicklaunch": 3,
+            "prompt_overlay": 3,
+            "promptoverlay": 3,
             "extensions": 4,
             "mesh": 5,
             "peers": 5,
@@ -203,8 +203,8 @@ class SettingsDialog(SettingsDialogControllerMixin, QDialog):
         self.tab_models: QWidget = build_models_tab(self)
         self.tabs.addTab(self.tab_models, "AI && Ollama")
 
-        self.tab_quick_launch: QWidget = build_prompt_overlay_tab(self)
-        self.tabs.addTab(self.tab_quick_launch, "Prompt Overlay")
+        self.tab_prompt_overlay: QWidget = build_prompt_overlay_tab(self)
+        self.tabs.addTab(self.tab_prompt_overlay, "Prompt Overlay")
 
         self.tab_extensions: QWidget = build_extensions_tab(self)
         self.tabs.addTab(self.tab_extensions, "Extensions")

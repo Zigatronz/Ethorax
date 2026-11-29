@@ -612,7 +612,7 @@ def app_launch(
         )
         return {
             "status": "success",
-            "action": "quick_launch_picker",
+            "action": "prompt_overlay_picker",
             "available_count": len(sorted_names),
             "message": f"Opened Prompt Overlay picker with {len(sorted_names)} applications.",
         }

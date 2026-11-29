@@ -10,3 +10,4 @@ userdata/prompt_overlay_ranks.json
 *.log
 *.lnk
 *.desktop
+userdata/settings.json

@@ -172,8 +172,8 @@ class EthoraxApplication:
         self.hotkey_engine.hotkey_triggered.connect(self.handle_global_hotkey_cycle)
 
         # Connect Prompt Overlay signals
-        prompt_overlay.zero_arg_tool_triggered.connect(self._on_quick_launch_zero_arg_tool)
-        prompt_overlay.freeform_prompt_handoff.connect(self._on_quick_launch_freeform_handoff)
+        prompt_overlay.zero_arg_tool_triggered.connect(self._on_prompt_overlay_zero_arg_tool)
+        prompt_overlay.freeform_prompt_handoff.connect(self._on_prompt_overlay_freeform_handoff)
         prompt_overlay.switch_to_chat_requested.connect(self.summon_chat_directly)
 
         # Connect low-CPU extension watcher signal
@@ -221,7 +221,7 @@ class EthoraxApplication:
             prompt_overlay.hide_current()
         self.overlay.summon_overlay()
 
-    def _on_quick_launch_zero_arg_tool(self, tool_name: str) -> None:
+    def _on_prompt_overlay_zero_arg_tool(self, tool_name: str) -> None:
         # Executes a zero-argument tool directly from Prompt Overlay without invoking LLM
         logger.info(f"Prompt Overlay executing zero-argument tool: '{tool_name}'")
         result_data, _ = tool_extractor.execute_tool(tool_name, {})
@@ -278,7 +278,7 @@ class EthoraxApplication:
                     level="notify",
                 )
 
-    def _on_quick_launch_freeform_handoff(self, prompt_text: str) -> None:
+    def _on_prompt_overlay_freeform_handoff(self, prompt_text: str) -> None:
         # Hands off unmatched freeform text from Prompt Overlay to Chat GUI & runs with Main LLM
         logger.info(f"Prompt Overlay handing off freeform prompt to Chat GUI: '{prompt_text}'")
         self.overlay.summon_overlay(initial_prompt=prompt_text)

@@ -136,7 +136,7 @@ class SettingsDialogControllerMixin:
             level="notify",
         )
 
-    def _test_quick_launch_dialog(self) -> None:
+    def _test_prompt_overlay_dialog(self) -> None:
         from core.prompt_overlay import prompt_overlay
 
         prompt_overlay.enqueue_dialog(

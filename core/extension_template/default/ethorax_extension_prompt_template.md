@@ -130,10 +130,10 @@ Extensions can import directly from `core.*`:
    - Use atomic writes (write to `.tmp` then `Path.replace(...)`) for JSON state files.
    - If you store any path referencing files inside the Ethorax project root in JSON, strictly store **relative POSIX paths** (e.g., `userdata/extensions/<ext_id>/data.json`), never absolute paths.
 
-2. **Prompt Overlay Interactive User Prompts (`core.quick_launch`)**:
+2. **Prompt Overlay Interactive User Prompts (`core.prompt_overlay`)**:
    - **IMPORTANT:** Whenever an extension needs to ask the user a question, confirm an action (Yes/No), or let the user pick from options/autocomplete outside Chat UI, ALWAYS use Ethorax's **Prompt Overlay** overlay instead of `QMessageBox` or `input()`:
    ```python
-   from core.quick_launch import quick_launch
+   from core.prompt_overlay import prompt_overlay
 
    def _on_user_choice(selected_value: str) -> None:
        logger.info(f"User selected: {selected_value}")
@@ -141,7 +141,7 @@ Extensions can import directly from `core.*`:
    def _on_user_dismiss() -> None:
        logger.info("User dismissed prompt via Esc.")
 
-   quick_launch.enqueue_dialog(
+   prompt_overlay.enqueue_dialog(
        question="Allow this extension to perform the action?",
        options=["Yes", "No"],
        callback=_on_user_choice,

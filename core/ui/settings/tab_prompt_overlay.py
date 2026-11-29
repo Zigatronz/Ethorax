@@ -45,7 +45,7 @@ def build_prompt_overlay_tab(dlg: Any) -> QWidget:
 
     btn_test_ql: QPushButton = QPushButton("Test Queued Custom Dialog in Prompt Overlay")
     btn_test_ql.setObjectName("secondaryBtn")
-    btn_test_ql.clicked.connect(dlg._test_quick_launch_dialog)
+    btn_test_ql.clicked.connect(dlg._test_prompt_overlay_dialog)
     q_layout.addWidget(btn_test_ql)
 
     layout.addWidget(queue_frame)
