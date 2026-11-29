@@ -48,7 +48,7 @@ from core.settings import (
 from core.messagebox import show_error_dialog, show_warning_dialog
 from core.tray import SystemTrayManager
 from core.hotkey import GlobalHotkeyEngine
-from core.chat_gui import ChatOverlayWindow
+from core.ui.chat import ChatOverlayWindow
 from core.chat import OllamaHealthCheckWorker, warm_up_both_models
 from core.extension_manager import extension_manager, extension_watcher
 from core.startup import SingleInstanceGuard, StartupSplashScreen, ExitingOverlayWindow

@@ -1843,6 +1843,76 @@
                     "required": []
                 }
             }
+        },
+        {
+            "type": "function",
+            "group": "calculator",
+            "targets": [
+                "llm"
+            ],
+            "llm_tool": true,
+            "prompt_overlay_tool": false,
+            "ui_bound": false,
+            "notify_on_complete": false,
+            "keywords": [
+                "calculate",
+                "calculator",
+                "compute",
+                "math",
+                "formula",
+                "equation",
+                "algebra",
+                "sqrt",
+                "square root",
+                "hypotenuse",
+                "hypot",
+                "logarithm",
+                "factorial",
+                "trigonometry",
+                "percentage",
+                "compound interest",
+                "exponent",
+                "power",
+                "radians",
+                "degrees"
+            ],
+            "function": {
+                "name": "calculator",
+                "description": "Deterministic step-by-step math and algebra evaluator for the LLM. Provide ordered calculation 'steps' (each with a 'name' and 'expr', or 'var = expr' strings) and/or a single 'expression' with optional initial 'vars'. Later steps can reference earlier step names. Always align units/periods in separate steps first (e.g., monthly_hours = weekly_hours * 4 before dividing monthly_salary / monthly_hours) and use explicit parentheses for BODMAS/PEMDAS (e.g., a / (b * c), never a / b * c). Supports +, -, *, /, //, %, ** (or ^), parentheses, constants (pi, e, tau, inf), and functions: pow, sqrt, cbrt, exp, exp2, log, log10, log2, hypot, sin, cos, tan, asin, acos, atan, atan2, degrees, radians, abs, round, floor, ceil, trunc, copysign, gcd, lcm, factorial, comb, perm, min, max, sum. Returns every intermediate step value, its expanded_expr, and the final result.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "vars": {
+                            "type": "object",
+                            "description": "Optional initial numeric variables (e.g. {'a': 3, 'b': 4})."
+                        },
+                        "steps": {
+                            "type": "array",
+                            "description": "Ordered list of calculation steps. Each item can be an object {'name': 'c', 'expr': 'hypot(a, b)'} or a string like 'c = hypot(a, b)' or '2 + 2'. Later steps can use earlier step names.",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "name": {
+                                        "type": "string",
+                                        "description": "Variable name to store this step's output (e.g. 'discriminant', 'x1')."
+                                    },
+                                    "expr": {
+                                        "type": "string",
+                                        "description": "Mathematical expression to evaluate using numbers, vars, earlier step names, and allowed functions."
+                                    }
+                                },
+                                "required": [
+                                    "expr"
+                                ]
+                            }
+                        },
+                        "expression": {
+                            "type": "string",
+                            "description": "Optional single mathematical expression to evaluate when only one step is needed."
+                        }
+                    }
+                }
+            }
         }
     ]
 }

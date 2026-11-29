@@ -8,7 +8,7 @@ from PySide6.QtCore import QCoreApplication, QObject, QRunnable, QThreadPool, Qt
 from core.logger import logger
 
 
-BASE_DIR: Path = Path(__file__).resolve().parent.parent
+BASE_DIR: Path = Path(__file__).resolve().parent.parent.parent
 
 MAX_FLOW_DEPTH: int = 12
 MAX_FLOW_STEPS: int = 64
