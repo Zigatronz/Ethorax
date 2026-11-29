@@ -673,6 +673,7 @@ class MemoryEngine(QObject):
         if not memory_ids:
             return
         now_str: str = _now_iso()
+        updated_any: bool = False
         with self._lock:
             for mem_id in memory_ids:
                 meta: Optional[Dict[str, Any]] = self._index.get(mem_id)
@@ -680,6 +681,7 @@ class MemoryEngine(QObject):
                     continue
                 meta["last_accessed"] = now_str
                 meta["access_count"] = int(meta.get("access_count", 0) or 0) + 1
+                updated_any = True
                 full_rec: Optional[Dict[str, Any]] = self._read_full_memory_unlocked(mem_id)
                 if full_rec is not None:
                     full_rec["last_accessed"] = now_str
@@ -688,6 +690,8 @@ class MemoryEngine(QObject):
                         _atomic_write_json(self._memory_path(mem_id), full_rec)
                     except Exception as exc:
                         logger.debug(f"[MemoryEngine] Failed persisting access bump for {mem_id}: {exc}")
+        if updated_any:
+            self.memories_changed.emit()
 
     def select_relevant_memories_for_prompt(
         self,

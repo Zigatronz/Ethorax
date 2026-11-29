@@ -9,6 +9,12 @@
     "tools": [
         {
             "type": "function",
+            "ui_bound": true,
+            "targets": [
+                "llm",
+                "prompt_overlay"
+            ],
+            "notify_on_complete": false,
             "function": {
                 "name": "open_mediaforge_studio",
                 "description": "Launch the MediaForge Studio desktop application (internal/gui.py) or open a specific media tool tab such as duplicate image cleaner, merge image, bulk merge, border trimmer, image to JPG, video rotator, video to MP4, smart video compressor, PDF to PNG converter, QR code generator/scanner, trash manager, or settings.",

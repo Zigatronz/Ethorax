@@ -74,3 +74,27 @@ class MeshRpcWorker(QThread):
             timeout=self.timeout,
         )
         self.rpc_completed.emit(ok, resp, err)
+
+
+class MeshPingWorker(QThread):
+    # Emits (node_id, display_name, ok, message) without blocking the Qt UI thread
+    ping_finished: Signal = Signal(str, str, bool, str)
+
+    def __init__(
+        self,
+        manager: MeshManager,
+        node_id: str,
+        display_name: str,
+        parent: Optional[QObject] = None,
+    ) -> None:
+        super().__init__(parent)
+        self.manager: MeshManager = manager
+        self.node_id: str = node_id
+        self.display_name: str = display_name
+
+    def run(self) -> None:
+        try:
+            ok, msg = self.manager.ping_peer(self.node_id)
+        except Exception as exc:
+            ok, msg = False, str(exc)
+        self.ping_finished.emit(self.node_id, self.display_name, ok, msg)

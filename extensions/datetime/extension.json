@@ -10,6 +10,7 @@
         {
             "type": "function",
             "ui_bound": false,
+            "prompt_overlay_tool": false,
             "keywords": [
                 "time",
                 "date",

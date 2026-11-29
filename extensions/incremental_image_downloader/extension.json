@@ -1,0 +1,102 @@
+{
+    "id": "incremental_image_downloader",
+    "name": "Incremental Image Downloader",
+    "version": "1.0.0",
+    "author": "Zigatronz",
+    "type": "utility",
+    "persist_chat": true,
+    "description": "Batch download numbered image sequences from URL templates containing an <index> placeholder with magic-byte image validation, zero-padding support, and a themed Ethorax GUI.",
+    "tools": [
+        {
+            "type": "function",
+            "ui_bound": true,
+            "keywords": [
+                "incremental image downloader",
+                "batch image downloader",
+                "image sequence",
+                "sequence downloader",
+                "gallery downloader",
+                "download images",
+                "numbered images"
+            ],
+            "function": {
+                "name": "open_incremental_image_downloader",
+                "description": "Open the themed Incremental Image Downloader GUI window for batch downloading numbered image sequences using a URL template with an <index> placeholder.",
+                "requires_ui_thread": true,
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "url_template": {
+                            "type": "string",
+                            "description": "Optional URL template containing '<index>' (e.g. 'https://example.com/gallery/img_<index>.jpg')."
+                        },
+                        "start_index": {
+                            "type": "integer",
+                            "description": "Optional starting sequence index (default 1)."
+                        },
+                        "end_index": {
+                            "type": "integer",
+                            "description": "Optional ending sequence index (default 50)."
+                        },
+                        "zero_pad": {
+                            "type": "integer",
+                            "description": "Optional zero-padding digit count between 0 and 10 (e.g. 3 formats 1 as 001; 0 disables padding)."
+                        },
+                        "output_dir": {
+                            "type": "string",
+                            "description": "Optional target save directory path. Defaults to Ethorax extension userdata downloads folder."
+                        },
+                        "auto_start": {
+                            "type": "boolean",
+                            "description": "When true and a valid url_template is provided, start the batch download automatically after opening the window."
+                        }
+                    },
+                    "required": []
+                }
+            }
+        },
+        {
+            "type": "function",
+            "keywords": [
+                "download image sequence",
+                "batch download images",
+                "incremental images",
+                "numbered image download",
+                "gallery download"
+            ],
+            "function": {
+                "name": "download_incremental_images",
+                "description": "Run a headless batch download of numbered images from a URL template containing an <index> placeholder, validating image formats via magic bytes and Content-Type.",
+                "requires_ui_thread": false,
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "url_template": {
+                            "type": "string",
+                            "description": "URL template containing the '<index>' placeholder (e.g. 'https://example.com/img_<index>.png')."
+                        },
+                        "start_index": {
+                            "type": "integer",
+                            "description": "Starting sequence index (default 1)."
+                        },
+                        "end_index": {
+                            "type": "integer",
+                            "description": "Ending sequence index (default 10)."
+                        },
+                        "zero_pad": {
+                            "type": "integer",
+                            "description": "Number of zero-padding digits from 0 to 10 (default 0)."
+                        },
+                        "output_dir": {
+                            "type": "string",
+                            "description": "Optional output folder path. Defaults to Ethorax extension userdata downloads directory."
+                        }
+                    },
+                    "required": [
+                        "url_template"
+                    ]
+                }
+            }
+        }
+    ]
+}

@@ -1,4 +1,5 @@
 from __future__ import annotations
+import inspect
 import json
 import os
 import re
@@ -56,6 +57,158 @@ def _resolve_io_path(raw_path: str) -> Path:
     return (BASE_DIR / expanded).resolve()
 
 
+def _resolve_io_path_exact(raw_path: str) -> Path:
+    # Expands ~ and resolves relative paths against BASE_DIR without dereferencing a final symlink
+    clean: str = str(raw_path or "").strip()
+    if not clean or clean == ".":
+        return BASE_DIR.resolve()
+    expanded: Path = Path(clean).expanduser()
+    if not expanded.is_absolute():
+        expanded = BASE_DIR / expanded
+    return Path(os.path.abspath(str(expanded)))
+
+
+def _unique_non_conflicting_path(candidate: Path) -> Path:
+    # Returns a non-conflicting sibling path by appending ' (1)', ' (2)', etc.
+    if not candidate.exists() and not candidate.is_symlink():
+        return candidate
+    parent: Path = candidate.parent
+    stem: str = candidate.stem
+    suffix: str = candidate.suffix
+    counter: int = 1
+    while True:
+        alt: Path = parent / f"{stem} ({counter}){suffix}"
+        if not alt.exists() and not alt.is_symlink():
+            return alt
+        counter += 1
+
+
+def _move_path_to_trash(target: Path) -> Tuple[bool, str, str]:
+    # Non-destructively moves a file or folder to the OS Trash / Recycle Bin
+    try:
+        from send2trash import send2trash
+
+        send2trash(str(target))
+        return True, "send2trash", f"Moved to Trash: '{target}'"
+    except ImportError:
+        pass
+    except Exception as exc:
+        return False, "send2trash", f"Failed to move '{target}' to Trash: {exc}"
+
+    # Native Windows Recycle Bin fallback via SHFileOperationW (zero extra dependencies)
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            class _SHFILEOPSTRUCTW(ctypes.Structure):
+                if ctypes.sizeof(ctypes.c_void_p) == 4:
+                    _pack_ = 1
+                _fields_ = [
+                    ("hwnd", wintypes.HWND),
+                    ("wFunc", wintypes.UINT),
+                    ("pFrom", wintypes.LPCWSTR),
+                    ("pTo", wintypes.LPCWSTR),
+                    ("fFlags", wintypes.WORD),
+                    ("fAnyOperationsAborted", wintypes.BOOL),
+                    ("hNameMappings", ctypes.c_void_p),
+                    ("lpszProgressTitle", wintypes.LPCWSTR),
+                ]
+
+            FO_DELETE: int = 3
+            FOF_SILENT: int = 0x0004
+            FOF_NOCONFIRMATION: int = 0x0010
+            FOF_ALLOWUNDO: int = 0x0040
+            FOF_NOERRORUI: int = 0x0400
+
+            op = _SHFILEOPSTRUCTW()
+            op.hwnd = None
+            op.wFunc = FO_DELETE
+            op.pFrom = str(target) + "\0\0"
+            op.pTo = None
+            op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI
+            op.fAnyOperationsAborted = False
+            op.hNameMappings = None
+            op.lpszProgressTitle = None
+
+            res_code: int = int(ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op)))
+            if res_code == 0 and not op.fAnyOperationsAborted:
+                return True, "win32_recycle_bin", f"Moved to Recycle Bin: '{target}'"
+            return (
+                False,
+                "win32_recycle_bin",
+                f"Windows Recycle Bin operation failed for '{target}' (code={res_code}, aborted={bool(op.fAnyOperationsAborted)}).",
+            )
+        except Exception as exc:
+            return False, "win32_recycle_bin", f"Failed to move '{target}' to Recycle Bin: {exc}"
+
+    # macOS Trash fallback (~/.Trash)
+    if sys.platform == "darwin":
+        try:
+            trash_dir: Path = Path.home() / ".Trash"
+            trash_dir.mkdir(parents=True, exist_ok=True)
+            dest: Path = _unique_non_conflicting_path(trash_dir / target.name)
+            shutil.move(str(target), str(dest))
+            return True, "macos_trash", f"Moved to Trash: '{target}' -> '{dest}'"
+        except Exception as exc:
+            return False, "macos_trash", f"Failed to move '{target}' to Trash: {exc}"
+
+    # Linux Trash fallback: gio trash -> trash-put -> FreeDesktop.org Trash spec
+    gio_bin: Optional[str] = shutil.which("gio")
+    if gio_bin:
+        try:
+            proc = subprocess.run(
+                [gio_bin, "trash", str(target)],
+                capture_output=True,
+                text=True,
+                timeout=20,
+                check=False,
+            )
+            if proc.returncode == 0:
+                return True, "gio_trash", f"Moved to Trash: '{target}'"
+        except Exception as exc:
+            logger.debug(f"gio trash fallback failed for '{target}': {exc}")
+
+    trash_put: Optional[str] = shutil.which("trash-put")
+    if trash_put:
+        try:
+            proc = subprocess.run(
+                [trash_put, str(target)],
+                capture_output=True,
+                text=True,
+                timeout=20,
+                check=False,
+            )
+            if proc.returncode == 0:
+                return True, "trash_cli", f"Moved to Trash: '{target}'"
+        except Exception as exc:
+            logger.debug(f"trash-put fallback failed for '{target}': {exc}")
+
+    try:
+        from urllib.parse import quote
+
+        xdg_data: str = os.environ.get("XDG_DATA_HOME", "").strip()
+        trash_root: Path = Path(xdg_data) / "Trash" if xdg_data else (Path.home() / ".local" / "share" / "Trash")
+        files_dir: Path = trash_root / "files"
+        info_dir: Path = trash_root / "info"
+        files_dir.mkdir(parents=True, exist_ok=True)
+        info_dir.mkdir(parents=True, exist_ok=True)
+
+        dest = _unique_non_conflicting_path(files_dir / target.name)
+        info_file: Path = info_dir / f"{dest.name}.trashinfo"
+        deletion_date: str = datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
+        info_content: str = (
+            "[Trash Info]\n"
+            f"Path={quote(str(target), safe='/')}\n"
+            f"DeletionDate={deletion_date}\n"
+        )
+        info_file.write_text(info_content, encoding="utf-8")
+        shutil.move(str(target), str(dest))
+        return True, "freedesktop_trash", f"Moved to Trash: '{target}' -> '{dest}'"
+    except Exception as exc:
+        return False, "freedesktop_trash", f"Failed to move '{target}' to Trash: {exc}" 
+
+
 def _open_folder_in_file_manager(target_dir: Path) -> Tuple[bool, str]:
     # Opens a local directory in the OS native file manager (Windows Explorer / Ubuntu xdg-open / macOS open)
     resolved: Path = target_dir.resolve()
@@ -102,7 +255,7 @@ def _open_folder_in_file_manager(target_dir: Path) -> Tuple[bool, str]:
         return False, f"Failed to open folder '{resolved}': {exc}"
 
 
-ALWAYS_ACTIVE_HIDDEN_TOOLS: Tuple[str, ...] = ("save_memory",)
+ALWAYS_ACTIVE_HIDDEN_TOOLS: Tuple[str, ...] = ("save_memory", "ask_user_clarification")
 
 SAVE_MEMORY_TOOL_SCHEMA: Dict[str, Any] = {
     "type": "function",
@@ -149,6 +302,87 @@ def filter_visible_tool_names(tool_names: List[str]) -> List[str]:
     ]
 
 
+ASK_USER_TOOL_SCHEMA: Dict[str, Any] = {
+    "type": "function",
+    "function": {
+        "name": "ask_user_clarification",
+        "description": (
+            "Display an interactive clarification form inside the Ethorax Chat UI when the user's instruction "
+            "is genuinely ambiguous or missing critical parameters (e.g., folder/file path, action choice, "
+            "URL, date, or time). Do NOT call this for clear prompts, greetings, or direct Q&A."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "title": {
+                    "type": "string",
+                    "description": "Short form title (e.g. 'Clarify Folder Watch Task').",
+                },
+                "message": {
+                    "type": "string",
+                    "description": "Optional concise 1-sentence explanation of what needs clarification.",
+                },
+                "fields": {
+                    "type": "array",
+                    "description": "1 to 6 structured fields to ask the user.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "id": {
+                                "type": "string",
+                                "description": "Unique snake_case key returned in answers.",
+                            },
+                            "label": {
+                                "type": "string",
+                                "description": "Human-readable question or field label.",
+                            },
+                            "type": {
+                                "type": "string",
+                                "enum": ["text", "choice", "multi_select", "path", "url", "date", "time"],
+                                "description": (
+                                    "Input control type. Use 'choice' with options (e.g. ['Yes', 'No'] or named actions) "
+                                    "for single selection, 'multi_select' for multiple chips, 'path' for files/folders, "
+                                    "'url' for links, 'date' for calendar picker (YYYY-MM-DD), 'time' for HH:MM dropdowns, "
+                                    "or 'text' for free text."
+                                ),
+                            },
+                            "options": {
+                                "type": "array",
+                                "items": {"type": "string"},
+                                "description": "Selectable option labels (required for choice and multi_select).",
+                            },
+                            "allow_custom": {
+                                "type": "boolean",
+                                "description": "For choice/multi_select, allow an 'Other...' custom text option.",
+                            },
+                            "path_mode": {
+                                "type": "string",
+                                "enum": ["folder", "file", "any"],
+                                "description": "For path fields: whether to browse a folder, file, or either.",
+                            },
+                            "placeholder": {
+                                "type": "string",
+                                "description": "Optional hint text for text, path, or url inputs.",
+                            },
+                            "default": {
+                                "type": "string",
+                                "description": "Optional pre-selected value (YYYY-MM-DD for date, HH:MM for time, or option label).",
+                            },
+                            "required": {
+                                "type": "boolean",
+                                "description": "Whether the user must answer this field (default true).",
+                            },
+                        },
+                        "required": ["id", "label", "type"],
+                    },
+                },
+            },
+            "required": ["title", "fields"],
+        },
+    },
+}
+
+
 def ensure_save_memory_schema(schemas: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     # Places save_memory first so it receives primary tool-selection attention
     others: List[Dict[str, Any]] = []
@@ -162,11 +396,25 @@ def ensure_save_memory_schema(schemas: List[Dict[str, Any]]) -> List[Dict[str, A
     return [SAVE_MEMORY_TOOL_SCHEMA] + others
 
 
+def ensure_ask_user_schema(schemas: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    # Injects Chat UI-exclusive ask_user_clarification schema without duplicating existing entries
+    cleaned: List[Dict[str, Any]] = []
+    for item in (schemas or []):
+        if not isinstance(item, dict):
+            continue
+        fn_name: str = str((item.get("function") or {}).get("name", "")).strip()
+        if fn_name == "ask_user_clarification":
+            continue
+        cleaned.append(item)
+    return cleaned + [ASK_USER_TOOL_SCHEMA]
+
+
 class ToolRegistry:
     # Unified metadata-driven registry for core tools and dynamically loaded extension tools
     def __init__(self) -> None:
         self._core_handlers: Dict[str, ToolHandler] = {}
         self._core_ui_bound_overrides: Dict[str, bool] = {}
+        self._core_notify_overrides: Dict[str, bool] = {}
         self._cached_metadata: Optional[List[Dict[str, Any]]] = None
 
     def invalidate_metadata_cache(self) -> None:
@@ -176,6 +424,7 @@ class ToolRegistry:
         self,
         name: str,
         ui_bound: Optional[bool] = None,
+        notify_on_complete: Optional[bool] = None,
     ) -> Callable[[ToolHandler], ToolHandler]:
         # Decorator registering a core tool handler without hardcoded dispatch chains
         clean_name: str = str(name or "").strip()
@@ -185,6 +434,8 @@ class ToolRegistry:
                 self._core_handlers[clean_name] = fn
                 if ui_bound is not None:
                     self._core_ui_bound_overrides[clean_name] = bool(ui_bound)
+                if notify_on_complete is not None:
+                    self._core_notify_overrides[clean_name] = bool(notify_on_complete)
             return fn
 
         return _decorator
@@ -243,8 +494,22 @@ class ToolRegistry:
             results.append(dict(raw_tool) if include_metadata else self._strip_to_ollama_schema(raw_tool))
         return results
 
-    def get_all_tool_metadata(self, force_refresh: bool = False) -> List[Dict[str, Any]]:
-        # Aggregates core + enabled extension tool metadata and filters dynamic runtime requirements live
+    def _is_raw_tool_allowed_on_surface(self, raw_tool: Dict[str, Any], surface: str = "default") -> bool:
+        # Restricts tools declaring 'surfaces' (e.g. ['chat_ui']) from leaking into bots/RPC/headless surfaces
+        raw_surfaces: Any = raw_tool.get("surfaces")
+        if raw_surfaces is None:
+            return True
+        if isinstance(raw_surfaces, str):
+            raw_surfaces = [raw_surfaces]
+        if not isinstance(raw_surfaces, list) or not raw_surfaces:
+            return True
+        allowed: Set[str] = {str(s or "").strip().lower() for s in raw_surfaces if str(s or "").strip()}
+        if not allowed or "all" in allowed:
+            return True
+        return str(surface or "default").strip().lower() in allowed
+
+    def get_all_tool_metadata(self, force_refresh: bool = False, surface: str = "default") -> List[Dict[str, Any]]:
+        # Aggregates core + enabled extension tool metadata and filters dynamic runtime requirements & surfaces live
         if force_refresh or self._cached_metadata is None:
             raw_combined: List[Dict[str, Any]] = []
             for raw_core in self._load_raw_core_tools():
@@ -268,11 +533,148 @@ class ToolRegistry:
 
             self._cached_metadata = [dict(item) for item in raw_combined]
 
-        return [dict(item) for item in self._cached_metadata if self._requirements_satisfied(item)]
+        return [
+            dict(item)
+            for item in self._cached_metadata
+            if self._requirements_satisfied(item) and self._is_raw_tool_allowed_on_surface(item, surface=surface)
+        ]
 
-    def get_all_tool_schemas(self) -> List[Dict[str, Any]]:
-        # Aggregates clean Ollama-ready schemas across core tools and enabled extensions
-        return [self._strip_to_ollama_schema(t) for t in self.get_all_tool_metadata()]
+    def _resolve_tool_targets(self, raw_tool: Dict[str, Any]) -> Set[str]:
+        # Resolves declared execution surfaces ('llm', 'prompt_overlay') with backward-compatible defaults
+        explicit_targets: Set[str] = set()
+        raw_targets: Any = raw_tool.get("targets")
+        if isinstance(raw_targets, str):
+            raw_targets = [raw_targets]
+        if isinstance(raw_targets, list):
+            for entry in raw_targets:
+                token: str = str(entry or "").strip().lower()
+                if token in ("both", "all"):
+                    explicit_targets.update({"llm", "prompt_overlay"})
+                elif token in ("llm", "chat"):
+                    explicit_targets.add("llm")
+                elif token in ("prompt_overlay", "overlay", "launcher"):
+                    explicit_targets.add("prompt_overlay")
+
+        has_explicit_bools: bool = ("llm_tool" in raw_tool) or ("prompt_overlay_tool" in raw_tool)
+        if explicit_targets:
+            targets: Set[str] = set(explicit_targets)
+        elif has_explicit_bools:
+            targets = set()
+            if bool(raw_tool.get("llm_tool", True)):
+                targets.add("llm")
+            if bool(raw_tool.get("prompt_overlay_tool", False)):
+                targets.add("prompt_overlay")
+        else:
+            # Backward-compatible default: all tools are LLM-capable; zero-required-arg action tools also appear in Prompt Overlay,
+            # while read-only query tools (get_*, list_*) stay LLM-only unless explicitly opted in.
+            targets = {"llm"}
+            func_meta: Dict[str, Any] = dict(raw_tool.get("function") or {})
+            func_name_low: str = str(func_meta.get("name", "")).strip().lower()
+            params: Dict[str, Any] = dict(func_meta.get("parameters") or {})
+            required_params: List[str] = list(params.get("required") or [])
+            is_query_tool: bool = func_name_low.startswith(("get_", "list_"))
+            if len(required_params) == 0 and not is_query_tool:
+                targets.add("prompt_overlay")
+
+        if "llm_tool" in raw_tool:
+            if bool(raw_tool.get("llm_tool")):
+                targets.add("llm")
+            else:
+                targets.discard("llm")
+        if "prompt_overlay_tool" in raw_tool:
+            if bool(raw_tool.get("prompt_overlay_tool")):
+                targets.add("prompt_overlay")
+            else:
+                targets.discard("prompt_overlay")
+
+        return targets
+
+    def _is_raw_llm_tool(self, raw_tool: Dict[str, Any]) -> bool:
+        return "llm" in self._resolve_tool_targets(raw_tool)
+
+    def _is_raw_prompt_overlay_tool(self, raw_tool: Dict[str, Any]) -> bool:
+        return "prompt_overlay" in self._resolve_tool_targets(raw_tool)
+
+    def _find_raw_tool_metadata(self, tool_name: str) -> Optional[Dict[str, Any]]:
+        clean: str = str(tool_name or "").strip()
+        if not clean:
+            return None
+        for raw_tool in self.get_all_tool_metadata():
+            if str(raw_tool.get("function", {}).get("name", "")).strip() == clean:
+                return raw_tool
+        for raw_tool in self._load_raw_core_tools():
+            if str(raw_tool.get("function", {}).get("name", "")).strip() == clean:
+                return raw_tool
+        all_exts: Dict[str, Dict[str, Any]] = getattr(
+            extension_manager,
+            "extensions",
+            extension_manager.get_enabled_extensions(),
+        )
+        for _ext_id, manifest in all_exts.items():
+            for raw_tool in list(manifest.get("tools", []) or []):
+                if isinstance(raw_tool, dict) and str(raw_tool.get("function", {}).get("name", "")).strip() == clean:
+                    return raw_tool
+        return None
+
+    def is_llm_tool(self, tool_name: str) -> bool:
+        raw_tool: Optional[Dict[str, Any]] = self._find_raw_tool_metadata(tool_name)
+        return self._is_raw_llm_tool(raw_tool) if raw_tool is not None else False
+
+    def is_prompt_overlay_tool(self, tool_name: str) -> bool:
+        raw_tool: Optional[Dict[str, Any]] = self._find_raw_tool_metadata(tool_name)
+        return self._is_raw_prompt_overlay_tool(raw_tool) if raw_tool is not None else False
+
+    def should_notify_on_complete(self, tool_name: str, default: bool = True) -> bool:
+        # Determines whether a tool should emit a completion toast notification after execution
+        clean: str = str(tool_name or "").strip()
+        if not clean:
+            return default
+        if clean in self._core_notify_overrides:
+            return self._core_notify_overrides[clean]
+        raw_tool: Optional[Dict[str, Any]] = self._find_raw_tool_metadata(clean)
+        if raw_tool is not None and "notify_on_complete" in raw_tool:
+            return bool(raw_tool.get("notify_on_complete"))
+        return default
+
+    def get_prompt_overlay_tools(self) -> List[Dict[str, Any]]:
+        # Returns all tools declared (or defaulted) as Prompt Overlay tools without requiring duplicate manifests
+        friendly_aliases: Dict[str, str] = {
+            "open_settings": "open settings",
+            "open_cookie_jar": "open cookiejar",
+            "open_discord_bot_wizard": "open discord bot",
+            "discord_bot_status": "discord bot status",
+            "clear_chat_history": "clear chat history",
+            "create_extension": "create new extension",
+            "reload_extensions": "reload extensions",
+            "restart_app": "restart ethorax",
+            "list_mesh_peers": "list mesh peers",
+            "exit_app": "exit ethorax",
+        }
+        results: List[Dict[str, Any]] = []
+        for raw_tool in self.get_all_tool_metadata():
+            if not self._is_raw_prompt_overlay_tool(raw_tool):
+                continue
+            func: Dict[str, Any] = dict(raw_tool.get("function") or {})
+            name: str = str(func.get("name", "")).strip()
+            if not name:
+                continue
+            custom_label: str = str(raw_tool.get("prompt_overlay_label", "")).strip()
+            display_label: str = custom_label or friendly_aliases.get(name, name.replace("_", " "))
+            results.append({
+                "tool_name": name,
+                "display": display_label,
+                "description": str(func.get("description", "")),
+                "notify_on_complete": self.should_notify_on_complete(name, default=True),
+            })
+        return results
+
+    def get_all_tool_schemas(self, surface: str = "default") -> List[Dict[str, Any]]:
+        # Aggregates clean Ollama-ready schemas for LLM-eligible core tools and enabled extensions
+        return [
+            self._strip_to_ollama_schema(t)
+            for t in self.get_all_tool_metadata(surface=surface)
+            if self._is_raw_llm_tool(t)
+        ]
 
     def get_tool_summaries(self) -> List[Dict[str, str]]:
         # Produces compact name + description summaries for SLM filtering and UI panels
@@ -301,6 +703,8 @@ class ToolRegistry:
         available_names: Set[str] = set()
 
         for raw_tool in self.get_all_tool_metadata():
+            if not self._is_raw_llm_tool(raw_tool):
+                continue
             func_obj: Dict[str, Any] = dict(raw_tool.get("function", {}) or {})
             name: str = str(func_obj.get("name", "")).strip()
             if not name:
@@ -427,6 +831,8 @@ class ToolRegistry:
 
         scored: List[Tuple[int, str]] = []
         for raw_tool in self.get_all_tool_metadata():
+            if not self._is_raw_llm_tool(raw_tool):
+                continue
             func_obj: Dict[str, Any] = dict(raw_tool.get("function", {}) or {})
             name: str = str(func_obj.get("name", "")).strip()
             if not name:
@@ -511,12 +917,29 @@ class ToolRegistry:
                 if isinstance(item, dict) and str(item.get("name", "")).strip()
             }
 
-        scored: List[Tuple[int, str]] = []
+        is_file_ext_context: bool = bool(
+            re.search(
+                r"\b(?:file|files|new\s+file)\b.{0,45}\bextension\b|\bextension\b.{0,24}\.[a-z0-9]{1,8}\b",
+                clean_prompt,
+            )
+        ) and not bool(
+            re.search(
+                r"\b(?:ethorax\s+extension|plugin|plugins|addon|addons|create_extension|manage_extension|reload_extensions|open_extension_folder)\b",
+                clean_prompt,
+            )
+        )
+
+        scored: List[Tuple[int, str, str]] = []
         for raw_tool in self.get_all_tool_metadata():
+            if not self._is_raw_llm_tool(raw_tool):
+                continue
             func_obj: Dict[str, Any] = dict(raw_tool.get("function", {}) or {})
             name: str = str(func_obj.get("name", "")).strip()
             if not name or (allowed_names is not None and name not in allowed_names):
                 continue
+
+            group_id: str = str(raw_tool.get("group", "")).strip() or f"core:{name}"
+            ignore_ext_word: bool = is_file_ext_context and group_id in ("extensions", "workspace_folders")
 
             score: int = 0
             name_lower: str = name.lower()
@@ -535,6 +958,8 @@ class ToolRegistry:
                 if str(k).strip()
             ]
             for kw in manifest_keywords:
+                if ignore_ext_word and kw in ("extension", "extensions"):
+                    continue
                 if " " in kw:
                     if kw in clean_prompt:
                         score += 6
@@ -543,6 +968,8 @@ class ToolRegistry:
 
             name_parts: Set[str] = {p for p in name_lower.split("_") if p not in _STOPWORDS and len(p) >= 3}
             for part in name_parts:
+                if ignore_ext_word and part in ("extension", "extensions"):
+                    continue
                 if part in meaningful_tokens:
                     score += 3
 
@@ -550,24 +977,42 @@ class ToolRegistry:
             desc_tokens: Set[str] = {
                 t for t in re.findall(r"[a-z0-9_]+", desc_lower) if t not in _STOPWORDS and len(t) >= 4
             }
+            if ignore_ext_word:
+                desc_tokens.discard("extension")
+                desc_tokens.discard("extensions")
             overlap: int = len(meaningful_tokens & desc_tokens)
             if overlap >= 2:
                 score += min(4, overlap)
 
             if score >= 3:
-                scored.append((score, name))
+                scored.append((score, name, group_id))
 
         scored.sort(key=lambda item: (-item[0], item[1]))
         top_score: int = scored[0][0] if scored else 0
-        strong_tools: List[str] = [name for s, name in scored if s >= 4][:8]
-        weak_tools: List[str] = [name for s, name in scored if s >= 3][:6]
 
-        if top_score >= high_confidence_threshold and strong_tools:
+        # Select top distinct groups to prevent context bloat from generic verb collisions
+        group_best: Dict[str, Tuple[int, str]] = {}
+        for s_val, t_name, g_id in scored:
+            if g_id not in group_best or s_val > group_best[g_id][0]:
+                group_best[g_id] = (s_val, t_name)
+
+        ranked_groups: List[Tuple[int, str, str]] = sorted(
+            [(sc, tn, gid) for gid, (sc, tn) in group_best.items()],
+            key=lambda item: (-item[0], item[1]),
+        )
+
+        if top_score >= high_confidence_threshold:
+            min_group_score: int = max(8, int(top_score * 0.20)) if top_score >= 20 else 4
+            strong_groups: List[str] = [
+                tn for sc, tn, _gid in ranked_groups if sc >= min_group_score
+            ][:4]
+            if not strong_groups and ranked_groups:
+                strong_groups = [ranked_groups[0][1]]
             confidence: str = "high"
-            chosen: List[str] = strong_tools
+            chosen: List[str] = strong_groups
         elif scored:
             confidence = "ambiguous"
-            chosen = weak_tools
+            chosen = [tn for sc, tn, _gid in ranked_groups if sc >= 3][:4]
         else:
             confidence = "none"
             chosen = []
@@ -581,11 +1026,11 @@ class ToolRegistry:
         }
 
     def get_all_grouped_summaries(self) -> List[Dict[str, Any]]:
-        # Returns compact summaries for ALL available tool groups (used by Tier-1 SLM group classifier)
+        # Returns compact summaries for ALL available LLM tool groups (used by Tier-1 SLM group classifier)
         all_names: List[str] = [
             str(t.get("function", {}).get("name", "")).strip()
             for t in self.get_all_tool_metadata()
-            if str(t.get("function", {}).get("name", "")).strip()
+            if self._is_raw_llm_tool(t) and str(t.get("function", {}).get("name", "")).strip()
         ]
         return self.get_grouped_tool_summaries(all_names)
 
@@ -638,14 +1083,42 @@ class ToolRegistry:
                         execute_fn = getattr(module, "execute", None)
                         run_fn = getattr(module, "run", None)
 
+                        def _invoke_ext_fn(target_fn: Callable[..., Any], raw_kwargs: Dict[str, Any]) -> Any:
+                            call_kwargs: Dict[str, Any] = dict(raw_kwargs)
+                            try:
+                                sig = inspect.signature(target_fn)
+                                accepts_var_kw: bool = any(
+                                    p.kind == inspect.Parameter.VAR_KEYWORD
+                                    for p in sig.parameters.values()
+                                )
+                                if not accepts_var_kw:
+                                    valid_keys: Set[str] = {
+                                        p_name
+                                        for p_name, p_obj in sig.parameters.items()
+                                        if p_obj.kind
+                                        in (
+                                            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                                            inspect.Parameter.KEYWORD_ONLY,
+                                        )
+                                    }
+                                    dropped: List[str] = [k for k in call_kwargs if k not in valid_keys]
+                                    if dropped:
+                                        logger.debug(
+                                            f"Extension '{ext_id}.{clean_name}' ignoring unexpected kwargs: {dropped}"
+                                        )
+                                        call_kwargs = {k: v for k, v in call_kwargs.items() if k in valid_keys}
+                            except (TypeError, ValueError):
+                                pass
+                            return target_fn(**call_kwargs)
+
                         if callable(named_fn):
-                            result: Any = named_fn(**safe_args)
+                            result: Any = _invoke_ext_fn(named_fn, safe_args)
                             logger.info(f"Extension '{ext_id}.{clean_name}()' executed: {result}")
                         elif callable(execute_fn):
-                            result = execute_fn(**safe_args)
+                            result = _invoke_ext_fn(execute_fn, safe_args)
                             logger.info(f"Extension '{ext_id}.execute()' executed for '{clean_name}': {result}")
                         elif callable(run_fn):
-                            result = run_fn(**safe_args)
+                            result = _invoke_ext_fn(run_fn, safe_args)
                             logger.info(f"Extension '{ext_id}.run()' executed for '{clean_name}': {result}")
                         else:
                             err_msg = (
@@ -1213,6 +1686,182 @@ def _handle_write_file(arguments: Dict[str, Any], _context: Optional[Dict[str, A
     }, True
 
 
+@register_core_tool("move_path", ui_bound=False)
+def _handle_move_path(arguments: Dict[str, Any], _context: Optional[Dict[str, Any]]) -> Tuple[Dict[str, Any], bool]:
+    raw_src: str = str(arguments.get("source", "") or arguments.get("src", "")).strip()
+    raw_dst: str = str(arguments.get("destination", "") or arguments.get("dest", "") or arguments.get("dst", "")).strip()
+    if not raw_src:
+        return {"status": "error", "message": "Missing required 'source' argument."}, True
+    if not raw_dst:
+        return {"status": "error", "message": "Missing required 'destination' argument."}, True
+
+    create_dirs: bool = bool(arguments.get("create_dirs", True))
+    into_directory: bool = bool(arguments.get("into_directory", False))
+    conflict_policy: str = str(arguments.get("conflict_policy", "")).strip().lower()
+    if not conflict_policy:
+        conflict_policy = "overwrite" if bool(arguments.get("overwrite", False)) else "error"
+    if conflict_policy not in ("error", "rename", "overwrite"):
+        return {
+            "status": "error",
+            "message": "Invalid 'conflict_policy'. Must be 'error', 'rename', or 'overwrite'.",
+        }, True
+
+    src: Path = _resolve_io_path_exact(raw_src)
+    if not src.exists() and not src.is_symlink():
+        return {"status": "error", "message": f"Source path does not exist: '{src}'"}, True
+
+    is_dir: bool = src.is_dir() and not src.is_symlink()
+    item_type: str = "directory" if is_dir else "file"
+
+    dst_has_trailing_sep: bool = raw_dst.endswith(("/", "\\"))
+    dst_base: Path = _resolve_io_path_exact(raw_dst)
+
+    if dst_base.exists() and dst_base.is_dir() and not dst_base.is_symlink():
+        final_dest: Path = dst_base / src.name
+    elif dst_has_trailing_sep or into_directory:
+        if create_dirs:
+            try:
+                dst_base.mkdir(parents=True, exist_ok=True)
+            except Exception as exc:
+                return {"status": "error", "message": f"Failed to create destination directory '{dst_base}': {exc}"}, True
+        elif not dst_base.is_dir():
+            return {"status": "error", "message": f"Destination directory does not exist: '{dst_base}'"}, True
+        final_dest = dst_base / src.name
+    else:
+        final_dest = dst_base
+
+    # No-op check when source and final destination are identical
+    if str(src) == str(final_dest):
+        return {
+            "status": "success",
+            "action": "unchanged",
+            "item_type": item_type,
+            "source": str(src),
+            "destination": str(final_dest),
+            "message": f"Source and destination are identical: '{src}'",
+        }, True
+
+    # Detect case-only rename on case-insensitive filesystems (e.g. Windows NTFS)
+    is_case_only_rename: bool = False
+    try:
+        if (final_dest.exists() or final_dest.is_symlink()) and os.path.samefile(src, final_dest):
+            is_case_only_rename = True
+    except OSError:
+        is_case_only_rename = False
+
+    # Prevent moving a directory into itself or one of its descendants
+    if is_dir and not is_case_only_rename:
+        try:
+            final_dest.resolve().relative_to(src.resolve())
+            return {
+                "status": "error",
+                "message": f"Cannot move directory '{src}' into itself ('{final_dest}').",
+            }, True
+        except ValueError:
+            pass
+
+    if not is_case_only_rename and (final_dest.exists() or final_dest.is_symlink()):
+        if conflict_policy == "rename":
+            final_dest = _unique_non_conflicting_path(final_dest)
+        elif conflict_policy == "overwrite":
+            ok_trash, _method, trash_msg = _move_path_to_trash(final_dest)
+            if not ok_trash:
+                return {
+                    "status": "error",
+                    "message": f"Could not move existing target '{final_dest}' to Trash before overwrite: {trash_msg}",
+                }, True
+        else:
+            return {
+                "status": "error",
+                "message": (
+                    f"Destination already exists: '{final_dest}'. "
+                    "Use conflict_policy='rename' or conflict_policy='overwrite'."
+                ),
+            }, True
+
+    try:
+        if create_dirs:
+            final_dest.parent.mkdir(parents=True, exist_ok=True)
+        elif not final_dest.parent.is_dir():
+            return {"status": "error", "message": f"Destination parent directory does not exist: '{final_dest.parent}'"}, True
+
+        last_perm_exc: Optional[Exception] = None
+        for attempt in range(3):
+            try:
+                if is_case_only_rename:
+                    os.rename(str(src), str(final_dest))
+                else:
+                    shutil.move(str(src), str(final_dest))
+                last_perm_exc = None
+                break
+            except PermissionError as perm_exc:
+                last_perm_exc = perm_exc
+                if attempt < 2:
+                    time.sleep(0.25)
+        if last_perm_exc is not None:
+            return {
+                "status": "error",
+                "locked": True,
+                "message": f"Permission denied / file locked moving '{src}' to '{final_dest}': {last_perm_exc}",
+            }, True
+    except Exception as exc:
+        return {"status": "error", "message": f"Failed to move '{src}' to '{final_dest}': {exc}"}, True
+
+    action_label: str = "renamed" if src.parent == final_dest.parent else "moved"
+    logger.info(f"Core tool 'move_path' {action_label} {item_type}: '{src}' -> '{final_dest}'")
+    return {
+        "status": "success",
+        "action": action_label,
+        "item_type": item_type,
+        "source": str(src),
+        "destination": str(final_dest),
+        "message": f"{action_label.capitalize()} {item_type} '{src.name}' -> '{final_dest}'",
+    }, True
+
+
+@register_core_tool("delete_path", ui_bound=False)
+def _handle_delete_path(arguments: Dict[str, Any], _context: Optional[Dict[str, Any]]) -> Tuple[Dict[str, Any], bool]:
+    raw_path: str = str(arguments.get("path", "")).strip()
+    if not raw_path:
+        return {"status": "error", "message": "Missing required 'path' argument."}, True
+
+    target: Path = _resolve_io_path_exact(raw_path)
+    if not target.exists() and not target.is_symlink():
+        return {"status": "error", "message": f"Path does not exist: '{target}'"}, True
+
+    # Guard against trashing filesystem roots, home directory, or Ethorax application root
+    try:
+        resolved_target: Path = target.resolve()
+    except Exception:
+        resolved_target = target
+    protected_paths: Set[Path] = {
+        target.anchor and Path(target.anchor) or target.parent,
+        Path.home().resolve(),
+        BASE_DIR.resolve(),
+    }
+    if target == target.parent or resolved_target in protected_paths:
+        return {
+            "status": "error",
+            "message": f"Refusing to delete protected root/system directory: '{target}'",
+        }, True
+
+    item_type: str = "directory" if (target.is_dir() and not target.is_symlink()) else "file"
+    ok, method, msg = _move_path_to_trash(target)
+    if not ok:
+        theme_manager.play_sound("error")
+        return {"status": "error", "path": str(target), "item_type": item_type, "method": method, "message": msg}, True
+
+    logger.info(f"Core tool 'delete_path' trashed {item_type} via {method}: '{target}'")
+    return {
+        "status": "success",
+        "action": "trashed",
+        "item_type": item_type,
+        "path": str(target),
+        "method": method,
+        "message": msg,
+    }, True
+
+
 def _make_task_handler(t_name: str) -> ToolHandler:
     def _handler(arguments: Dict[str, Any], _context: Optional[Dict[str, Any]]) -> Tuple[Dict[str, Any], bool]:
         from core.tasks import execute_task_tool
@@ -1222,7 +1871,7 @@ def _make_task_handler(t_name: str) -> ToolHandler:
     return _handler
 
 
-for _task_tool_name in ("create_task", "list_tasks", "update_task", "delete_task", "toggle_task"):
+for _task_tool_name in ("create_task", "create_folder_watch_task", "list_tasks", "get_task", "update_task", "modify_task", "delete_task", "toggle_task"):
     tool_registry.register_core_tool(_task_tool_name, ui_bound=False)(_make_task_handler(_task_tool_name))
 
 
@@ -1337,6 +1986,17 @@ def _handle_clear_chat_history(
 ) -> Tuple[Dict[str, Any], bool]:
     logger.info("Core tool 'clear_chat_history' triggered")
     return {"status": "success", "action": "clear_chat_history"}, True
+
+
+@register_core_tool("ask_user_clarification", ui_bound=True, notify_on_complete=False)
+def _handle_ask_user_clarification(
+    _arguments: Dict[str, Any],
+    _context: Optional[Dict[str, Any]],
+) -> Tuple[Dict[str, Any], bool]:
+    return {
+        "status": "error",
+        "message": "Tool 'ask_user_clarification' is exclusive to the Ethorax Chat UI and cannot be executed on headless or bot surfaces.",
+    }, True
 
 
 @register_core_tool("exit_app", ui_bound=True)

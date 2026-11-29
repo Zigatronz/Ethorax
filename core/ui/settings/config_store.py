@@ -22,8 +22,8 @@ CONSTANTS_PATH: Path = BASE_DIR / "core" / "constants.json"
 SETTINGS_PATH: Path = BASE_DIR / "userdata" / "settings.json"
 
 # Official SVG logo and wordmark paths (resolved without importing QtWidgets)
-ETHORAX_LOGO_PATH: Path = BASE_DIR / "assets" / "ethorax_logo.svg"
-BRAND_WORDMARK_PATH: Path = BASE_DIR / "assets" / "ethorax_wordmark.svg"
+ETHORAX_LOGO_PATH: Path = BASE_DIR / "core" / "source" / "ethorax_logo.svg"
+BRAND_WORDMARK_PATH: Path = BASE_DIR / "core" / "source" / "ethorax_wordmark_logo.svg"
 
 
 class SettingsChangeNotifier(QObject):
@@ -259,10 +259,11 @@ def sync_start_with_os(enabled: bool) -> Tuple[bool, str]:
                 return True, "Disabled Start with OS (Windows startup shortcut removed)."
 
             startup_dir.mkdir(parents=True, exist_ok=True)
+            venv_pyw: Path = BASE_DIR / ".venv" / "Scripts" / "pythonw.exe"
             py_exe: Path = Path(sys.executable)
             pythonw: Path = py_exe.parent / "pythonw.exe"
-            target_exe: str = str(pythonw if pythonw.is_file() else py_exe)
-            app_script: str = str(BASE_DIR / "Ethorax.pyw") if (BASE_DIR / "Ethorax.pyw").is_file() else str(BASE_DIR / "app.pyw")
+            target_exe: str = str(venv_pyw if venv_pyw.is_file() else (pythonw if pythonw.is_file() else py_exe))
+            app_script: str = str(Path("core") / "app.py")
             work_dir: str = str(BASE_DIR)
 
             def _ps_escape(val: str) -> str:
@@ -305,10 +306,10 @@ def sync_start_with_os(enabled: bool) -> Tuple[bool, str]:
             return True, "Disabled Start with OS (Linux autostart entry removed)."
 
         autostart_dir.mkdir(parents=True, exist_ok=True)
-        launch_sh: Path = BASE_DIR / "launch_ethorax.sh"
-        entry_file: Path = BASE_DIR / "Ethorax.pyw" if (BASE_DIR / "Ethorax.pyw").is_file() else (BASE_DIR / "app.pyw")
-        if launch_sh.is_file():
-            exec_cmd: str = f'/bin/bash "{launch_sh}"'
+        venv_py: Path = BASE_DIR / ".venv" / "bin" / "python"
+        entry_file: Path = BASE_DIR / "core" / "app.py"
+        if venv_py.is_file():
+            exec_cmd: str = f'"{venv_py}" "{entry_file}"'
         else:
             exec_cmd = f'"{sys.executable}" "{entry_file}"'
 
@@ -326,6 +327,10 @@ def sync_start_with_os(enabled: bool) -> Tuple[bool, str]:
         )
         with open(desktop_path, "w", encoding="utf-8") as fh:
             fh.write(desktop_content)
+        try:
+            os.chmod(desktop_path, 0o755)
+        except Exception:
+            pass
         logger.info(f"Created Linux autostart desktop entry: {desktop_path}")
         return True, "Enabled Start with OS (Linux autostart entry created)."
     except Exception as exc:

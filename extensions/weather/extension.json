@@ -52,7 +52,8 @@
                     },
                     "required": []
                 }
-            }
+            },
+            "prompt_overlay_tool": false
         },
         {
             "type": "function",
@@ -97,7 +98,8 @@
                     },
                     "required": []
                 }
-            }
+            },
+            "prompt_overlay_tool": false
         },
         {
             "type": "function",
@@ -144,7 +146,8 @@
                     },
                     "required": []
                 }
-            }
+            },
+            "prompt_overlay_tool": false
         },
         {
             "type": "function",
@@ -191,7 +194,8 @@
                     },
                     "required": []
                 }
-            }
+            },
+            "prompt_overlay_tool": false
         },
         {
             "type": "function",
@@ -231,7 +235,8 @@
                     },
                     "required": []
                 }
-            }
+            },
+            "prompt_overlay_tool": false
         },
         {
             "type": "function",
@@ -282,7 +287,8 @@
                         "end_date"
                     ]
                 }
-            }
+            },
+            "prompt_overlay_tool": false
         }
     ]
 }

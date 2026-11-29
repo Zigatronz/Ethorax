@@ -10,6 +10,11 @@
         {
             "type": "function",
             "ui_bound": true,
+            "targets": [
+                "llm",
+                "prompt_overlay"
+            ],
+            "notify_on_complete": false,
             "keywords": [
                 "launch",
                 "open",
@@ -18,17 +23,37 @@
                 "app",
                 "application",
                 "program",
-                "software"
+                "software",
+                "exe",
+                "executable",
+                "command",
+                "explorer",
+                "explorer.exe",
+                "file explorer",
+                "folder",
+                "directory",
+                "args",
+                "arguments",
+                "argument",
+                "launcher",
+                "app launcher"
             ],
             "function": {
                 "name": "app_launch",
-                "description": "Launches an installed or manually registered application by name. If 'app' is omitted or null, spawns the Prompt Overlay picker UI so the user can choose an app to launch.",
+                "description": "Launches an installed/registered application, system executable (e.g. 'explorer.exe', 'notepad.exe', 'code'), or local path with optional command-line arguments (e.g. app='explorer.exe', args='D:\\' or inline app='explorer.exe D:\\'). If 'app' is omitted or null, spawns the Prompt Overlay picker UI.",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "app": {
                             "type": "string",
-                            "description": "Optional application name to launch (exact or fuzzy match). Omit or pass null to open the Prompt Overlay picker UI."
+                            "description": "Application name, executable/command (optionally including inline arguments like 'explorer.exe D:\\' or 'code D:\\project'), or local file/folder path. Omit or pass null to open the Prompt Overlay picker UI."
+                        },
+                        "args": {
+                            "description": "Optional command-line arguments to pass to the application — either a single argument/command string (e.g. 'D:\\' or '/select,D:\\file.txt') or an array of argument strings (e.g. ['--new-window', 'D:\\project'])."
+                        },
+                        "working_dir": {
+                            "type": "string",
+                            "description": "Optional working directory for the launched process."
                         }
                     },
                     "required": []
@@ -38,6 +63,10 @@
         {
             "type": "function",
             "ui_bound": false,
+            "targets": [
+                "llm"
+            ],
+            "notify_on_complete": false,
             "keywords": [
                 "list",
                 "apps",
@@ -152,6 +181,10 @@
         {
             "type": "function",
             "ui_bound": false,
+            "targets": [
+                "llm"
+            ],
+            "notify_on_complete": false,
             "keywords": [
                 "noise",
                 "keyword",

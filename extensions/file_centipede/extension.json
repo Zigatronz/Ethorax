@@ -1,0 +1,37 @@
+{
+    "id": "file_centipede",
+    "name": "File Centipede",
+    "version": "1.0.0",
+    "author": "Zigatronz",
+    "type": "utility",
+    "persist_chat": true,
+    "description": "Fetches the active File Centipede activation key for the current date and automates entering it into the 'File Centipede - Activation code' window on Windows.",
+    "tools": [
+        {
+            "type": "function",
+            "keywords": [
+                "file centipede",
+                "filecxx",
+                "activation code",
+                "activate file centipede",
+                "centipede key",
+                "centipede activation"
+            ],
+            "function": {
+                "name": "activate_file_centipede",
+                "description": "Fetch the current File Centipede activation code from filecxx.com and enter it into the open 'File Centipede - Activation code' window.",
+                "requires_ui_thread": false,
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "skip_if_mouse_active": {
+                            "type": "boolean",
+                            "description": "When true (default), skip automated input if the user moves the mouse during the brief activity check."
+                        }
+                    },
+                    "required": []
+                }
+            }
+        }
+    ]
+}

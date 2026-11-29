@@ -28,6 +28,7 @@ REQUIRED_PACKAGES: List[Tuple[str, str, str, str]] = [
     ("pymupdf4llm", "pymupdf4llm", "Chat PDF Markdown reader", "all"),
     ("qrcode", "qrcode", "WhatsApp QR code login rendering", "all"),
     ("stop-words", "stop_words", "English stopword filtering", "all"),
+    ("send2trash", "send2trash", "Non-destructive OS Trash / Recycle Bin file deletion", "all"),
     ("python-xlib", "Xlib", "Linux X11 global hotkey listener", "linux"),
 ]
 
@@ -233,7 +234,7 @@ def notify_missing_dependency(
     feature_suffix: str = f" ({feature_name})" if feature_name else ""
     err_msg: str = (
         f"Missing Python library '{clean_pkg}'{feature_suffix}. "
-        f"Run: {install_cmd} or pip install -r requirements.txt"
+        f"Run: {install_cmd} or run the Ethorax setup script (core/requirements.txt)"
     )
     logger.error(f"[Dependencies] {err_msg}")
 
@@ -373,7 +374,7 @@ def check_and_notify_startup_dependencies() -> List[Dict[str, str]]:
 
         err_msg: str = (
             f"Missing {len(missing_names)} library(ies): {summary_list}. "
-            "Run 'pip install -r requirements.txt' to enable all features."
+            "Run the Ethorax setup script or 'pip install -r core/requirements.txt' to enable all features."
         )
         logger.error(f"[Dependencies] {err_msg}")
 

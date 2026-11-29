@@ -4,7 +4,7 @@ import sys
 import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
-from PySide6.QtCore import Qt, QUrl
+from PySide6.QtCore import Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QFrame,
@@ -136,18 +136,18 @@ class ThemeManagerTab(QWidget):
         split_hbox: QHBoxLayout = QHBoxLayout()
         split_hbox.setSpacing(14)
 
-        left_scroll: QScrollArea = QScrollArea()
-        left_scroll.setObjectName("settingsInsetScroll")
-        left_scroll.setWidgetResizable(True)
-        left_scroll.viewport().setObjectName("settingsInsetViewport")
+        self.left_scroll: QScrollArea = QScrollArea()
+        self.left_scroll.setObjectName("settingsInsetScroll")
+        self.left_scroll.setWidgetResizable(True)
+        self.left_scroll.viewport().setObjectName("settingsInsetViewport")
 
         self.list_container: QWidget = QWidget()
         self.list_container.setObjectName("settingsTransparentBody")
         self.list_layout: QVBoxLayout = QVBoxLayout(self.list_container)
         self.list_layout.setContentsMargins(8, 8, 16, 8)
         self.list_layout.setSpacing(6)
-        left_scroll.setWidget(self.list_container)
-        split_hbox.addWidget(left_scroll, 5)
+        self.left_scroll.setWidget(self.list_container)
+        split_hbox.addWidget(self.left_scroll, 5)
 
         self.detail_frame: QFrame = QFrame()
         self.detail_frame.setObjectName("detailFrame")
@@ -263,6 +263,9 @@ class ThemeManagerTab(QWidget):
             self._inspect_theme(self._selected_theme_id, refresh_list=False)
 
     def _rebuild_theme_list(self, active_id: str) -> None:
+        vbar = self.left_scroll.verticalScrollBar() if hasattr(self, "left_scroll") else None
+        saved_scroll: int = int(vbar.value()) if vbar is not None else 0
+        self.list_container.setUpdatesEnabled(False)
         clear_layout(self.list_layout)
         c: Dict[str, str] = get_colors()
 
@@ -302,6 +305,7 @@ class ThemeManagerTab(QWidget):
 
             btn_select: QPushButton = QPushButton(label_text)
             btn_select.setObjectName("themeListSelectActiveBtn" if is_active else "extListSelectBtn")
+            btn_select.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             btn_select.setCursor(Qt.CursorShape.PointingHandCursor)
             btn_select.clicked.connect(lambda checked=False, tid=t_id: self._inspect_theme(tid, refresh_list=True))
             row_lay.addWidget(btn_select, 1)
@@ -314,6 +318,16 @@ class ThemeManagerTab(QWidget):
             self.list_layout.addWidget(row_frame)
 
         self.list_layout.addStretch()
+        self.list_container.setUpdatesEnabled(True)
+        if vbar is not None:
+            def _restore_scroll(pos: int = saved_scroll) -> None:
+                try:
+                    bar = self.left_scroll.verticalScrollBar()
+                    bar.setValue(min(pos, bar.maximum()))
+                except RuntimeError:
+                    pass
+            _restore_scroll()
+            QTimer.singleShot(0, _restore_scroll)
 
     def _build_swatch_card(self, label: str, hex_code: str, colors: Dict[str, str]) -> QFrame:
         card: QFrame = QFrame()

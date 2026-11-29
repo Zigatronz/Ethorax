@@ -76,19 +76,23 @@ class SingleInstanceGuard:
 
     def release(self) -> None:
         # Closes local socket server and destroys pipe handle immediately on exit/restart
+        logger.info(f"[SingleInstanceGuard] Releasing lock key='{self.key}' (server_present={self.server is not None})")
         if self.server is not None:
             try:
                 self.server.close()
-            except Exception:
-                pass
+                logger.debug("[SingleInstanceGuard] QLocalServer closed.")
+            except Exception as exc:
+                logger.warning(f"[SingleInstanceGuard] QLocalServer.close() error: {exc}")
             try:
-                QLocalServer.removeServer(self.key)
-            except Exception:
-                pass
+                removed: bool = QLocalServer.removeServer(self.key)
+                logger.debug(f"[SingleInstanceGuard] QLocalServer.removeServer() -> {removed}")
+            except Exception as exc:
+                logger.warning(f"[SingleInstanceGuard] QLocalServer.removeServer() error: {exc}")
             try:
                 self.server.deleteLater()
-            except Exception:
-                pass
+                logger.debug("[SingleInstanceGuard] QLocalServer scheduled for deleteLater().")
+            except Exception as exc:
+                logger.warning(f"[SingleInstanceGuard] QLocalServer.deleteLater() error: {exc}")
             self.server = None
 
 

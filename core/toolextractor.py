@@ -409,6 +409,18 @@ class ToolExtractor:
     def get_all_tool_schemas(self) -> List[Dict[str, Any]]:
         return tool_registry.get_all_tool_schemas()
 
+    def get_prompt_overlay_tools(self) -> List[Dict[str, Any]]:
+        return tool_registry.get_prompt_overlay_tools()
+
+    def should_notify_on_complete(self, tool_name: str, default: bool = True) -> bool:
+        return tool_registry.should_notify_on_complete(tool_name, default=default)
+
+    def is_llm_tool(self, tool_name: str) -> bool:
+        return tool_registry.is_llm_tool(tool_name)
+
+    def is_prompt_overlay_tool(self, tool_name: str) -> bool:
+        return tool_registry.is_prompt_overlay_tool(tool_name)
+
     def get_tool_summaries(self) -> List[Dict[str, str]]:
         return tool_registry.get_tool_summaries()
 

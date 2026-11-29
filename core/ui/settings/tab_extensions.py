@@ -1,5 +1,6 @@
 from __future__ import annotations
 from typing import Any
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QComboBox,
     QFrame,
@@ -91,6 +92,9 @@ def build_extensions_tab(dlg: Any) -> QWidget:
 
     dlg.list_ext_tools = QListWidget()
     dlg.list_ext_tools.setObjectName("extToolsList")
+    dlg.list_ext_tools.setWordWrap(True)
+    dlg.list_ext_tools.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+    dlg.list_ext_tools.setResizeMode(QListWidget.ResizeMode.Adjust)
     detail_layout.addWidget(dlg.list_ext_tools, 1)
 
     folder_btn_row: QHBoxLayout = QHBoxLayout()

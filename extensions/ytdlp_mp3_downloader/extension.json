@@ -1,0 +1,79 @@
+{
+    "id": "ytdlp_mp3_downloader",
+    "name": "YouTube MP3 Downloader",
+    "version": "1.0.0",
+    "author": "Zigatronz",
+    "type": "utility",
+    "persist_chat": true,
+    "description": "Download MP3 audio from YouTube or YouTube Music with embedded ID3 metadata and cover art using Ethorax's configured SearXNG and Ollama SLM, plus a themed desktop queue and tag editor.",
+    "tools": [
+        {
+            "type": "function",
+            "targets": [
+                "llm"
+            ],
+            "notify_on_complete": false,
+            "keywords": [
+                "youtube",
+                "youtube music",
+                "youtu.be",
+                "ytdlp",
+                "yt-dlp",
+                "mp3",
+                "download mp3",
+                "download song",
+                "download music",
+                "download audio",
+                "youtube mp3"
+            ],
+            "function": {
+                "name": "youtube_mp3_download",
+                "description": "Download a YouTube or YouTube Music URL as an MP3 file with embedded tags and cover art into Ethorax userdata downloads. Requires a valid YouTube or YouTube Music URL — if the user did not provide one, call 'ask_user_clarification' (with a 'url' field) first to ask the user for the URL before calling this tool. Shows a clickable completion notification that opens the download folder and selects the MP3 file.",
+                "requires_ui_thread": false,
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "url": {
+                            "type": "string",
+                            "description": "Required YouTube or YouTube Music video URL to download as MP3. If missing, ask the user using 'ask_user_clarification' with field type 'url'."
+                        }
+                    },
+                    "required": [
+                        "url"
+                    ]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "ui_bound": true,
+            "targets": [
+                "llm",
+                "prompt_overlay"
+            ],
+            "notify_on_complete": false,
+            "keywords": [
+                "youtube mp3 gui",
+                "mp3 downloader window",
+                "open youtube downloader",
+                "music downloader gui",
+                "mp3 metadata editor"
+            ],
+            "function": {
+                "name": "open_youtube_mp3_downloader",
+                "description": "Open the themed YouTube MP3 Downloader desktop window with download queue, live status tracking, and interactive MP3 metadata and cover art editor.",
+                "requires_ui_thread": true,
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "url": {
+                            "type": "string",
+                            "description": "Optional YouTube or YouTube Music URL to queue immediately in the window."
+                        }
+                    },
+                    "required": []
+                }
+            }
+        }
+    ]
+}

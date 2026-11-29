@@ -1096,6 +1096,98 @@
             "ui_bound": false,
             "requires": [],
             "keywords": [
+                "move",
+                "rename",
+                "relocate",
+                "transfer",
+                "mv",
+                "file",
+                "folder",
+                "directory",
+                "path",
+                "organize",
+                "sort"
+            ],
+            "group": "filesystem_io",
+            "function": {
+                "name": "move_path",
+                "description": "Moves or renames a local file or folder. If destination is an existing directory (or ends with a path separator / into_directory=true), moves source inside that directory; otherwise moves or renames source to destination.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "source": {
+                            "type": "string",
+                            "description": "Existing file or folder path to move or rename (relative to Ethorax root, '~', or an absolute path)."
+                        },
+                        "destination": {
+                            "type": "string",
+                            "description": "Target file/folder path or target directory to move source into."
+                        },
+                        "conflict_policy": {
+                            "type": "string",
+                            "description": "How to handle an existing file/folder at the target path: 'error' (default), 'rename' (auto-suffix like 'file (1).ext'), or 'overwrite' (moves old target to Trash before replacing).",
+                            "enum": [
+                                "error",
+                                "rename",
+                                "overwrite"
+                            ]
+                        },
+                        "create_dirs": {
+                            "type": "boolean",
+                            "description": "Automatically create missing parent/destination directories (default true)."
+                        },
+                        "into_directory": {
+                            "type": "boolean",
+                            "description": "If true, treat destination as a target directory even if it does not exist yet and place source inside it (default false)."
+                        }
+                    },
+                    "required": [
+                        "source",
+                        "destination"
+                    ]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "ui_bound": false,
+            "requires": [],
+            "keywords": [
+                "delete",
+                "remove",
+                "trash",
+                "recycle",
+                "bin",
+                "discard",
+                "rm",
+                "file",
+                "folder",
+                "directory",
+                "path"
+            ],
+            "group": "filesystem_io",
+            "function": {
+                "name": "delete_path",
+                "description": "Non-destructively deletes a local file or folder by moving it to the operating system Trash / Recycle Bin.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {
+                            "type": "string",
+                            "description": "Path to the file or folder to move to the system Trash / Recycle Bin (relative to Ethorax root, '~', or an absolute path)."
+                        }
+                    },
+                    "required": [
+                        "path"
+                    ]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "ui_bound": false,
+            "requires": [],
+            "keywords": [
                 "task",
                 "tasks",
                 "schedule",
@@ -1112,44 +1204,215 @@
                 "automation",
                 "monitor",
                 "alert",
-                "every"
+                "every",
+                "watch",
+                "watchdog",
+                "watcher",
+                "folder",
+                "directory",
+                "extension",
+                "whenever",
+                "arrives",
+                "appears",
+                "dropped",
+                "organize",
+                "click",
+                "prompt",
+                "ask",
+                "confirm",
+                "if",
+                "logic",
+                "branch",
+                "flow",
+                "workflow",
+                "interactive",
+                "new file",
+                "new files",
+                "only new",
+                "create task",
+                "new task",
+                "prompt overlay",
+                "notify me",
+                "click on"
             ],
             "group": "tasks",
             "function": {
                 "name": "create_task",
-                "description": "Creates a scheduled automated task, reminder, recurring calendar routine, or condition-guarded background monitor in Ethorax's Task Engine.",
+                "description": "Creates a scheduled automated task (once, interval, or calendar), condition-guarded monitor, or custom multi-step workflow in Ethorax's Task Engine. For folder watching tasks, prefer 'create_folder_watch_task' because its flat parameters are simpler and more reliable.",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "name": {
                             "type": "string",
-                            "description": "Human-readable name for the task (e.g., 'Daily Standup Reminder', 'High CPU Alert')."
+                            "description": "Human-readable name for the task (e.g., Daily Standup Reminder)."
                         },
                         "schedule": {
                             "type": "object",
-                            "description": "Schedule config: {'type': 'once'|'interval'|'calendar', 'run_at': 'YYYY-MM-DDTHH:MM:SS', 'interval_sec': 300, 'calendar': {'frequency': 'daily'|'weekly'|'monthly'|'annually', 'time': '09:00', 'day_of_week': 1, 'day_of_month': 1, 'month': 1}}."
+                            "description": "Schedule JSON object. Time-based types: once (with run_at ISO timestamp), interval (with interval_sec), or calendar (with calendar.frequency daily/weekly/monthly/annually and calendar.time HH:MM). Use forward slashes '/' in Windows paths."
                         },
                         "process": {
                             "type": "object",
-                            "description": "Action config: {'mode': 'direct'|'slm', 'direct_actions': [{'tool_name': 'send_notification', 'tool_args': {'title': '...', 'message': '...'}}], 'slm_prompt': '...', 'allowed_tools': ['send_notification']}."
+                            "description": "Action JSON object. Use mode 'direct' with direct_actions=[{\"tool_name\": \"...\", \"tool_args\": {...}}], mode 'flow' with steps=[...] (notify, prompt, tool, if, switch, set_var), or mode 'slm' with slm_prompt and allowed_tools."
                         },
                         "condition": {
                             "type": "object",
-                            "description": "Optional guard condition: {'tool_name': '...', 'tool_args': {}, 'extract_path': '', 'operator': '==|!=|>|<|>=|<=|contains|regex', 'target_value': '...'}."
+                            "description": "Optional guard condition object with tool_name, tool_args, extract_path, operator (==, !=, >, <, >=, <=, contains, regex), and target_value."
                         },
                         "fire_policy": {
                             "type": "object",
-                            "description": "Optional fire policy: {'mode': 'always'|'on_change'|'cooldown', 'cooldown_sec': 1800}."
+                            "description": "Optional fire policy object with mode (always, on_change, or cooldown) and cooldown_sec."
                         },
                         "auto_disable_on_fire": {
                             "type": "boolean",
-                            "description": "If true, disables the task automatically after it fires once (ideal for one-time alarms/reminders)."
+                            "description": "If true, disables the task automatically after it fires once."
                         }
                     },
                     "required": [
                         "name",
                         "schedule",
                         "process"
+                    ]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "ui_bound": false,
+            "requires": [],
+            "keywords": [
+                "task",
+                "tasks",
+                "create task",
+                "new task",
+                "watch",
+                "watchdog",
+                "watcher",
+                "folder",
+                "directory",
+                "extension",
+                "new file",
+                "new files",
+                "only new",
+                "notify",
+                "notify me",
+                "notification",
+                "click",
+                "click on",
+                "tap",
+                "prompt",
+                "prompt overlay",
+                "ask",
+                "confirm",
+                "move",
+                "open",
+                "launch",
+                "app launcher"
+            ],
+            "group": "tasks",
+            "function": {
+                "name": "create_folder_watch_task",
+                "description": "PREFERRED tool for creating a lightweight OS-event (0% idle CPU) folder watchdog task with flat parameters. Supports watching for new files by extension, showing a clickable notification, opening a Prompt Overlay confirmation/custom dialog, and launching an app (app_launch), moving files (move_path), or running any core/extension tool.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "name": {
+                            "type": "string",
+                            "description": "Short task name (e.g., Open New STL in OrcaSlicer)."
+                        },
+                        "watch_path": {
+                            "type": "string",
+                            "description": "Folder path to watch. Prefer forward slashes for Windows paths, e.g. D:/Users/Zigatronz/DIY Projects/STL"
+                        },
+                        "extensions": {
+                            "type": "array",
+                            "items": {
+                                "type": "string"
+                            },
+                            "description": "File extensions to match, e.g. [\".stl\"] or [\".pdf\", \".docx\"]. Omit or pass [] to match any file."
+                        },
+                        "pattern": {
+                            "type": "string",
+                            "description": "Optional filename glob filter such as invoice_*."
+                        },
+                        "new_only": {
+                            "type": "boolean",
+                            "description": "True (default) to trigger strictly on newly created/added files while ignoring existing files and edits."
+                        },
+                        "recursive": {
+                            "type": "boolean",
+                            "description": "Watch subfolders recursively (default false)."
+                        },
+                        "process_existing": {
+                            "type": "boolean",
+                            "description": "Also process files already in the folder on start (default false)."
+                        },
+                        "notify_title": {
+                            "type": "string",
+                            "description": "Optional notification title when a matching file arrives."
+                        },
+                        "notify_message": {
+                            "type": "string",
+                            "description": "Optional clickable notification text. Supports placeholders {file_name}, {file_path}, {file_stem}, {file_ext}, {watch_dir}. Clicking the notification triggers prompt_question or the action."
+                        },
+                        "notify_click_required": {
+                            "type": "boolean",
+                            "description": "If true (default when notify_message is paired with prompt/action), wait for user to click the notification before prompting or running the action."
+                        },
+                        "prompt_question": {
+                            "type": "string",
+                            "description": "Optional Prompt Overlay confirmation/input question (e.g., Do you want to open Orca for {file_name}?)."
+                        },
+                        "prompt_options": {
+                            "type": "array",
+                            "items": {
+                                "type": "string"
+                            },
+                            "description": "Preset choices for Prompt Overlay (default [\"yes\", \"no\"])."
+                        },
+                        "on_blank": {
+                            "type": "string",
+                            "description": "Optional action when user hits Enter on a blank Prompt Overlay (e.g. yes or no)."
+                        },
+                        "launch_app": {
+                            "type": "string",
+                            "description": "Shorthand app/executable name to launch via app_launch (e.g., OrcaSlicer-WaveOverhangs or explorer.exe)."
+                        },
+                        "launch_args": {
+                            "type": "string",
+                            "description": "Arguments passed to launch_app (defaults to {file_path})."
+                        },
+                        "move_to": {
+                            "type": "string",
+                            "description": "Shorthand destination folder path to move matching files into (use forward slashes for Windows paths)."
+                        },
+                        "action_tool": {
+                            "type": "string",
+                            "description": "Optional explicit tool name to run (on match, on click, or on yes), e.g. app_launch, move_path, delete_path, send_notification."
+                        },
+                        "action_args": {
+                            "type": "object",
+                            "description": "Optional arguments object for action_tool. Supports placeholders {file_path}, {file_name}, {watch_dir}, {custom_var}."
+                        },
+                        "on_no_tool": {
+                            "type": "string",
+                            "description": "Optional tool name to run if user answers no (omit to do nothing)."
+                        },
+                        "on_no_args": {
+                            "type": "object",
+                            "description": "Optional arguments object for on_no_tool."
+                        },
+                        "on_custom_tool": {
+                            "type": "string",
+                            "description": "Optional tool name to run if user enters custom text in Prompt Overlay (captured in {custom_var})."
+                        },
+                        "on_custom_args": {
+                            "type": "object",
+                            "description": "Optional arguments object for on_custom_tool (may use {custom_var})."
+                        }
+                    },
+                    "required": [
+                        "name",
+                        "watch_path"
                     ]
                 }
             }
@@ -1193,32 +1456,197 @@
             "keywords": [
                 "task",
                 "tasks",
-                "update",
-                "edit",
-                "modify",
-                "reschedule",
-                "change",
-                "reminder"
+                "inspect",
+                "details",
+                "info",
+                "config",
+                "configuration",
+                "view",
+                "show",
+                "watch",
+                "watchdog",
+                "schedule"
             ],
             "group": "tasks",
             "function": {
-                "name": "update_task",
-                "description": "Updates an existing scheduled task by task_id (rename, change schedule, condition, fire_policy, process actions, or auto_disable_on_fire).",
+                "name": "get_task",
+                "description": "Retrieves the full configuration (schedule, watch folder/extensions, guard condition, fire_policy, and direct/SLM process actions) of a single Ethorax task by task_id or task_name. Call this before modifying a task when you need to inspect its exact current settings.",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "task_id": {
                             "type": "string",
-                            "description": "The unique task ID returned by list_tasks or create_task."
-                        },
-                        "updates": {
-                            "type": "object",
-                            "description": "Dictionary of fields to update (e.g., name, schedule, condition, fire_policy, process, enabled, auto_disable_on_fire)."
+                            "description": "Task ID (e.g., 'task_a1b2c3d4') or exact/unique task name to inspect."
                         }
                     },
                     "required": [
-                        "task_id",
-                        "updates"
+                        "task_id"
+                    ]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "ui_bound": false,
+            "requires": [],
+            "keywords": [
+                "task",
+                "tasks",
+                "update",
+                "edit",
+                "modify",
+                "reschedule",
+                "change",
+                "rename",
+                "adjust",
+                "configure",
+                "reconfigure",
+                "reminder",
+                "watch",
+                "watchdog",
+                "watcher",
+                "folder",
+                "extension",
+                "destination",
+                "notify",
+                "notification",
+                "click",
+                "prompt",
+                "prompt overlay",
+                "confirm"
+            ],
+            "group": "tasks",
+            "function": {
+                "name": "modify_task",
+                "description": "Modifies an existing Ethorax task by task_id or task_name. PREFERRED way to add/change clickable notifications, Prompt Overlay yes/no/custom confirmations, app launches, or file moves: pass the flat parameters (notify_title, notify_message, notify_click_required, prompt_question, prompt_options, move_to, launch_app, launch_args, action_tool, action_args, on_no_tool, on_custom_tool, on_blank) directly — Ethorax automatically builds the properly nested on_click -> prompt -> yes/no flow and preserves existing actions when omitted.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "task_id": {
+                            "type": "string",
+                            "description": "The task ID (from list_tasks) or exact/unique task name to modify."
+                        },
+                        "new_name": {
+                            "type": "string",
+                            "description": "Optional new display name for the task."
+                        },
+                        "enabled": {
+                            "type": "boolean",
+                            "description": "Optional boolean to enable or disable the task."
+                        },
+                        "auto_disable_on_fire": {
+                            "type": "boolean",
+                            "description": "Optional boolean to auto-disable the task after firing once."
+                        },
+                        "watch_path": {
+                            "type": "string",
+                            "description": "Optional updated folder path to watch (use forward slashes '/' for Windows paths)."
+                        },
+                        "extensions": {
+                            "type": "array",
+                            "items": {
+                                "type": "string"
+                            },
+                            "description": "Optional updated file extensions list, e.g. [\".gcode\", \".stl\"]."
+                        },
+                        "new_only": {
+                            "type": "boolean",
+                            "description": "Optional boolean: true to trigger strictly on newly created files."
+                        },
+                        "notify_title": {
+                            "type": "string",
+                            "description": "Optional notification title to show when triggered."
+                        },
+                        "notify_message": {
+                            "type": "string",
+                            "description": "Optional clickable notification body text (supports {file_name}, {file_path}, {watch_dir}). Clicking the notification opens prompt_question or runs the action."
+                        },
+                        "notify_click_required": {
+                            "type": "boolean",
+                            "description": "If true (default when paired with prompt_question or an action), wait until the user clicks the notification before running prompt_question / action."
+                        },
+                        "prompt_question": {
+                            "type": "string",
+                            "description": "Optional Prompt Overlay confirmation/input question (e.g., Move {file_name}?)."
+                        },
+                        "prompt_options": {
+                            "type": "array",
+                            "items": {
+                                "type": "string"
+                            },
+                            "description": "Preset choices for Prompt Overlay (default [\"yes\", \"no\"])."
+                        },
+                        "on_blank": {
+                            "type": "string",
+                            "description": "Optional action when user presses Enter on a blank Prompt Overlay (e.g. yes or no)."
+                        },
+                        "move_to": {
+                            "type": "string",
+                            "description": "Optional destination folder path for moving matched files (omit to keep existing task's move_path/action when wrapping in notify/prompt)."
+                        },
+                        "launch_app": {
+                            "type": "string",
+                            "description": "Optional app or executable name to launch via app_launch."
+                        },
+                        "launch_args": {
+                            "type": "string",
+                            "description": "Optional arguments for launch_app (defaults to {file_path})."
+                        },
+                        "action_tool": {
+                            "type": "string",
+                            "description": "Optional explicit tool name to run (on click or on yes), e.g. move_path, app_launch, delete_path."
+                        },
+                        "action_args": {
+                            "type": "object",
+                            "description": "Optional arguments object for action_tool."
+                        },
+                        "on_no_tool": {
+                            "type": "string",
+                            "description": "Optional tool name to run when user answers no (omit to do nothing)."
+                        },
+                        "on_no_args": {
+                            "type": "object",
+                            "description": "Optional arguments object for on_no_tool."
+                        },
+                        "on_custom_tool": {
+                            "type": "string",
+                            "description": "Optional tool name to run when user types custom text (captured in {custom_var})."
+                        },
+                        "on_custom_args": {
+                            "type": "object",
+                            "description": "Optional arguments object for on_custom_tool."
+                        },
+                        "schedule": {
+                            "type": "object",
+                            "description": "Optional partial or full schedule update for time-based schedules (once, interval, calendar, or watch)."
+                        },
+                        "watch": {
+                            "type": "object",
+                            "description": "Optional partial update for schedule.watch."
+                        },
+                        "process": {
+                            "type": "object",
+                            "description": "Advanced full process override (only use if flat notify/prompt/action parameters cannot express the logic)."
+                        },
+                        "condition": {
+                            "type": "object",
+                            "description": "Optional partial or full guard condition update."
+                        },
+                        "clear_condition": {
+                            "type": "boolean",
+                            "description": "Set to true to remove any existing guard condition."
+                        },
+                        "fire_policy": {
+                            "type": "object",
+                            "description": "Optional fire policy update (always, on_change, cooldown)."
+                        },
+                        "updates": {
+                            "type": "object",
+                            "description": "Optional dictionary wrapper of any fields above."
+                        }
+                    },
+                    "required": [
+                        "task_id"
                     ]
                 }
             }

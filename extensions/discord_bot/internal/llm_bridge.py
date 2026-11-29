@@ -305,11 +305,29 @@ class DiscordLLMMixin:
         system_prompt: str = build_contextual_system_prompt(base_discord_prompt, tools=candidate_schemas)
 
         try:
-            from core.memory import memory_engine
+            from core.memory import collect_injection_for_prompt, memory_engine
 
-            mem_ctx: str = memory_engine.build_memory_context_for_prompt(clean_prompt)
+            inj_result: Dict[str, Any] = collect_injection_for_prompt(
+                clean_prompt,
+                already_injected={},
+                max_items=5,
+            )
+            mem_ctx: str = str(inj_result.get("formatted_block", "") or "").strip()
+            if mem_ctx:
+                injected_ids: List[str] = [
+                    str(m.get("_mem_id") or m.get("id") or "").strip()
+                    for m in (inj_result.get("injected") or [])
+                    if isinstance(m, dict) and str(m.get("_mem_id") or m.get("id") or "").strip()
+                ]
+                if injected_ids:
+                    memory_engine._record_access(injected_ids)
+            else:
+                mem_ctx = memory_engine.build_memory_context_for_prompt(clean_prompt)
             if mem_ctx:
                 system_prompt = f"{system_prompt}\n\n{mem_ctx}"
+                logger.debug(
+                    f"[discord_bot] Injected memory context ({len(mem_ctx)} chars) for prompt."
+                )
         except Exception as mem_exc:
             logger.debug(f"[discord_bot] Memory context skipped: {mem_exc}")
 

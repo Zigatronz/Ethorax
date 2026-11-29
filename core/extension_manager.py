@@ -261,7 +261,16 @@ class ExtensionManager:
             logger.debug(f"Extension dependency check skipped for '{ext_id}': {dep_exc}")
 
         self.activate_extension(ext_id)
+        self._invalidate_tool_registry_cache()
         return True
+
+    def _invalidate_tool_registry_cache(self) -> None:
+        try:
+            from core.tool_registry import tool_registry
+
+            tool_registry.invalidate_metadata_cache()
+        except Exception:
+            pass
 
     def disable_extension(self, ext_id: str) -> bool:
         # Disables an extension, triggers on_deactive, and persists configuration
@@ -275,6 +284,7 @@ class ExtensionManager:
             settings["enabled_extensions"] = enabled_ids
             save_settings(settings)
             logger.info(f"Extension '{ext_id}' disabled in settings.")
+        self._invalidate_tool_registry_cache()
         return True
 
     def update_extension_category(self, ext_id: str, new_category: str) -> bool:
@@ -318,6 +328,7 @@ class ExtensionManager:
         except Exception as dep_exc:
             logger.debug(f"Extension dependency check skipped during reload: {dep_exc}")
         self.activate_all_enabled_extensions()
+        self._invalidate_tool_registry_cache()
         enabled_ids: List[str] = list(self.get_enabled_extensions().keys())
         logger.info(
             f"Extension reload completed: {len(self.extensions)} total discovered, {len(enabled_ids)} active."

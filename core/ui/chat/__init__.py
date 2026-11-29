@@ -9,6 +9,7 @@ from core.ui.chat.media_preview import (
     ClickableImageLabel,
     ImagePreviewDialog,
 )
+from core.ui.chat.clarification_form import ClarificationFormCard
 from core.ui.chat.overlay_window import ChatOverlayWindow
 from core.ui.chat.steps_card import AIStepsCard
 
@@ -16,6 +17,7 @@ __all__ = [
     "AIStepsCard",
     "ActiveToolsBar",
     "ChatOverlayWindow",
+    "ClarificationFormCard",
     "ChatPromptInput",
     "ClickableImageLabel",
     "ImagePreviewDialog",

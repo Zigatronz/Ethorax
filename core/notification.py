@@ -183,6 +183,7 @@ class KDENeonNotificationCard(QWidget):
         level: str = "notify",
         duration_ms: int = MIN_NOTIFICATION_DURATION_MS,
         callback: Optional[Callable[[], None]] = None,
+        on_dismiss: Optional[Callable[[], None]] = None,
         on_closed: Optional[Callable[[KDENeonNotificationCard], None]] = None,
         parent: Optional[QWidget] = None,
     ) -> None:
@@ -193,8 +194,11 @@ class KDENeonNotificationCard(QWidget):
         self.duration_ms: int = max(MIN_NOTIFICATION_DURATION_MS, int(duration_ms))
         self.remaining_ms: int = self.duration_ms
         self.callback: Optional[Callable[[], None]] = callback
+        self.on_dismiss: Optional[Callable[[], None]] = on_dismiss
         self.on_closed: Optional[Callable[[KDENeonNotificationCard], None]] = on_closed
         self._is_hovered: bool = False
+        self._was_clicked: bool = False
+        self._dismiss_handled: bool = False
 
         # Frameless always-on-top tool overlay window
         self.setWindowFlags(
@@ -400,6 +404,7 @@ class KDENeonNotificationCard(QWidget):
     def mousePressEvent(self, event: QMouseEvent) -> None:
         # Trigger callback if specified when notification is clicked
         if event.button() == Qt.MouseButton.LeftButton:
+            self._was_clicked = True
             if self.callback is not None:
                 try:
                     self.callback()
@@ -410,8 +415,16 @@ class KDENeonNotificationCard(QWidget):
             super().mousePressEvent(event)
 
     def dismiss(self) -> None:
+        if self._dismiss_handled:
+            return
+        self._dismiss_handled = True
         self.tick_timer.stop()
         self.hide()
+        if not self._was_clicked and self.on_dismiss is not None:
+            try:
+                self.on_dismiss()
+            except Exception as exc:
+                logger.error(f"Notification on_dismiss callback error: {exc}")
         if self.on_closed is not None:
             self.on_closed(self)
         self.deleteLater()
@@ -467,6 +480,7 @@ class NotificationManager:
         level: str = "notify",
         duration_ms: int = MIN_NOTIFICATION_DURATION_MS,
         callback: Optional[Callable[[], None]] = None,
+        on_dismiss: Optional[Callable[[], None]] = None,
         play_audio: bool = True,
         style_override: Optional[str] = None,
     ) -> None:
@@ -517,6 +531,7 @@ class NotificationManager:
                 level=level,
                 duration_ms=effective_duration_ms,
                 callback=callback,
+                on_dismiss=on_dismiss,
                 on_closed=self._on_card_closed,
             )
             self._active_cards.append(card)

@@ -90,6 +90,7 @@ from core.ui.chat.input_bar import (
     ActiveToolsBar,
     ChatPromptInput,
 )
+from core.ui.chat.clarification_form import ClarificationFormCard
 from core.ui.chat.media_preview import ClickableImageLabel, ImagePreviewDialog
 from core.ui.chat.steps_card import AIStepsCard
 from core.ui.widgets import (
@@ -171,6 +172,8 @@ class ChatOverlayWindow(QWidget):
         self._inline_status_widget: Optional[QFrame] = None
         self._active_ai_steps_card: Optional[AIStepsCard] = None
         self._active_tools_bar: Optional[ActiveToolsBar] = None
+        self._active_clarification_card: Optional[ClarificationFormCard] = None
+        self._pending_clarification_ctx: Optional[Dict[str, Any]] = None
         self._streaming_bubble: Optional[MarkdownBubbleView] = None
         self._streaming_wrapper: Optional[QWidget] = None
         self._streaming_text_buffer: str = ""
@@ -723,7 +726,7 @@ class ChatOverlayWindow(QWidget):
         if hasattr(self, "pending_attachments_layout"):
             self._refresh_pending_attachments_bar()
 
-        for widget_cls in (MarkdownBubbleView, CollapsibleMessageCard, AIStepsCard, ActiveToolsBar, ClickableImageLabel):
+        for widget_cls in (MarkdownBubbleView, CollapsibleMessageCard, AIStepsCard, ActiveToolsBar, ClickableImageLabel, ClarificationFormCard):
             for child in self.findChildren(widget_cls):
                 try:
                     child.refresh_theme()
@@ -1228,6 +1231,7 @@ class ChatOverlayWindow(QWidget):
 
         if not was_visible:
             self._restore_window_geometry()
+            theme_manager.play_sound("ui_pop")
         self.showNormal()
         self.raise_()
         self.activateWindow()
@@ -1243,6 +1247,7 @@ class ChatOverlayWindow(QWidget):
         self.refresh_active_view()
         if not was_visible:
             self._restore_window_geometry()
+            theme_manager.play_sound("ui_pop")
         self.showNormal()
         self.raise_()
         self.activateWindow()
@@ -1470,6 +1475,9 @@ class ChatOverlayWindow(QWidget):
 
     def _refresh_session_list(self) -> None:
         # Clears and re-populates the Left Pane session list with full width matching '+ New Chat'
+        vbar = self.session_scroll.verticalScrollBar() if hasattr(self, "session_scroll") else None
+        saved_scroll: int = int(vbar.value()) if vbar is not None else 0
+        self.session_list_widget.setUpdatesEnabled(False)
         clear_layout(self.session_list_layout)
 
         if self._is_remote_mode() and self._remote_state is not None:
@@ -1509,6 +1517,7 @@ class ChatOverlayWindow(QWidget):
             btn_select: QPushButton = QPushButton(s_title)
             btn_select.setMinimumWidth(0)
             btn_select.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+            btn_select.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             btn_select.setCursor(Qt.CursorShape.PointingHandCursor)
             btn_select.setToolTip(s_title)
             if is_active:
@@ -1527,6 +1536,7 @@ class ChatOverlayWindow(QWidget):
 
             btn_rename: QPushButton = QPushButton("✎")
             btn_rename.setFixedSize(22, 22)
+            btn_rename.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             btn_rename.setCursor(Qt.CursorShape.PointingHandCursor)
             btn_rename.setToolTip("Rename Session (Manual or Auto Rename via SLM)")
             btn_rename.setStyleSheet(
@@ -1540,6 +1550,7 @@ class ChatOverlayWindow(QWidget):
 
             btn_delete: QPushButton = QPushButton("✕")
             btn_delete.setFixedSize(22, 22)
+            btn_delete.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             btn_delete.setCursor(Qt.CursorShape.PointingHandCursor)
             btn_delete.setToolTip("Delete Session")
             btn_delete.setStyleSheet(
@@ -1552,6 +1563,16 @@ class ChatOverlayWindow(QWidget):
             self.session_list_layout.addWidget(row_frame)
 
         self.session_list_layout.addStretch()
+        self.session_list_widget.setUpdatesEnabled(True)
+        if vbar is not None:
+            def _restore_session_scroll(pos: int = saved_scroll) -> None:
+                try:
+                    bar = self.session_scroll.verticalScrollBar()
+                    bar.setValue(min(pos, bar.maximum()))
+                except RuntimeError:
+                    pass
+            _restore_session_scroll()
+            QTimer.singleShot(0, _restore_session_scroll)
 
     def _trigger_slm_session_rename(
         self,
@@ -1910,6 +1931,7 @@ class ChatOverlayWindow(QWidget):
         self._inline_status_widget = None
         self._active_ai_steps_card = None
         self._active_tools_bar = None
+        self._active_clarification_card = None
         self._latest_user_widget = None
         self._assistant_bubbles.clear()
         self._user_bubbles.clear()
@@ -1949,7 +1971,7 @@ class ChatOverlayWindow(QWidget):
 
             if role == "assistant" and not content.strip() and msg.get("tool_calls"):
                 continue
-            if role == "tool" and (idx in covered_tool_indices or tool_name == "save_memory"):
+            if role == "tool" and (idx in covered_tool_indices or tool_name in ("save_memory", "ask_user_clarification")):
                 continue
 
             if role == "assistant" and msg_ai_steps:
@@ -1978,6 +2000,17 @@ class ChatOverlayWindow(QWidget):
                 )
                 continue
 
+            if role == "clarification_form":
+                tail_offset = 2 if self._inline_status_widget is not None else 1
+                insert_idx = max(0, self.transcript_layout.count() - tail_offset)
+                locked_card: ClarificationFormCard = ClarificationFormCard(
+                    form_spec=dict(msg.get("spec") or {}),
+                    initial_state=str(msg.get("state") or "submitted"),
+                    initial_answers=dict(msg.get("answers") or {}),
+                )
+                self.transcript_layout.insertWidget(insert_idx, locked_card)
+                continue
+
             if role in ("user", "assistant", "system", "tool"):
                 raw_dur: Any = msg.get("duration_sec")
                 msg_dur: Optional[float] = float(raw_dur) if isinstance(raw_dur, (int, float)) else None
@@ -1995,6 +2028,12 @@ class ChatOverlayWindow(QWidget):
             if role == "user" and "active_tools" in msg:
                 saved_tools: List[str] = [str(t) for t in (msg.get("active_tools") or [])]
                 self._insert_active_tools_bar(saved_tools)
+
+        if (
+            self._pending_clarification_ctx is not None
+            and str(self._pending_clarification_ctx.get("session_id", "")) == str(session_data.get("id", ""))
+        ):
+            self._mount_clarification_card(dict(self._pending_clarification_ctx.get("arguments") or {}))
 
         self._scroll_transcript_to_bottom()
 
@@ -3504,6 +3543,7 @@ class ChatOverlayWindow(QWidget):
                 pass
             self._current_research_worker = None
 
+        self._cancel_pending_clarification_for_stop()
         steps_snapshot: List[Dict[str, str]] = self._finalize_active_ai_steps(auto_collapse=True)
         partial_text: str = str(self._streaming_text_buffer or "").strip()
         self._clear_streaming_bubble()
@@ -3915,10 +3955,13 @@ class ChatOverlayWindow(QWidget):
 
         active_session["model"] = selected_model
         worker_messages: List[Dict[str, Any]] = [
-            m for m in history_messages if str(m.get("role", "")) not in ("memory_injection", "memory_saved")
+            dict(m) for m in history_messages if str(m.get("role", "")) not in ("memory_injection", "memory_saved", "clarification_form")
         ]
         if injected_block:
-            worker_messages.append({"role": "system", "content": injected_block})
+            if worker_messages and str(worker_messages[0].get("role", "")).strip().lower() == "system":
+                worker_messages[0]["content"] = f"{str(worker_messages[0].get('content', '')).rstrip()}\n\n{injected_block}"
+            else:
+                worker_messages.insert(0, {"role": "system", "content": injected_block})
 
         worker = OllamaChatWorker(
             messages=worker_messages,
@@ -3927,6 +3970,7 @@ class ChatOverlayWindow(QWidget):
             port=int(settings.get("ollama_port", 11434)),
             model_name=selected_model,
             web_search_grounded=web_search_grounded,
+            enable_ask_user=not self._is_remote_mode(),
             parent=None,
         )
         self._register_worker(worker)
@@ -4131,7 +4175,31 @@ class ChatOverlayWindow(QWidget):
                 "Call the 'web_search' tool now using the account name, handle, or subject identified in the image "
                 "(for example, searching the handle/username and keywords from the user's question)."
             )
-        # Case 3: AI Web Search Grounding mode is ON, but model answered from memory without calling web_search
+        # Case 3: User explicitly asked to create a task, but model answered without calling a task creation tool
+        elif (
+            bool(available_names & {"create_folder_watch_task", "create_task"})
+            and not (self._executed_tools_in_turn & {"create_folder_watch_task", "create_task"})
+            and not self._executed_tools_in_turn
+            and bool(re.search(r"\b(?:create|add|make|set\s+up|schedule)\s+(?:a\s+|an\s+|new\s+)?task\b", prompt_low))
+        ):
+            is_folder_watch_req: bool = bool(
+                re.search(r"\b(?:new\s+file|watch|folder|directory|extension|\.[a-z0-9]{1,8})\b|[a-z]:[/\\]", prompt_low)
+            )
+            if is_folder_watch_req and "create_folder_watch_task" in available_names:
+                missing_tool = "create_folder_watch_task"
+                step_detail = "User requested a folder-watch task; enforcing flat 'create_folder_watch_task' tool call."
+                nudge_user_msg = (
+                    "Execute the request now by calling 'create_folder_watch_task' with flat parameters "
+                    "(use forward slashes '/' in watch_path, set extensions, notify_message, prompt_question, launch_app/launch_args or move_to)."
+                )
+            else:
+                missing_tool = "create_task"
+                step_detail = "User explicitly requested creating a task; enforcing 'create_task' tool execution."
+                nudge_user_msg = (
+                    "Execute the request now by calling 'create_task' with valid JSON arguments "
+                    "(use forward slashes '/' for Windows paths)."
+                )
+        # Case 4: AI Web Search Grounding mode is ON, but model answered from memory without calling web_search
         elif (
             self._web_search_mode
             and searxng_manager.is_available()
@@ -4165,13 +4233,18 @@ class ChatOverlayWindow(QWidget):
             step_detail,
         )
 
-        # Do NOT append the premature draft answer so the model isn't anchored to repeating it
+        # Do NOT append the premature draft answer, and preserve strict role alternation (no user->user)
         next_messages: List[Dict[str, Any]] = [
-            m
+            dict(m)
             for m in session_msgs
-            if str(m.get("role", "")) not in ("memory_injection", "memory_saved")
+            if str(m.get("role", "")) not in ("memory_injection", "memory_saved", "clarification_form")
         ]
-        next_messages.append({"role": "user", "content": nudge_user_msg})
+        if next_messages and str(next_messages[-1].get("role", "")).strip().lower() == "user":
+            next_messages[-1]["content"] = (
+                f"{str(next_messages[-1].get('content', '')).rstrip()}\n\n[Execution Directive: {nudge_user_msg}]"
+            )
+        else:
+            next_messages.append({"role": "user", "content": nudge_user_msg})
 
         selected_model: str = self._active_request_model or get_configured_main_model(settings)
         self._active_request_model = selected_model
@@ -4223,7 +4296,15 @@ class ChatOverlayWindow(QWidget):
         if not str(text or "").strip():
             self._active_request_session_id = ""
             if viewing_same:
-                self._set_inline_processing_status("Model returned an empty response; try again or rephrase.")
+                used_m_low: str = str(self._active_request_model or "").lower()
+                hint_suffix: str = (
+                    " (Tip: for qwen3 in Ollama, set OLLAMA_GO_TEMPLATE=false and restart Ollama.)"
+                    if "qwen3" in used_m_low
+                    else ""
+                )
+                self._set_inline_processing_status(
+                    f"Model returned an empty response; try again or rephrase.{hint_suffix}"
+                )
             return
 
         settings: Dict[str, Any] = load_settings()
@@ -4316,6 +4397,43 @@ class ChatOverlayWindow(QWidget):
                 any_tool_error = True
                 last_error_msg = f"Duplicate call to '{current_tool_name}' with identical arguments skipped; choose a different tool or query."
                 continue
+
+            if current_tool_name == "ask_user_clarification":
+                self._ensure_active_ai_steps_card(
+                    "❓ Clarification Requested",
+                    str(current_args.get("title") or "Waiting for user form input..."),
+                )
+                active_session["messages"].append({
+                    "role": "assistant",
+                    "model": selected_model,
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "function": {
+                                "name": current_tool_name,
+                                "arguments": current_args,
+                            }
+                        }
+                    ],
+                })
+                chat_session_manager.save_session(active_session)
+                self._pending_clarification_ctx = {
+                    "session_id": self._active_request_session_id,
+                    "tool_name": current_tool_name,
+                    "arguments": dict(current_args),
+                    "selected_model": selected_model,
+                }
+                if self._is_viewing_request_session():
+                    self._mount_clarification_card(current_args)
+                    self._set_inline_processing_status("Waiting for your clarification...")
+                if not self.isVisible() or not self.isActiveWindow():
+                    notification_manager.notify(
+                        title=str(current_args.get("title") or "Clarification Needed"),
+                        message=str(current_args.get("message") or "Ethorax needs a quick clarification to continue."),
+                        level="notify",
+                        callback=self.bring_to_front,
+                    )
+                return
 
             step_num: int = self._tool_call_depth + 1
             is_hidden_mem_tool: bool = current_tool_name == "save_memory"
@@ -4457,7 +4575,7 @@ class ChatOverlayWindow(QWidget):
             )
 
         next_messages: List[Dict[str, Any]] = [
-            m for m in active_session["messages"] if str(m.get("role", "")) not in ("memory_injection", "memory_saved")
+            m for m in active_session["messages"] if str(m.get("role", "")) not in ("memory_injection", "memory_saved", "clarification_form")
         ]
         if any_tool_error and remaining_schemas:
             recovery_hint: str = (
@@ -4479,6 +4597,7 @@ class ChatOverlayWindow(QWidget):
             port=int(settings.get("ollama_port", 11434)),
             model_name=selected_model,
             web_search_grounded=web_search_grounded,
+            enable_ask_user=bool(self._tool_call_depth < max_react_steps and not self._is_remote_mode()),
             parent=None,
         )
         self._register_worker(worker)
@@ -4491,6 +4610,149 @@ class ChatOverlayWindow(QWidget):
         worker.tool_call_requested.connect(self._on_tool_call_requested)
         worker.request_failed.connect(self._on_chat_failed)
         worker.start()
+
+    def _mount_clarification_card(self, form_args: Dict[str, Any]) -> None:
+        if self._active_clarification_card is not None:
+            try:
+                self._active_clarification_card.setParent(None)
+                self._active_clarification_card.deleteLater()
+            except RuntimeError:
+                pass
+            self._active_clarification_card = None
+
+        tail_offset: int = 2 if self._inline_status_widget is not None else 1
+        insert_idx: int = max(0, self.transcript_layout.count() - tail_offset)
+        card: ClarificationFormCard = ClarificationFormCard(form_spec=form_args, initial_state="active")
+        card.submitted.connect(self._on_clarification_submitted)
+        card.cancelled.connect(self._on_clarification_cancelled)
+        self.transcript_layout.insertWidget(insert_idx, card)
+        self._active_clarification_card = card
+        self._scroll_transcript_to_bottom(force=True)
+
+    def _cancel_pending_clarification_for_stop(self) -> None:
+        ctx: Optional[Dict[str, Any]] = self._pending_clarification_ctx
+        self._pending_clarification_ctx = None
+        card: Optional[ClarificationFormCard] = self._active_clarification_card
+        self._active_clarification_card = None
+        if card is not None:
+            try:
+                card.mark_cancelled()
+            except RuntimeError:
+                pass
+        if ctx is None:
+            return
+        req_sid: str = str(ctx.get("session_id", "")).strip()
+        target_session = self._load_target_session_without_switching_view(req_sid)
+        cancel_payload: str = json.dumps({"status": "cancelled", "message": "User stopped generation."}, indent=4)
+        target_session["messages"].append({
+            "role": "tool",
+            "name": "ask_user_clarification",
+            "content": cancel_payload,
+        })
+        target_session["messages"].append({
+            "role": "clarification_form",
+            "state": "cancelled",
+            "spec": dict(ctx.get("arguments") or {}),
+            "answers": {},
+            "content": cancel_payload,
+        })
+        chat_session_manager.save_session(target_session)
+
+    def _on_clarification_submitted(self, answers: Dict[str, Any]) -> None:
+        ctx: Optional[Dict[str, Any]] = self._pending_clarification_ctx
+        if ctx is None or self._user_stop_requested:
+            return
+        self._pending_clarification_ctx = None
+        self._active_clarification_card = None
+
+        req_sid: str = str(ctx.get("session_id", "")).strip()
+        target_session = self._load_target_session_without_switching_view(req_sid)
+        result_data: Dict[str, Any] = {"status": "submitted", "answers": dict(answers or {})}
+        formatted_result: str = json.dumps(result_data, indent=4, ensure_ascii=False)
+
+        self._executed_tools_in_turn.add("ask_user_clarification")
+        self._tool_call_depth += 1
+        self._ensure_active_ai_steps_card("✓ Clarification Submitted", formatted_result)
+
+        target_session["messages"].append({
+            "role": "tool",
+            "name": "ask_user_clarification",
+            "content": formatted_result,
+        })
+        target_session["messages"].append({
+            "role": "clarification_form",
+            "state": "submitted",
+            "spec": dict(ctx.get("arguments") or {}),
+            "answers": dict(answers or {}),
+            "content": formatted_result,
+        })
+        chat_session_manager.save_session(target_session)
+
+        settings: Dict[str, Any] = load_settings()
+        max_react_steps: int = max(1, min(25, int(settings.get("react_max_steps", 6) or 6)))
+        remaining_tool_names: List[str] = (
+            list(self._turn_tool_names) if self._tool_call_depth < max_react_steps else []
+        )
+        remaining_schemas: List[Dict[str, Any]] = tool_extractor.filter_schemas_by_names(remaining_tool_names)
+        selected_model: str = get_configured_main_model(settings)
+        self._active_request_model = selected_model
+        self._set_inline_processing_status("Continuing with your clarification...")
+
+        next_messages: List[Dict[str, Any]] = [
+            m for m in target_session["messages"] if str(m.get("role", "")) not in ("memory_injection", "memory_saved", "clarification_form")
+        ]
+        web_search_grounded: bool = bool(
+            self._web_search_mode
+            and searxng_manager.is_available()
+            and not self._is_remote_mode()
+        )
+        worker = OllamaChatWorker(
+            messages=next_messages,
+            tools=remaining_schemas,
+            host=str(settings.get("ollama_host", "127.0.0.1")),
+            port=int(settings.get("ollama_port", 11434)),
+            model_name=selected_model,
+            web_search_grounded=web_search_grounded,
+            enable_ask_user=bool(self._tool_call_depth < max_react_steps and not self._is_remote_mode()),
+            parent=None,
+        )
+        self._register_worker(worker)
+        self._current_chat_worker = worker
+        worker.token_streamed.connect(self._on_llm_token_streamed)
+        worker.thinking_extracted.connect(self._on_llm_thinking_extracted)
+        worker.memory_injected.connect(self._on_llm_memory_injected)
+        worker.token_usage_updated.connect(self._on_llm_token_usage_updated)
+        worker.response_ready.connect(self._on_llm_response)
+        worker.tool_call_requested.connect(self._on_tool_call_requested)
+        worker.request_failed.connect(self._on_chat_failed)
+        worker.start()
+
+    def _on_clarification_cancelled(self) -> None:
+        ctx: Optional[Dict[str, Any]] = self._pending_clarification_ctx
+        self._pending_clarification_ctx = None
+        self._active_clarification_card = None
+        if ctx is not None:
+            req_sid: str = str(ctx.get("session_id", "")).strip()
+            target_session = self._load_target_session_without_switching_view(req_sid)
+            cancel_payload: str = json.dumps({"status": "cancelled", "message": "User cancelled the clarification form."}, indent=4)
+            target_session["messages"].append({
+                "role": "tool",
+                "name": "ask_user_clarification",
+                "content": cancel_payload,
+            })
+            target_session["messages"].append({
+                "role": "clarification_form",
+                "state": "cancelled",
+                "spec": dict(ctx.get("arguments") or {}),
+                "answers": {},
+                "content": cancel_payload,
+            })
+            chat_session_manager.save_session(target_session)
+        self._is_processing = False
+        self._set_send_button_running(False)
+        self._set_inline_processing_status("")
+        self._finalize_active_ai_steps(auto_collapse=True)
+        self._active_request_session_id = ""
 
     def _on_remote_chat_completed(self, ok: bool, resp: Dict[str, Any], error: str) -> None:
         if self._user_stop_requested:

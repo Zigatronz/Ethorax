@@ -1,4 +1,5 @@
 from __future__ import annotations
+from datetime import datetime
 import socket
 from typing import Any, Dict, List, Optional, Union
 from PySide6.QtCore import Qt, Signal, QUrl
@@ -41,15 +42,14 @@ from core.ui.settings.dialogs import (
     MeshPairingDialog,
     TaskEditorDialog,
 )
+from core.ui.settings.tab_about import build_about_tab
 from core.ui.settings.tab_extensions import build_extensions_tab
-from core.ui.settings.tab_general import (
-    build_about_tab,
-    build_general_tab,
-    build_quick_launch_tab,
-)
+from core.ui.settings.tab_general import build_general_tab
+from core.ui.settings.tab_memory import build_memory_tab
 from core.ui.settings.tab_mesh import build_mesh_tab
 from core.ui.settings.tab_models import build_models_tab
-from core.ui.settings.tab_tasks_memory import build_memory_tab, build_tasks_tab
+from core.ui.settings.tab_prompt_overlay import build_prompt_overlay_tab
+from core.ui.settings.tab_tasks import build_tasks_tab
 from core.ui.settings.tab_theme import build_theme_tab
 from core.ui.widgets import ModernToggleSwitch, clear_layout, style_combobox_popup
 
@@ -83,6 +83,9 @@ class SettingsDialog(QDialog):
         self.ext_toggles: Dict[str, ModernToggleSwitch] = {}
         self._selected_ext_id: Optional[str] = None
         self._models_fetch_worker: Optional[Any] = None
+        self._mesh_ping_workers: List[Any] = []
+        self._memory_sort_col: int = 2
+        self._memory_sort_desc: bool = True
         self._searxng_status_state: str = "muted"
 
         self._init_ui()
@@ -129,6 +132,7 @@ class SettingsDialog(QDialog):
 
     def showEvent(self, event: Any) -> None:
         super().showEvent(event)
+        theme_manager.play_sound("ui_pop")
         center_widget_on_cursor_screen(self)
 
     def _set_searxng_status(self, text: str, state: str = "muted") -> None:
@@ -522,7 +526,7 @@ QPushButton#compactDangerBtn:hover {{
         self.tab_models: QWidget = build_models_tab(self)
         self.tabs.addTab(self.tab_models, "AI && Ollama")
 
-        self.tab_quick_launch: QWidget = build_quick_launch_tab(self)
+        self.tab_quick_launch: QWidget = build_prompt_overlay_tab(self)
         self.tabs.addTab(self.tab_quick_launch, "Prompt Overlay")
 
         self.tab_extensions: QWidget = build_extensions_tab(self)
@@ -747,8 +751,11 @@ QPushButton#compactDangerBtn:hover {{
             t_name = func.get("name", "unnamed")
             t_desc = func.get("description", "")
             params = list(func.get("parameters", {}).get("properties", {}).keys())
-            item_text = f"• {t_name}({', '.join(params)})\n  {t_desc}"
-            self.list_ext_tools.addItem(QListWidgetItem(item_text))
+            item_text = f"• {t_name}({', '.join(params)})\n{t_desc}"
+            item = QListWidgetItem(item_text)
+            item.setToolTip(item_text)
+            self.list_ext_tools.addItem(item)
+        self.list_ext_tools.doItemsLayout()
 
     def _on_ext_category_changed(self, new_cat: str) -> None:
         if not self._selected_ext_id or not new_cat.strip():
@@ -955,8 +962,28 @@ QPushButton#compactDangerBtn:hover {{
 
     def _ping_mesh_peer(self, node_id: str, display_name: str) -> None:
         from core.mesh import mesh_manager
+        from core.mesh.workers import MeshPingWorker
 
-        ok, msg = mesh_manager.ping_peer(node_id)
+        if hasattr(self, "lbl_mesh_scan_status"):
+            self.lbl_mesh_scan_status.setText(f"Pinging {display_name}...")
+
+        worker = MeshPingWorker(mesh_manager, node_id=node_id, display_name=display_name, parent=self)
+        self._mesh_ping_workers.append(worker)
+        worker.ping_finished.connect(self._on_mesh_ping_finished)
+        worker.finished.connect(lambda w=worker: self._cleanup_mesh_ping_worker(w))
+        worker.start()
+
+    def _cleanup_mesh_ping_worker(self, worker: Any) -> None:
+        if worker in self._mesh_ping_workers:
+            self._mesh_ping_workers.remove(worker)
+        try:
+            worker.deleteLater()
+        except RuntimeError:
+            pass
+
+    def _on_mesh_ping_finished(self, _node_id: str, display_name: str, ok: bool, msg: str) -> None:
+        if hasattr(self, "lbl_mesh_scan_status"):
+            self.lbl_mesh_scan_status.setText(f"Ping {display_name}: {'Online' if ok else 'Failed'}")
         notification_manager.notify(
             title=f"Mesh Ping: {display_name}",
             message=msg,
@@ -995,7 +1022,12 @@ QPushButton#compactDangerBtn:hover {{
             self.tasks_table.setItem(
                 row_idx, 3, QTableWidgetItem(str(task.get("process", {}).get("mode", "direct")).upper())
             )
-            self.tasks_table.setItem(row_idx, 4, QTableWidgetItem(str(task.get("next_run", "") or "—")))
+            is_watch_active: bool = (
+                bool(task.get("enabled", True))
+                and str(task.get("schedule", {}).get("type", "")).lower() == "watch"
+            )
+            next_run_lbl: str = "Watching" if is_watch_active else str(task.get("next_run", "") or "—")
+            self.tasks_table.setItem(row_idx, 4, QTableWidgetItem(next_run_lbl))
 
             toggle_wrap: QWidget = QWidget()
             toggle_wrap.setObjectName("settingsTransparentBody")
@@ -1078,6 +1110,52 @@ QPushButton#compactDangerBtn:hover {{
         item = self.memory_table.item(row, 0)
         return str(item.data(Qt.ItemDataRole.UserRole) or "") if item is not None else ""
 
+    @staticmethod
+    def _parse_memory_timestamp(raw_iso: str) -> float:
+        clean: str = str(raw_iso or "").strip()
+        if not clean:
+            return 0.0
+        try:
+            return datetime.fromisoformat(clean).timestamp()
+        except Exception:
+            return 0.0
+
+    @staticmethod
+    def _format_relative_duration(raw_iso: str) -> str:
+        clean: str = str(raw_iso or "").strip()
+        if not clean:
+            return "Never"
+        try:
+            dt: datetime = datetime.fromisoformat(clean)
+        except Exception:
+            return "Never"
+        delta_sec: int = max(0, int((datetime.now() - dt).total_seconds()))
+        if delta_sec < 60:
+            return "just now"
+        mins: int = delta_sec // 60
+        if mins < 60:
+            return f"{mins} min ago" if mins == 1 else f"{mins} mins ago"
+        hours: int = mins // 60
+        if hours < 24:
+            return f"{hours} hour ago" if hours == 1 else f"{hours} hours ago"
+        days: int = hours // 24
+        if days < 30:
+            return f"{days} day ago" if days == 1 else f"{days} days ago"
+        months: int = days // 30
+        if months < 12:
+            return f"{months} month ago" if months == 1 else f"{months} months ago"
+        years: int = days // 365
+        return f"{years} year ago" if years == 1 else f"{years} years ago"
+
+    def _on_memory_header_clicked(self, col_idx: int) -> None:
+        if self._memory_sort_col == col_idx:
+            self._memory_sort_desc = not self._memory_sort_desc
+        else:
+            self._memory_sort_col = col_idx
+            # Default descending for Last Access / Access Count, ascending for text columns
+            self._memory_sort_desc = col_idx in (2, 3)
+        self._refresh_memories_list()
+
     def _refresh_memories_list(self) -> None:
         if not hasattr(self, "memory_table"):
             return
@@ -1089,6 +1167,24 @@ QPushButton#compactDangerBtn:hover {{
             if query
             else memory_engine.list_all_memories()
         )
+
+        def _sort_key(rec: Dict[str, Any]) -> Any:
+            col = self._memory_sort_col
+            if col == 0:
+                return str(rec.get("summary", "")).lower()
+            if col == 1:
+                return ", ".join(rec.get("tags", [])).lower()
+            if col == 3:
+                return int(rec.get("access_count", 0) or 0)
+            raw_ts = str(rec.get("last_accessed") or rec.get("updated_at") or "")
+            return self._parse_memory_timestamp(raw_ts)
+
+        records.sort(key=_sort_key, reverse=self._memory_sort_desc)
+        self.memory_table.horizontalHeader().setSortIndicator(
+            self._memory_sort_col,
+            Qt.SortOrder.DescendingOrder if self._memory_sort_desc else Qt.SortOrder.AscendingOrder,
+        )
+
         total_indexed: int = len(memory_engine.list_index())
         self.lbl_memory_stats.setText(
             f"Showing {len(records)} of {total_indexed} saved long-term memory item(s)"
@@ -1103,7 +1199,11 @@ QPushButton#compactDangerBtn:hover {{
             sum_item.setToolTip(str(rec.get("content", "")))
             self.memory_table.setItem(row_idx, 0, sum_item)
             self.memory_table.setItem(row_idx, 1, QTableWidgetItem(", ".join(rec.get("tags", [])) or "—"))
-            self.memory_table.setItem(row_idx, 2, QTableWidgetItem(str(rec.get("updated_at", "") or "—")))
+            raw_access: str = str(rec.get("last_accessed") or rec.get("updated_at") or "")
+            access_item: QTableWidgetItem = QTableWidgetItem(self._format_relative_duration(raw_access))
+            if raw_access:
+                access_item.setToolTip(raw_access)
+            self.memory_table.setItem(row_idx, 2, access_item)
             self.memory_table.setItem(row_idx, 3, QTableWidgetItem(str(int(rec.get("access_count", 0) or 0))))
             self.memory_table.setRowHeight(row_idx, 34)
 

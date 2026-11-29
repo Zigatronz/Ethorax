@@ -9,6 +9,11 @@
     "tools": [
         {
             "type": "function",
+            "targets": [
+                "llm",
+                "prompt_overlay"
+            ],
+            "notify_on_complete": true,
             "function": {
                 "name": "run___EXT_ID__",
                 "description": "Executes __DISPLAY_NAME__ example command.",

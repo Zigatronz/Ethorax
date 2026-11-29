@@ -1,7 +1,12 @@
-/userdata/extensions
+.venv
 *__pycache__*
+/userdata/extensions
 /userdata/history
 /userdata/memory
 /userdata/mesh
 /userdata/logs
 /userdata/tasks
+userdata/prompt_overlay_ranks.json
+*.log
+*.lnk
+*.desktop

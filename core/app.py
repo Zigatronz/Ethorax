@@ -9,18 +9,19 @@ from typing import Optional, List, Type, Dict, Any, Tuple
 from types import TracebackType
 
 # Ensure Ethorax root is on sys.path before core imports
-BASE_DIR: Path = Path(__file__).resolve().parent
+BASE_DIR: Path = Path(__file__).resolve().parent.parent
 if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
 try:
-    from PySide6.QtCore import Qt, QTimer
-    from PySide6.QtWidgets import QApplication
+    import time
+    from PySide6.QtCore import QEvent, QObject, Qt, QTimer
+    from PySide6.QtWidgets import QApplication, QWidget
 except ImportError as pyside_exc:
     missing_msg: str = (
         f"Missing required library 'PySide6' ({pyside_exc}).\n"
-        "Please install dependencies first:\n"
-        "pip install -r requirements.txt"
+        "Please run setup_windows.bat (Windows) or ./setup_linux.sh (Linux) first,\n"
+        "or install manually with: pip install -r core/requirements.txt"
     )
     sys.stderr.write(f"[Ethorax ERROR] {missing_msg}\n")
     try:
@@ -61,6 +62,24 @@ from core.memory import memory_engine
 from core.tasks import task_engine
 
 
+class _ExtensionUISoundFilter(QObject):
+    # Plays ui_pop.wav automatically whenever any extension opens a top-level UI window or dialog
+    def __init__(self, parent: Optional[QObject] = None) -> None:
+        super().__init__(parent)
+        self._last_pop_ts: float = 0.0
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if event.type() == QEvent.Type.Show and not event.spontaneous():
+            if isinstance(watched, QWidget) and watched.isWindow():
+                mod_name: str = str(getattr(type(watched), "__module__", "") or "")
+                if mod_name.startswith("extensions.") or mod_name.startswith("ext_"):
+                    now: float = time.monotonic()
+                    if (now - self._last_pop_ts) >= 0.12:
+                        self._last_pop_ts = now
+                        theme_manager.play_sound("ui_pop")
+        return super().eventFilter(watched, event)
+
+
 class EthoraxApplication:
     def __init__(self) -> None:
         # Guard against re-entrant exit or restart triggers
@@ -74,6 +93,10 @@ class EthoraxApplication:
         self.app.setApplicationDisplayName("Ethorax AI Command Overlay")
         self.app.setWindowIcon(load_ethorax_icon())
         self.app.setQuitOnLastWindowClosed(False)
+
+        # Play ui_pop.wav automatically when any extension opens a UI window
+        self._ext_ui_sound_filter: _ExtensionUISoundFilter = _ExtensionUISoundFilter(self.app)
+        self.app.installEventFilter(self._ext_ui_sound_filter)
 
         # Set up global crash handler
         self._setup_exception_hook()
@@ -248,11 +271,12 @@ class EthoraxApplication:
                 else:
                     raw_payload = inner_res
             logger.debug(f"Prompt Overlay tool '{tool_name}' completed: {raw_payload}")
-            notification_manager.notify(
-                title=f"Executed: {tool_name.replace('_', ' ')}",
-                message=str(raw_payload),
-                level="notify",
-            )
+            if tool_extractor.should_notify_on_complete(tool_name, default=True):
+                notification_manager.notify(
+                    title=f"Executed: {tool_name.replace('_', ' ')}",
+                    message=str(raw_payload),
+                    level="notify",
+                )
 
     def _on_quick_launch_freeform_handoff(self, prompt_text: str) -> None:
         # Hands off unmatched freeform text from Prompt Overlay to Chat GUI & runs with Main LLM
@@ -654,61 +678,98 @@ class EthoraxApplication:
         )
         return self.app.exec()
 
-    def _resolve_restart_executable(self) -> str:
-        exe_path: Path = Path(sys.executable)
-        if sys.platform == "win32" and exe_path.name.lower() == "python.exe":
-            pythonw_candidate: Path = exe_path.with_name("pythonw.exe")
-            if pythonw_candidate.is_file():
-                return str(pythonw_candidate)
-        return str(exe_path)
+    def _flush_logs(self) -> None:
+        try:
+            import logging
+            for h in list(logging.getLogger().handlers) + list(getattr(logger, "handlers", [])):
+                try:
+                    h.flush()
+                except Exception:
+                    pass
+            logging.shutdown()
+        except Exception:
+            pass
 
-    def _spawn_restarted_instance(self) -> None:
-        # Spawns a fresh detached Ethorax process passing --wait-pid so it waits for this PID to exit before binding locks
-        entry_script: Path = BASE_DIR / "Ethorax.pyw" if (BASE_DIR / "Ethorax.pyw").is_file() else (BASE_DIR / "app.pyw")
+    def _resolve_restart_executable(self) -> str:
+        logger.debug(f"[RestartDiag] sys.executable={sys.executable!r}, platform={sys.platform!r}, BASE_DIR={str(BASE_DIR)!r}")
+        if sys.platform == "win32":
+            venv_pyw: Path = BASE_DIR / ".venv" / "Scripts" / "pythonw.exe"
+            if venv_pyw.is_file():
+                logger.info(f"[RestartDiag] Using venv pythonw: {venv_pyw}")
+                return str(Path(".venv") / "Scripts" / "pythonw.exe")
+            exe_path: Path = Path(sys.executable)
+            if exe_path.name.lower() == "python.exe":
+                pythonw_candidate: Path = exe_path.with_name("pythonw.exe")
+                if pythonw_candidate.is_file():
+                    logger.info(f"[RestartDiag] Using sibling pythonw: {pythonw_candidate}")
+                    return str(pythonw_candidate)
+            logger.info(f"[RestartDiag] Falling back to sys.executable: {exe_path}")
+            return str(exe_path)
+        venv_py: Path = BASE_DIR / ".venv" / "bin" / "python"
+        if venv_py.is_file():
+            logger.info(f"[RestartDiag] Using Linux venv python: {venv_py}")
+            return str(Path(".venv") / "bin" / "python")
+        logger.info(f"[RestartDiag] Using Linux sys.executable: {sys.executable}")
+        return str(Path(sys.executable))
+
+    def _launch_restarted_process(self) -> None:
+        # Uses relative paths anchored at BASE_DIR: os.execv on Linux, detached pythonw on Windows.
+        os.chdir(str(BASE_DIR))
+        rel_entry: str = str(Path("core") / "app.py")
+        abs_entry: Path = BASE_DIR / rel_entry
         python_bin: str = self._resolve_restart_executable()
         current_pid: int = os.getpid()
-        cmd: List[str] = [python_bin, str(entry_script), "--wait-pid", str(current_pid)]
+        logger.info(
+            f"[RestartDiag] _launch_restarted_process start: pid={current_pid}, cwd={os.getcwd()!r}, "
+            f"python_bin={python_bin!r} (abs={os.path.abspath(python_bin)!r}, exists={os.path.exists(python_bin)}), "
+            f"rel_entry={rel_entry!r} (exists={abs_entry.is_file()})"
+        )
+        self._flush_logs()
+
+        if sys.platform != "win32":
+            exec_args: List[str] = [python_bin, rel_entry]
+            logger.info(f"[RestartDiag] Executing os.execv restart: {exec_args}")
+            os.execv(python_bin, exec_args)
+
+        cmd_args: List[str] = [python_bin, rel_entry, "--wait-pid", str(current_pid)]
+        err_log_path: Path = Path("userdata") / "logs" / "restart_error.log"
+        err_log_path.parent.mkdir(parents=True, exist_ok=True)
+        err_handle = None
         try:
-            if sys.platform == "win32":
-                # Try detached + breakaway from parent job first; fallback to detached + new process group if job restricts breakaway
-                flags_with_breakaway: int = 0x00000008 | 0x00000200 | 0x01000000
-                flags_standard: int = 0x00000008 | 0x00000200
-                try:
-                    subprocess.Popen(
-                        cmd,
-                        cwd=str(BASE_DIR),
-                        stdin=subprocess.DEVNULL,
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                        close_fds=True,
-                        creationflags=flags_with_breakaway,
-                    )
-                except OSError:
-                    subprocess.Popen(
-                        cmd,
-                        cwd=str(BASE_DIR),
-                        stdin=subprocess.DEVNULL,
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                        close_fds=True,
-                        creationflags=flags_standard,
-                    )
-            else:
-                subprocess.Popen(
-                    cmd,
-                    cwd=str(BASE_DIR),
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    close_fds=True,
-                    start_new_session=True,
-                )
-            logger.info(f"Spawned replacement Ethorax process: {cmd}")
+            err_handle = open(err_log_path, "w", encoding="utf-8")
+            logger.info(f"[RestartDiag] Calling subprocess.Popen with args={cmd_args}, creationflags=CREATE_NEW_PROCESS_GROUP")
+            proc = subprocess.Popen(
+                cmd_args,
+                cwd=".",
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=err_handle,
+                close_fds=True,
+                creationflags=subprocess.CREATE_NEW_PROCESS_GROUP,
+            )
+            logger.info(f"[RestartDiag] Spawned replacement Windows process: child_pid={proc.pid}, poll={proc.poll()}")
         except Exception as e:
-            logger.error(f"Failed to respawn Ethorax during restart: {e}", exc_info=True)
-            
+            logger.error(f"[RestartDiag] Failed to respawn Ethorax during restart: {e}", exc_info=True)
+        finally:
+            if err_handle is not None:
+                try:
+                    err_handle.close()
+                except Exception:
+                    pass
+            try:
+                if err_log_path.is_file():
+                    err_content: str = err_log_path.read_text(encoding="utf-8", errors="replace").strip()
+                    if err_content:
+                        logger.error(f"[RestartDiag] restart_error.log captured stderr:\n{err_content}")
+                    else:
+                        logger.debug("[RestartDiag] restart_error.log is empty (no immediate child stderr).")
+            except Exception as read_exc:
+                logger.debug(f"[RestartDiag] Could not read restart_error.log: {read_exc}")
+            self._flush_logs()
+
     def restart_app(self) -> None:
-        # Cleanly shuts down all services and launches a fresh instance of app.pyw
+        # Cleanly shuts down all services and launches a fresh instance
+        logger.info(f"[RestartDiag] restart_app() invoked: pid={os.getpid()}, _is_exiting={self._is_exiting}, _is_restarting={self._is_restarting}")
         self.quit_app(restart=True)
 
     def quit_app(self, restart: bool = False) -> None:
@@ -728,43 +789,64 @@ class EthoraxApplication:
         self._exiting_window = exiting_win
         exiting_win.show_exiting()
 
+        shutdown_start: float = time.monotonic()
+
         # Hard watchdog fallback so no hanging socket/thread can ever leave a zombie pythonw process
         def _force_process_terminate() -> None:
-            try:
-                import logging
-                logging.shutdown()
-            except Exception:
-                pass
+            logger.warning(f"[RestartDiag] WATCHDOG 4.0s fired before normal exit! restart={restart}, pid={os.getpid()}")
+            if restart:
+                try:
+                    self._launch_restarted_process()
+                except Exception as wd_exc:
+                    logger.error(f"[RestartDiag] Watchdog restart launch failed: {wd_exc}", exc_info=True)
+            self._flush_logs()
             os._exit(0)
 
-        threading.Timer(4.0, _force_process_terminate).start()
+        watchdog_timer: threading.Timer = threading.Timer(4.0, _force_process_terminate)
+        watchdog_timer.daemon = True
+        watchdog_timer.start()
 
         def _perform_shutdown() -> None:
+            logger.info(f"[RestartDiag] _perform_shutdown() started (+{(time.monotonic() - shutdown_start)*1000:.0f}ms, restart={restart})")
             try:
+                logger.debug("[RestartDiag] Stopping hotkey_engine...")
                 self.hotkey_engine.stop()
+                logger.debug("[RestartDiag] hotkey_engine stopped.")
                 if prompt_overlay.is_visible():
+                    logger.debug("[RestartDiag] Hiding prompt_overlay...")
                     prompt_overlay.hide_current()
+                logger.debug("[RestartDiag] Hiding tray_manager & overlay...")
                 self.tray_manager.hide()
                 self.overlay.hide()
                 self.overlay.deleteLater()
 
                 exiting_win.set_status("Stopping extension file watcher...")
+                logger.debug("[RestartDiag] Stopping extension_watcher...")
                 extension_watcher.stop()
+                logger.debug("[RestartDiag] extension_watcher stopped.")
 
                 exiting_win.set_status("Stopping Task & Automation engine...")
+                logger.debug("[RestartDiag] Stopping task_engine...")
                 task_engine.stop()
+                logger.debug("[RestartDiag] task_engine stopped.")
 
                 exiting_win.set_status("Shutting down Peer-to-Peer Mesh server...")
+                logger.debug("[RestartDiag] Stopping mesh_manager...")
                 mesh_manager.stop()
+                logger.debug("[RestartDiag] mesh_manager stopped.")
 
                 if hasattr(searxng_manager, "stop"):
                     try:
+                        logger.debug("[RestartDiag] Stopping searxng_manager...")
                         searxng_manager.stop()
-                    except Exception:
-                        pass
+                        logger.debug("[RestartDiag] searxng_manager stopped.")
+                    except Exception as sx_exc:
+                        logger.warning(f"[RestartDiag] searxng_manager.stop() warning: {sx_exc}")
 
                 exiting_win.set_status("Deactivating active extensions...")
+                logger.info("[RestartDiag] Deactivating active extensions...")
                 extension_manager.deactivate_all_active_extensions()
+                logger.info(f"[RestartDiag] Deactivated all active extensions (+{(time.monotonic() - shutdown_start)*1000:.0f}ms).")
 
                 exiting_win.set_status("Releasing single-instance lock...")
                 try:
@@ -773,29 +855,30 @@ class EthoraxApplication:
                     logger.warning(f"Single-instance release warning during shutdown: {lock_exc}")
 
                 if restart:
-                    exiting_win.set_status("Reloading all scripts & launching fresh Ethorax...")
-                    import time as _restart_time
-                    _restart_time.sleep(0.25)
-                    self._spawn_restarted_instance()
+                    exiting_win.set_status("Shutting down services before relaunch...")
                 else:
                     exiting_win.set_status("Shutdown complete.")
             except Exception as exc:
-                logger.error(f"Error during shutdown sequence: {exc}")
+                logger.error(f"Error during shutdown sequence: {exc}", exc_info=True)
 
             def _finalize_exit() -> None:
+                logger.info(f"[RestartDiag] _finalize_exit() entered (+{(time.monotonic() - shutdown_start)*1000:.0f}ms, restart={restart})")
+                watchdog_timer.cancel()
                 exiting_win.close_exiting()
                 self._exiting_window = None
                 self.app.processEvents()
                 self.app.quit()
-                try:
-                    import logging
-                    logging.shutdown()
-                except Exception:
-                    pass
+                self._flush_logs()
+                if restart:
+                    self._launch_restarted_process()
+                logger.info(f"[RestartDiag] Calling os._exit(0) from pid={os.getpid()}")
+                self._flush_logs()
                 os._exit(0)
 
+            logger.debug("[RestartDiag] Scheduling _finalize_exit in 180ms...")
             QTimer.singleShot(180, _finalize_exit)
 
+        logger.debug("[RestartDiag] Scheduling _perform_shutdown in 60ms...")
         QTimer.singleShot(60, _perform_shutdown)
 
 
@@ -806,11 +889,14 @@ def _wait_for_previous_instance_exit(argv: List[str]) -> None:
     try:
         idx: int = argv.index("--wait-pid")
         old_pid: int = int(argv[idx + 1])
-    except (ValueError, IndexError):
+    except (ValueError, IndexError) as parse_exc:
+        logger.warning(f"[RestartDiag] Invalid --wait-pid arguments in {argv}: {parse_exc}")
         return
     if old_pid <= 0 or old_pid == os.getpid():
+        logger.debug(f"[RestartDiag] Skipping --wait-pid for old_pid={old_pid}, cur_pid={os.getpid()}")
         return
 
+    logger.info(f"[RestartDiag] New process pid={os.getpid()} waiting for old_pid={old_pid} to exit...")
     if sys.platform == "win32":
         try:
             import ctypes
@@ -818,12 +904,16 @@ def _wait_for_previous_instance_exit(argv: List[str]) -> None:
             kernel32 = ctypes.windll.kernel32
             handle = kernel32.OpenProcess(SYNCHRONIZE, False, old_pid)
             if handle:
+                logger.debug(f"[RestartDiag] Opened process handle for pid={old_pid}; waiting up to 6000ms...")
                 try:
-                    kernel32.WaitForSingleObject(handle, 6000)
+                    wait_res: int = int(kernel32.WaitForSingleObject(handle, 6000))
+                    logger.info(f"[RestartDiag] WaitForSingleObject(pid={old_pid}) returned {wait_res} (0=signaled, 258=timeout)")
                 finally:
                     kernel32.CloseHandle(handle)
-        except Exception:
-            pass
+            else:
+                logger.debug(f"[RestartDiag] OpenProcess returned NULL for pid={old_pid} (already exited or access denied)")
+        except Exception as win_exc:
+            logger.warning(f"[RestartDiag] Windows wait-pid error for pid={old_pid}: {win_exc}")
     else:
         import time as _wait_time
         deadline: float = _wait_time.monotonic() + 6.0
@@ -832,6 +922,7 @@ def _wait_for_previous_instance_exit(argv: List[str]) -> None:
                 os.kill(old_pid, 0)
                 _wait_time.sleep(0.05)
             except ProcessLookupError:
+                logger.info(f"[RestartDiag] Old process pid={old_pid} exited cleanly.")
                 break
             except PermissionError:
                 _wait_time.sleep(0.05)

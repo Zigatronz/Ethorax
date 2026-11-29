@@ -426,12 +426,6 @@ def _launch_studio_app(
         }
 
     target_desc: str = f" on tab '{clean_tab}'" if clean_tab else ""
-    notification_manager.notify(
-        EXT_NAME,
-        f"Launched {EXT_NAME}{target_desc}.",
-        level="notify",
-        duration_ms=5000,
-    )
     logger.info(f"Launched {EXT_NAME} (PID {proc.pid}, mode={clean_mode}, tab={clean_tab or 'default'}).")
 
     result: Dict[str, Any] = {

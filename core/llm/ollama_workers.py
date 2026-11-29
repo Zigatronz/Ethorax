@@ -165,148 +165,6 @@ def trim_messages_to_context_budget(
         )
     return working, est
 
-# Cached hardware VRAM (MB) and per-model native context lengths
-_DETECTED_VRAM_MB_CACHE: Optional[int] = None
-_MODEL_CONTEXT_CACHE: Dict[str, int] = {}
-
-
-def detect_gpu_vram_mb() -> int:
-    # Probes total NVIDIA GPU VRAM in MiB via nvidia-smi (cached for process lifetime; 0 on CPU-only hosts)
-    global _DETECTED_VRAM_MB_CACHE
-    if _DETECTED_VRAM_MB_CACHE is not None:
-        return _DETECTED_VRAM_MB_CACHE
-    try:
-        proc = subprocess.run(
-            ["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
-            capture_output=True,
-            text=True,
-            timeout=2.5,
-            check=False,
-        )
-        if proc.returncode == 0 and proc.stdout.strip():
-            vals: List[int] = []
-            for line in proc.stdout.strip().splitlines():
-                cleaned: str = line.strip()
-                if cleaned.isdigit():
-                    vals.append(int(cleaned))
-            if vals:
-                _DETECTED_VRAM_MB_CACHE = max(vals)
-                logger.info(f"[VRAM Guard] Detected GPU VRAM: {_DETECTED_VRAM_MB_CACHE} MiB")
-                return _DETECTED_VRAM_MB_CACHE
-    except Exception as exc:
-        logger.debug(f"[VRAM Guard] nvidia-smi unavailable or CPU-only host: {exc}")
-    _DETECTED_VRAM_MB_CACHE = 0
-    return 0
-
-
-def get_model_native_context_length(host: str, port: int, model_name: str) -> int:
-    # Queries Ollama /api/show once per model to read its native architecture context_length
-    clean_model: str = str(model_name or "").strip()
-    if not clean_model:
-        return 8192
-    cache_key: str = f"{host}:{port}:{clean_model}"
-    if cache_key in _MODEL_CONTEXT_CACHE:
-        return _MODEL_CONTEXT_CACHE[cache_key]
-
-    endpoint: str = f"http://{host}:{port}/api/show"
-    try:
-        raw_data: bytes = json.dumps({"name": clean_model}).encode("utf-8")
-        req = urllib.request.Request(
-            endpoint,
-            data=raw_data,
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=4.0) as resp:
-            info: Dict[str, Any] = dict(json.loads(resp.read().decode("utf-8")))
-        model_info: Dict[str, Any] = dict(info.get("model_info") or {})
-        for k, v in model_info.items():
-            if str(k).endswith(".context_length") and isinstance(v, (int, float)) and int(v) >= 1024:
-                native_ctx: int = int(v)
-                _MODEL_CONTEXT_CACHE[cache_key] = native_ctx
-                return native_ctx
-    except Exception as exc:
-        logger.debug(f"[VRAM Guard] Could not query native context_length for '{clean_model}': {exc}")
-
-    _MODEL_CONTEXT_CACHE[cache_key] = 8192
-    return 8192
-
-
-def resolve_vram_aware_num_ctx(
-    host: str = "",
-    port: int = 0,
-    model_name: str = "",
-) -> int:
-    # Computes a safe Ollama num_ctx bounded by detected GPU VRAM and the model's native context limit
-    settings: Dict[str, Any] = load_settings()
-    eff_host: str = str(host or settings.get("ollama_host", "127.0.0.1")).strip() or "127.0.0.1"
-    eff_port: int = int(port or settings.get("ollama_port", 11434) or 11434)
-    eff_model: str = str(model_name or get_configured_main_model(settings)).strip()
-
-    vram_mb: int = detect_gpu_vram_mb()
-    if vram_mb <= 0:
-        hw_cap: int = 4096
-    elif vram_mb <= 6144:
-        hw_cap = 4096
-    elif vram_mb <= 9216:
-        hw_cap = 8192
-    elif vram_mb <= 13312:
-        hw_cap = 16384
-    else:
-        hw_cap = 32768
-
-    native_cap: int = get_model_native_context_length(eff_host, eff_port, eff_model) if eff_model else hw_cap
-    return max(2048, min(hw_cap, native_cap))
-
-
-def estimate_messages_tokens(
-    messages: List[Dict[str, Any]],
-    tools: Optional[List[Dict[str, Any]]] = None,
-) -> int:
-    # Fast character-based token estimator (~4 chars per token) for pre-send context budgeting
-    total_chars: int = 0
-    for msg in (messages or []):
-        total_chars += len(str(msg.get("content", ""))) + 24
-        if msg.get("tool_calls"):
-            try:
-                total_chars += len(json.dumps(msg["tool_calls"], ensure_ascii=False))
-            except Exception:
-                total_chars += 128
-    if tools:
-        try:
-            total_chars += len(json.dumps(tools, ensure_ascii=False))
-        except Exception:
-            total_chars += len(tools) * 200
-    return max(1, total_chars // 4)
-
-
-def trim_messages_to_context_budget(
-    messages: List[Dict[str, Any]],
-    tools: Optional[List[Dict[str, Any]]],
-    max_ctx: int,
-) -> Tuple[List[Dict[str, Any]], int]:
-    # Drops oldest non-system turns when estimated prompt tokens exceed 90% of hardware-safe num_ctx
-    budget: int = max(1024, int(max_ctx * 0.90))
-    working: List[Dict[str, Any]] = list(messages or [])
-    est: int = estimate_messages_tokens(working, tools)
-    if est <= budget or len(working) <= 2:
-        return working, est
-
-    trimmed_count: int = 0
-    while est > budget and len(working) > 2:
-        drop_idx: int = 1 if str(working[0].get("role", "")).lower() == "system" else 0
-        if drop_idx >= len(working) - 1:
-            break
-        working.pop(drop_idx)
-        trimmed_count += 1
-        est = estimate_messages_tokens(working, tools)
-
-    if trimmed_count > 0:
-        logger.info(
-            f"[VRAM Guard] Trimmed {trimmed_count} oldest message(s) to fit context budget "
-            f"(est={est} / max_ctx={max_ctx})."
-        )
-    return working, est
 
 # Lean base system instruction template (tool-specific hints are appended only when matching tools are active)
 DEFAULT_SYSTEM_BASE_PROMPT: str = (
@@ -345,9 +203,24 @@ def build_contextual_system_prompt(
         hints.append(
             "Use 'search_web_images' when asked to find or display web images or wallpapers."
         )
-    if active_names & {"create_task", "list_tasks", "update_task", "toggle_task", "delete_task"}:
+    if active_names & {"create_task", "create_folder_watch_task", "list_tasks", "get_task", "update_task", "modify_task", "toggle_task", "delete_task"}:
         hints.append(
-            "Use task tools for scheduled reminders, recurring routines, or monitors."
+            "Task Tools Directive: For ANY folder-watching task (watching for new files, matching extensions, clickable notifications, Prompt Overlay yes/no/custom confirmation, launching an app via app_launch, or moving files), "
+            "ALWAYS call 'create_folder_watch_task' with flat parameters (name, watch_path, extensions, new_only, notify_title, notify_message, prompt_question, launch_app, launch_args, move_to, action_tool, action_args, on_custom_tool, on_custom_args, on_blank). "
+            "ALWAYS write Windows paths with forward slashes (e.g., \"D:/Users/Name/Folder\") in JSON tool arguments so JSON escaping never fails. "
+            "Use placeholders \"{file_name}\", \"{file_path}\", \"{file_stem}\", \"{file_ext}\", \"{watch_dir}\", and \"{custom_var}\" in messages, questions, and action args. "
+            "Use 'create_task' for time-based schedules (once, interval, calendar) or advanced multi-step flows. "
+            "To modify an existing task, call 'list_tasks' (and 'get_task' if needed) then call 'modify_task' using its FLAT parameters "
+            "(notify_title, notify_message, notify_click_required, prompt_question, prompt_options, move_to, launch_app, launch_args, action_tool, action_args, on_no_tool, on_custom_tool, on_blank, watch_path, extensions, new_only) "
+            "— do NOT hand-write sequential process.steps arrays for notify->click->prompt->yes/no flows because the flat parameters build the exact nested logic tree and automatically preserve the task's existing action if omitted."
+        )
+    if "app_launch" in active_names:
+        hints.append(
+            "For 'app_launch', you can launch installed/registered apps, executables, or commands WITH arguments — e.g. app='explorer.exe', args='D:\\' (or inline app='explorer.exe D:\\', or app='explorer.exe', args='/select,D:\\file.txt'). Omit 'app' only when asking the user to pick an app via Prompt Overlay."
+        )
+    if "delete_path" in active_names:
+        hints.append(
+            "'delete_path' safely moves files or folders to the OS Trash / Recycle Bin (non-destructive)."
         )
     if "web_search" in active_names:
         hints.append(
@@ -372,26 +245,26 @@ def build_contextual_system_prompt(
             "Ground your final Markdown answer strictly in the retrieved findings, include clickable [Source Title](URL) citations, "
             "and never fabricate URLs."
         )
-    if web_search_grounded and "web_search" in active_names:
-        hints.append(
-            "AI Web Search Grounding Mode is ENABLED: For any factual, current, technical, product, or real-world question, "
-            "distill the user's prompt into clean, focused search keywords and call 'web_search' BEFORE answering "
-            "(skip web search only for pure greetings, trivial arithmetic, or local desktop/file commands). "
-            "When search snippets lack full details, call 'fetch_webpage' on 1 to 2 verified URLs returned by 'web_search'. "
-            "Ground your final Markdown answer strictly in the retrieved findings, include clickable [Source Title](URL) citations, "
-            "and never fabricate URLs."
-        )
     if any("weather" in t_name.lower() for t_name in active_names):
         hints.append(
             "For weather tools, omit 'location' for local weather instead of using placeholder text like 'here' or 'my location'."
         )
-    if active_names - {"save_memory"}:
+    if active_names - {"save_memory", "ask_user_clarification"}:
         hints.append(
             "ReAct Loop & Requirement Completeness Directive: Before writing a final answer, break the user's prompt down into every distinct sub-requirement "
             "(for example: [1] inspect an attached image/PDF for usernames, handles, names, or facts, THEN [2] run 'web_search' on the discovered account/entity, "
             "THEN [3] call 'fetch_webpage' on a verified URL if deeper details are needed). Do NOT stop after a single tool call if another requested action "
             "(such as an online search after inspecting an image) has not been executed yet. Verify that ALL parts of the user's request are satisfied before answering. "
             "If a tool returns an error or insufficient data, immediately recover by calling 'web_search' or trying an alternative query/tool."
+        )
+    if "ask_user_clarification" in active_names:
+        hints.append(
+            "Clarification Form Rule: If the user's instruction is genuinely ambiguous or missing critical details "
+            "(such as a target folder/file path, which action/option they want, a URL, or a schedule date/time), "
+            "call 'ask_user_clarification' to present an interactive form in the Chat UI instead of guessing. "
+            "Use 'choice' with clear options (e.g. ['Yes', 'No'] or named actions) instead of booleans, "
+            "and pick the matching field type ('path', 'url', 'date', 'time', 'choice', 'multi_select', 'text'). "
+            "Do NOT call 'ask_user_clarification' when the instruction is already clear, for greetings, or for general Q&A."
         )
     if "save_memory" in active_names:
         hints.append(
@@ -517,9 +390,15 @@ def _extract_text_tool_calls(content: str) -> List[Dict[str, Any]]:
         think_end: int = cleaned.rfind("</think>")
         cleaned = cleaned[think_end + len("</think>"):].strip()
 
-    fence_match = re.search(r"```(?:json)?\s*(.*?)\s*```", cleaned, flags=re.DOTALL | re.IGNORECASE)
+    def _repair_json_backslashes(raw_block: str) -> str:
+        return re.sub(r'(?<!\\)\\(?!(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))', r"\\\\", raw_block)
+
     candidate_texts: List[str] = []
-    if fence_match is not None:
+    for tc_xml in re.findall(r"<tool_call>([\s\S]*?)</tool_call>", cleaned, flags=re.IGNORECASE):
+        if tc_xml.strip():
+            candidate_texts.append(tc_xml.strip())
+    fence_match = re.search(r"```(?:json)?\s*(.*?)\s*```", cleaned, flags=re.DOTALL | re.IGNORECASE)
+    if fence_match is not None and fence_match.group(1).strip():
         candidate_texts.append(fence_match.group(1).strip())
     candidate_texts.append(cleaned)
 
@@ -529,28 +408,39 @@ def _extract_text_tool_calls(content: str) -> List[Dict[str, Any]]:
     for text_block in candidate_texts:
         if not text_block:
             continue
-        try:
-            parsed_payloads.append(json.loads(text_block))
-            break
-        except Exception:
-            found_any: bool = False
-            idx: int = 0
-            length: int = len(text_block)
-            while idx < length:
-                ch: str = text_block[idx]
-                if ch in ("[", "{"):
-                    try:
-                        obj, end_idx = decoder.raw_decode(text_block, idx)
-                        parsed_payloads.append(obj)
-                        idx = end_idx
-                        found_any = True
-                        continue
-                    except Exception:
-                        idx += 1
-                        continue
-                idx += 1
-            if found_any:
+        variants: List[str] = [text_block]
+        repaired_block: str = _repair_json_backslashes(text_block)
+        if repaired_block != text_block:
+            variants.append(repaired_block)
+
+        matched_block: bool = False
+        for variant in variants:
+            try:
+                parsed_payloads.append(json.loads(variant))
+                matched_block = True
                 break
+            except Exception:
+                found_any: bool = False
+                idx: int = 0
+                length: int = len(variant)
+                while idx < length:
+                    ch: str = variant[idx]
+                    if ch in ("[", "{"):
+                        try:
+                            obj, end_idx = decoder.raw_decode(variant, idx)
+                            parsed_payloads.append(obj)
+                            idx = end_idx
+                            found_any = True
+                            continue
+                        except Exception:
+                            idx += 1
+                            continue
+                    idx += 1
+                if found_any:
+                    matched_block = True
+                    break
+        if matched_block:
+            break
 
     normalized_calls: List[Dict[str, Any]] = []
     for payload in parsed_payloads:
@@ -743,16 +633,20 @@ class OllamaChatWorker(QThread):
         keep_alive: str = "10m",
         strict_tools_only: bool = False,
         web_search_grounded: bool = False,
+        enable_ask_user: bool = False,
         parent: Optional[QObject] = None,
     ) -> None:
         super().__init__(parent)
-        from core.tool_registry import ensure_save_memory_schema
+        from core.tool_registry import ensure_ask_user_schema, ensure_save_memory_schema
 
         self.messages: List[Dict[str, Any]] = messages
         raw_tools_list: List[Dict[str, Any]] = list(tools) if tools else []
-        self.tools: List[Dict[str, Any]] = (
+        prepared_tools: List[Dict[str, Any]] = (
             raw_tools_list if strict_tools_only else ensure_save_memory_schema(raw_tools_list)
         )
+        if enable_ask_user and not strict_tools_only:
+            prepared_tools = ensure_ask_user_schema(prepared_tools)
+        self.tools: List[Dict[str, Any]] = prepared_tools
         self.host: str = host
         self.port: int = port
         self.model_name: str = model_name
@@ -874,32 +768,26 @@ class OllamaChatWorker(QThread):
             f"with {len(self.messages)} context messages and {len(self.tools)} tool schemas: {tool_names}"
         )
 
-        # Normalize messages for Ollama /api/chat: pass relative image & PDF paths as text context for Main LLM
+        # Normalize messages for Ollama /api/chat: consolidate ALL system context into index 0
+        # so the conversation strictly ends on a user/tool turn (never a trailing system message).
         clean_messages: List[Dict[str, Any]] = []
-        has_system: bool = False
+        primary_system_content: str = ""
+        extra_system_blocks: List[str] = []
         last_user_prompt: str = ""
-        is_initial_user_turn: bool = bool(
-            self.messages and str(self.messages[-1].get("role", "")).strip().lower() == "user"
-        )
         settings: Dict[str, Any] = load_settings()
         active_username: str = str(settings.get("username", "")).strip() or get_os_username()
 
         for msg in self.messages:
-            role: str = str(msg.get("role", "user"))
+            role: str = str(msg.get("role", "user")).strip().lower()
+            if role in ("memory_injection", "memory_saved", "clarification_form"):
+                continue
             content_str: str = str(msg.get("content", ""))
             if role == "system":
-                has_system = True
-                if "Active user's name:" not in content_str:
-                    content_str = (
-                        f"{content_str.rstrip()}\n"
-                        f"Assistant identity: Ethorax. Active user's name: {active_username} "
-                        f"(never claim the user's name is Ethorax)."
-                    )
-                content_str = build_contextual_system_prompt(
-                    content_str,
-                    tools=self.tools,
-                    web_search_grounded=self.web_search_grounded,
-                )
+                if not primary_system_content:
+                    primary_system_content = content_str
+                elif content_str.strip():
+                    extra_system_blocks.append(content_str.strip())
+                continue
             if role == "user":
                 last_user_prompt = content_str
             raw_paths = msg.get("image_paths")
@@ -938,18 +826,28 @@ class OllamaChatWorker(QThread):
                 entry["tool_calls"] = msg["tool_calls"]
             clean_messages.append(entry)
 
-        if not has_system:
-            clean_messages.insert(
-                0,
-                {
-                    "role": "system",
-                    "content": build_contextual_system_prompt(
-                        build_default_system_prompt(),
-                        tools=self.tools,
-                        web_search_grounded=self.web_search_grounded,
-                    ),
-                },
+        if not primary_system_content.strip():
+            primary_system_content = build_default_system_prompt()
+        elif "Active user's name:" not in primary_system_content:
+            primary_system_content = (
+                f"{primary_system_content.rstrip()}\n"
+                f"Assistant identity: Ethorax. Active user's name: {active_username} "
+                f"(never claim the user's name is Ethorax)."
             )
+
+        compiled_system: str = build_contextual_system_prompt(
+            primary_system_content,
+            tools=self.tools,
+            web_search_grounded=self.web_search_grounded,
+        )
+        if extra_system_blocks:
+            compiled_system = f"{compiled_system}\n\n" + "\n\n".join(extra_system_blocks)
+
+        clean_messages.insert(0, {"role": "system", "content": compiled_system})
+
+        is_initial_user_turn: bool = bool(
+            len(clean_messages) >= 2 and str(clean_messages[-1].get("role", "")).strip().lower() == "user"
+        )
 
         # Two-tier Memory Engine read flow (skipped if session already injected <injected_memories>)
         has_session_injected_mem: bool = any(
@@ -1031,14 +929,17 @@ class OllamaChatWorker(QThread):
             native_thinking: str = str(message_obj.get("thinking", "")).strip()
 
             if not raw_tool_calls and not content and not self._is_aborted:
+                done_reason_1: str = str(resp_json.get("done_reason", "") or "unknown")
                 logger.warning(
-                    f"Model '{self.model_name}' returned 0 content chars in stream mode; retrying once with stream=False..."
+                    f"Model '{self.model_name}' returned empty response in stream mode "
+                    f"(done_reason={done_reason_1!r}, eval_count={eval_cnt}, msg_keys={sorted(message_obj.keys())}, "
+                    f"thinking_len={len(native_thinking)}); retrying with stream=False, think={bool(self.tools)}..."
                 )
                 retry_payload: Dict[str, Any] = dict(payload)
                 retry_payload["stream"] = False
-                retry_payload["think"] = False
+                retry_payload["think"] = bool(self.tools)
                 retry_opts: Dict[str, Any] = dict(retry_payload.get("options") or {})
-                retry_opts["num_predict"] = max(1024, int(retry_opts.get("num_predict", 1024) or 1024))
+                retry_opts["num_predict"] = max(2048, int(retry_opts.get("num_predict", 2048) or 2048))
                 retry_payload["options"] = retry_opts
                 resp_json = self._send_chat_request(endpoint, retry_payload)
                 message_obj = resp_json.get("message", {})
@@ -1046,6 +947,14 @@ class OllamaChatWorker(QThread):
                 content = str(message_obj.get("content", "")).strip()
                 if not native_thinking:
                     native_thinking = str(message_obj.get("thinking", "")).strip()
+                if not raw_tool_calls and not content:
+                    done_reason_2: str = str(resp_json.get("done_reason", "") or "unknown")
+                    eval_cnt_2: int = int(resp_json.get("eval_count", 0) or 0)
+                    logger.warning(
+                        f"Model '{self.model_name}' returned empty response even after retry "
+                        f"(done_reason={done_reason_2!r}, eval_count={eval_cnt_2}, thinking_len={len(native_thinking)}). "
+                        "Tip: if using Ollama with qwen3 models, set OLLAMA_GO_TEMPLATE=false and restart Ollama."
+                    )
 
             if native_thinking and not self._is_aborted:
                 self.thinking_extracted.emit(native_thinking)

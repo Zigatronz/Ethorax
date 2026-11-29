@@ -34,8 +34,10 @@ class PromptOverlayRequest:
     options: Optional[List[str]] = None
     callback: Optional[Callable[[str], None]] = None
     on_dismiss_callback: Optional[Callable[[], None]] = None
+    on_blank_callback: Optional[Callable[[], None]] = None
     is_custom_dialog: bool = False
     show_all_on_empty: bool = False
+    allow_custom_input: bool = False
     placeholder: str = ""
     ranking_scope: str = ""
     metadata: Dict[str, Any] = field(default_factory=dict)
@@ -207,42 +209,15 @@ def score_word_and_char_match(query: str, target: str) -> float:
 
 
 def get_zero_argument_tools() -> List[Dict[str, str]]:
-    # Extracts only tools that require zero mandatory arguments for instant Prompt Overlay execution
-    zero_arg_list: List[Dict[str, str]] = []
-    all_schemas: List[Dict[str, Any]] = tool_extractor.get_all_tool_schemas()
-
-    friendly_aliases: Dict[str, str] = {
-        "open_settings": "open settings",
-        "open_cookie_jar": "open cookiejar",
-        "open_discord_bot_wizard": "open discord bot",
-        "discord_bot_status": "discord bot status",
-        "get_current_datetime": "current date and time",
-        "clear_chat_history": "clear chat history",
-        "create_extension": "create new extension",
-        "reload_extensions": "reload extensions",
-        "restart_app": "restart ethorax",
-        "list_mesh_peers": "list mesh peers",
-        "exit_app": "exit ethorax",
-    }
-
-    for schema in all_schemas:
-        func: Dict[str, Any] = schema.get("function", {})
-        name: str = str(func.get("name", "")).strip()
-        if not name:
-            continue
-        params: Dict[str, Any] = func.get("parameters", {})
-        required_params: List[str] = list(params.get("required", []))
-
-        # Only include tools that require zero mandatory arguments
-        if len(required_params) == 0:
-            display_label: str = friendly_aliases.get(name, name.replace("_", " "))
-            zero_arg_list.append({
-                "tool_name": name,
-                "display": display_label,
-                "description": str(func.get("description", "")),
-            })
-
-    return zero_arg_list
+    # Returns tools declared (or defaulted) for Prompt Overlay execution via ToolRegistry metadata
+    return [
+        {
+            "tool_name": str(item.get("tool_name", "")),
+            "display": str(item.get("display", "")),
+            "description": str(item.get("description", "")),
+        }
+        for item in tool_extractor.get_prompt_overlay_tools()
+    ]
 
 
 class ShadowedTitleLabel(QLabel):
@@ -385,6 +360,7 @@ class PromptOverlayWindow(QWidget):
         self.current_request: PromptOverlayRequest = PromptOverlayRequest()
         self._matched_items: List[Dict[str, str]] = []
         self._selected_index: int = 0
+        self._user_navigated_suggestions: bool = False
         self._anchor_top_margin: int = 240
 
         self._init_ui()
@@ -539,6 +515,7 @@ class PromptOverlayWindow(QWidget):
             self.input_edit.setPlaceholderText(f"Type choice ({opts_preview})...")
         else:
             self.input_edit.setPlaceholderText("")
+        self._user_navigated_suggestions = False
         self._clear_suggestions()
         if request.is_custom_dialog and request.show_all_on_empty and request.options:
             self._show_all_custom_options()
@@ -589,6 +566,7 @@ class PromptOverlayWindow(QWidget):
 
     def _on_text_changed(self, text: str) -> None:
         # Shows suggestions while typing (or immediately for dialogs configured with show_all_on_empty)
+        self._user_navigated_suggestions = False
         query: str = text.strip()
         if not query:
             if self.current_request.is_custom_dialog and self.current_request.show_all_on_empty and self.current_request.options:
@@ -602,7 +580,16 @@ class PromptOverlayWindow(QWidget):
 
         if self.current_request.is_custom_dialog and self.current_request.options:
             scope: str = self._get_dialog_rank_scope()
+            q_low: str = query.lower()
+            q_words: List[str] = [w for w in q_low.replace("_", " ").split() if w]
             for opt in self.current_request.options:
+                opt_low: str = opt.strip().lower()
+                if self.current_request.allow_custom_input:
+                    # Prevent custom paths/text (e.g. 'D:/my_yes_dir') from being hijacked by short options like 'yes'
+                    if len(q_low) > len(opt_low):
+                        continue
+                    if not opt_low.startswith(q_low) and not (q_words and all(w in opt_low for w in q_words)):
+                        continue
                 sc: float = score_word_and_char_match(query, opt)
                 if sc > 0.0:
                     rank_boost: float = prompt_overlay_rank_store.get_boost(
@@ -703,10 +690,12 @@ class PromptOverlayWindow(QWidget):
                     self._autocomplete_selected_suggestion()
                     return True
                 if event.key() == Qt.Key.Key_Down and self._matched_items:
+                    self._user_navigated_suggestions = True
                     self._selected_index = (self._selected_index + 1) % len(self._matched_items)
                     self._refresh_selection_highlight()
                     return True
                 if event.key() == Qt.Key.Key_Up and self._matched_items:
+                    self._user_navigated_suggestions = True
                     self._selected_index = (self._selected_index - 1) % len(self._matched_items)
                     self._refresh_selection_highlight()
                     return True
@@ -744,6 +733,15 @@ class PromptOverlayWindow(QWidget):
         # Hides Prompt Overlay immediately when hitting Enter
         raw_text: str = self.input_edit.text().strip()
         if not raw_text:
+            if self.current_request.is_custom_dialog:
+                blank_cb: Optional[Callable[[], None]] = self.current_request.on_blank_callback
+                if blank_cb is not None and not self._user_navigated_suggestions:
+                    self.close_Launcher(invoked_by_cancel=False)
+                    try:
+                        blank_cb()
+                    except Exception as exc:
+                        logger.error(f"PromptOverlay blank callback error: {exc}", exc_info=True)
+                    return
             if self._matched_items and 0 <= self._selected_index < len(self._matched_items):
                 self._activate_index(self._selected_index)
                 return
@@ -773,9 +771,11 @@ class PromptOverlayWindow(QWidget):
         elif event.key() == Qt.Key.Key_Escape:
             self.close_Launcher(invoked_by_cancel=True)
         elif event.key() == Qt.Key.Key_Down and self._matched_items:
+            self._user_navigated_suggestions = True
             self._selected_index = (self._selected_index + 1) % len(self._matched_items)
             self._refresh_selection_highlight()
         elif event.key() == Qt.Key.Key_Up and self._matched_items:
+            self._user_navigated_suggestions = True
             self._selected_index = (self._selected_index - 1) % len(self._matched_items)
             self._refresh_selection_highlight()
         else:
@@ -879,7 +879,9 @@ class PromptOverlayManager(QObject):
         choices: Optional[List[str]] = None,
         placeholder: str = "",
         on_dismiss_callback: Optional[Callable[[], None]] = None,
+        on_blank_callback: Optional[Callable[[], None]] = None,
         show_all_on_empty: bool = False,
+        allow_custom_input: bool = False,
         ranking_scope: str = "",
     ) -> None:
         # Public API for extensions/scripts to enqueue a custom question & answer array dialog
@@ -890,8 +892,10 @@ class PromptOverlayManager(QObject):
             options=resolved_options,
             callback=callback,
             on_dismiss_callback=on_dismiss_callback,
+            on_blank_callback=on_blank_callback,
             is_custom_dialog=True,
             show_all_on_empty=show_all_on_empty,
+            allow_custom_input=allow_custom_input,
             placeholder=placeholder,
             ranking_scope=ranking_scope,
         )
@@ -915,6 +919,7 @@ class PromptOverlayManager(QObject):
         win.configure_request(request)
         fit_overlay_to_cursor_screen(win)
         win._update_static_anchor()
+        theme_manager.play_sound("ui_pop")
         win.show()
         win._force_topmost_and_focus()
         QTimer.singleShot(35, win._force_topmost_and_focus)

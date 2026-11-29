@@ -86,6 +86,7 @@ class TaskEditorDialog(QDialog):
         self.combo_sched_type.addItem("Once (Specific Date & Time)", "once")
         self.combo_sched_type.addItem("Interval (Every X Seconds/Minutes)", "interval")
         self.combo_sched_type.addItem("Calendar (Daily / Weekly / Monthly / Annually)", "calendar")
+        self.combo_sched_type.addItem("Folder Watchdog (OS Event — Zero Idle CPU)", "watch")
         self.combo_sched_type.currentIndexChanged.connect(self._sync_visibility)
         sched_lay.addWidget(self.combo_sched_type)
 
@@ -158,6 +159,58 @@ class TaskEditorDialog(QDialog):
         cal_row2.addStretch()
         cal_lay.addLayout(cal_row2)
         sched_lay.addWidget(self.calendar_box)
+
+        self.watch_box: QWidget = QWidget()
+        self.watch_box.setObjectName("taskSubContainer")
+        w_lay: QVBoxLayout = QVBoxLayout(self.watch_box)
+        w_lay.setContentsMargins(0, 0, 0, 0)
+        w_lay.setSpacing(8)
+
+        w_row1: QHBoxLayout = QHBoxLayout()
+        w_row1.addWidget(QLabel("Watch Folder:"))
+        self.edit_watch_path: QLineEdit = QLineEdit()
+        self.edit_watch_path.setPlaceholderText("e.g., ~/Downloads or D:/Inbox")
+        w_row1.addWidget(self.edit_watch_path, 1)
+        w_lay.addLayout(w_row1)
+
+        w_row2: QHBoxLayout = QHBoxLayout()
+        w_row2.addWidget(QLabel("Extensions:"))
+        self.edit_watch_exts: QLineEdit = QLineEdit()
+        self.edit_watch_exts.setPlaceholderText("e.g., .pdf, .png (blank = all files)")
+        w_row2.addWidget(self.edit_watch_exts, 1)
+        w_row2.addWidget(QLabel("Pattern:"))
+        self.edit_watch_pattern: QLineEdit = QLineEdit()
+        self.edit_watch_pattern.setPlaceholderText("optional glob e.g. invoice_*")
+        w_row2.addWidget(self.edit_watch_pattern, 1)
+        w_lay.addLayout(w_row2)
+
+        w_row_mode: QHBoxLayout = QHBoxLayout()
+        w_row_mode.addWidget(QLabel("Trigger On:"))
+        self.combo_watch_mode: QComboBox = QComboBox()
+        self.combo_watch_mode.addItem("New Files Only (ignore existing & edits)", "new_only")
+        self.combo_watch_mode.addItem("Existing + New Files", "existing_and_new")
+        self.combo_watch_mode.addItem("New & Modified Files", "created_and_modified")
+        self.combo_watch_mode.addItem("Existing, New & Modified Files", "all")
+        w_row_mode.addWidget(self.combo_watch_mode, 1)
+        w_lay.addLayout(w_row_mode)
+
+        w_row3: QHBoxLayout = QHBoxLayout()
+        self.toggle_watch_recursive: ModernToggleSwitch = ModernToggleSwitch("Recursive")
+        w_row3.addWidget(self.toggle_watch_recursive)
+        w_row3.addStretch()
+        w_row3.addWidget(QLabel("Debounce (ms):"))
+        self.spin_watch_debounce: QSpinBox = QSpinBox()
+        self.spin_watch_debounce.setRange(100, 30000)
+        self.spin_watch_debounce.setValue(600)
+        w_row3.addWidget(self.spin_watch_debounce)
+        w_lay.addLayout(w_row3)
+
+        watch_hint: QLabel = QLabel(
+            "Placeholders for Direct Actions: {file_path}, {file_name}, {file_stem}, {file_ext}, {watch_dir}"
+        )
+        watch_hint.setWordWrap(True)
+        w_lay.addWidget(watch_hint)
+        sched_lay.addWidget(self.watch_box)
         layout.addWidget(sched_frame)
 
         # Section 2: If (Optional Guard Condition & Fire Policy)
@@ -239,6 +292,7 @@ class TaskEditorDialog(QDialog):
 
         self.combo_proc_mode: QComboBox = QComboBox()
         self.combo_proc_mode.addItem("Direct Tool Call(s) — Zero AI / Zero Token Overhead", "direct")
+        self.combo_proc_mode.addItem("Flow / Logic Steps — Interactive Prompts, Notifications & Branching", "flow")
         self.combo_proc_mode.addItem("AI Agent Prompt (SLM) — Restricted Tool Loop", "slm")
         self.combo_proc_mode.currentIndexChanged.connect(self._sync_visibility)
         proc_lay.addWidget(self.combo_proc_mode)
@@ -266,6 +320,67 @@ class TaskEditorDialog(QDialog):
         )
         dir_lay.addWidget(self.edit_direct_actions)
         proc_lay.addWidget(self.direct_box)
+
+        self.flow_box: QWidget = QWidget()
+        self.flow_box.setObjectName("taskSubContainer")
+        flow_lay: QVBoxLayout = QVBoxLayout(self.flow_box)
+        flow_lay.setContentsMargins(0, 0, 0, 0)
+        flow_lay.addWidget(
+            QLabel("Flow Steps JSON List (notify, prompt, tool, if, switch, set_var — Zero AI Overhead):")
+        )
+        self.edit_flow_steps: QTextEdit = QTextEdit()
+        self.edit_flow_steps.setMinimumHeight(135)
+        self.edit_flow_steps.setPlainText(
+            json.dumps(
+                [
+                    {
+                        "type": "notify",
+                        "title": "File Detected",
+                        "message": "Found {file_name}. Click me to choose an action.",
+                        "duration_ms": 12000,
+                        "on_click": [
+                            {
+                                "type": "prompt",
+                                "question": "Move {file_name}?",
+                                "options": ["yes", "no"],
+                                "placeholder": "Type yes, no, or a custom folder (Enter=yes, Esc=cancel)",
+                                "var_name": "custom_var",
+                                "cases": {
+                                    "yes": [
+                                        {
+                                            "type": "tool",
+                                            "tool_name": "send_notification",
+                                            "tool_args": {
+                                                "title": "Confirmed",
+                                                "message": "Handled {file_name}",
+                                            },
+                                        }
+                                    ],
+                                    "no": [],
+                                },
+                                "on_custom": [
+                                    {
+                                        "type": "tool",
+                                        "tool_name": "move_path",
+                                        "tool_args": {
+                                            "source": "{file_path}",
+                                            "destination": "{custom_var}",
+                                            "conflict_policy": "rename",
+                                            "into_directory": True,
+                                        },
+                                    }
+                                ],
+                                "on_blank": "yes",
+                                "on_dismiss": [],
+                            }
+                        ],
+                    }
+                ],
+                indent=4,
+            )
+        )
+        flow_lay.addWidget(self.edit_flow_steps)
+        proc_lay.addWidget(self.flow_box)
 
         self.slm_box: QWidget = QWidget()
         self.slm_box.setObjectName("taskSubContainer")
@@ -354,6 +469,7 @@ QPushButton {{
             self.combo_cond_op,
             self.combo_fire_policy,
             self.combo_proc_mode,
+            self.combo_watch_mode,
         ):
             style_combobox_popup(combo)
         for sw in self.findChildren(ModernToggleSwitch):
@@ -389,6 +505,26 @@ QPushButton {{
         self.spin_dom.setValue(max(1, min(31, int(cal.get("day_of_month", 1) or 1))))
         self.spin_month.setValue(max(1, min(12, int(cal.get("month", 1) or 1))))
 
+        watch_cfg: Dict[str, Any] = sched.get("watch", {}) or {}
+        self.edit_watch_path.setText(str(watch_cfg.get("path", "")))
+        self.edit_watch_exts.setText(", ".join(list(watch_cfg.get("extensions") or [])))
+        self.edit_watch_pattern.setText(str(watch_cfg.get("pattern", "")))
+        w_events: List[str] = list(watch_cfg.get("events") or ["created"])
+        w_has_mod: bool = "modified" in w_events and not bool(watch_cfg.get("new_only", False))
+        w_proc_ex: bool = bool(watch_cfg.get("process_existing", False)) and not bool(watch_cfg.get("new_only", False))
+        if not w_has_mod and not w_proc_ex:
+            w_mode_key: str = "new_only"
+        elif not w_has_mod and w_proc_ex:
+            w_mode_key = "existing_and_new"
+        elif w_has_mod and not w_proc_ex:
+            w_mode_key = "created_and_modified"
+        else:
+            w_mode_key = "all"
+        idx_wm: int = self.combo_watch_mode.findData(w_mode_key)
+        self.combo_watch_mode.setCurrentIndex(idx_wm if idx_wm >= 0 else 0)
+        self.toggle_watch_recursive.setChecked(bool(watch_cfg.get("recursive", False)))
+        self.spin_watch_debounce.setValue(max(100, min(30000, int(watch_cfg.get("debounce_ms", 600) or 600))))
+
         cond = task.get("condition")
         if isinstance(cond, dict) and str(cond.get("tool_name", "")).strip():
             self.toggle_use_condition.setChecked(True)
@@ -409,6 +545,8 @@ QPushButton {{
         idx_pm: int = self.combo_proc_mode.findData(str(proc.get("mode", "direct")).lower())
         self.combo_proc_mode.setCurrentIndex(idx_pm if idx_pm >= 0 else 0)
         self.edit_direct_actions.setPlainText(json.dumps(proc.get("direct_actions", []), indent=4))
+        if proc.get("steps"):
+            self.edit_flow_steps.setPlainText(json.dumps(proc.get("steps", []), indent=4))
         self.edit_slm_prompt.setPlainText(str(proc.get("slm_prompt", "")))
         self.edit_allowed_tools.setText(", ".join(proc.get("allowed_tools", [])))
 
@@ -417,6 +555,7 @@ QPushButton {{
         self.once_box.setVisible(st == "once")
         self.interval_box.setVisible(st == "interval")
         self.calendar_box.setVisible(st == "calendar")
+        self.watch_box.setVisible(st == "watch")
 
         cf: str = str(self.combo_cal_freq.currentData() or "daily")
         self.lbl_dow.setVisible(cf == "weekly")
@@ -434,6 +573,7 @@ QPushButton {{
 
         pm: str = str(self.combo_proc_mode.currentData() or "direct")
         self.direct_box.setVisible(pm == "direct")
+        self.flow_box.setVisible(pm == "flow")
         self.slm_box.setVisible(pm == "slm")
 
     def _on_accept(self) -> None:
@@ -443,6 +583,13 @@ QPushButton {{
             return
 
         sched_type: str = str(self.combo_sched_type.currentData() or "once")
+        if sched_type == "watch" and not self.edit_watch_path.text().strip():
+            notification_manager.notify(
+                "Invalid Watch Task",
+                "Please provide a Watch Folder path.",
+                level="warning",
+            )
+            return
         unit_mult: int = int(self.combo_interval_unit.currentData() or 1)
         schedule: Dict[str, Any] = {
             "type": sched_type,
@@ -454,6 +601,21 @@ QPushButton {{
                 "day_of_week": int(self.combo_dow.currentData() or 0),
                 "day_of_month": self.spin_dom.value(),
                 "month": self.spin_month.value(),
+            },
+            "watch": {
+                "path": self.edit_watch_path.text().strip(),
+                "extensions": [e.strip() for e in self.edit_watch_exts.text().split(",") if e.strip()],
+                "pattern": self.edit_watch_pattern.text().strip(),
+                "events": (
+                    ["created", "modified"]
+                    if str(self.combo_watch_mode.currentData() or "new_only") in ("created_and_modified", "all")
+                    else ["created"]
+                ),
+                "new_only": str(self.combo_watch_mode.currentData() or "new_only") == "new_only",
+                "recursive": self.toggle_watch_recursive.isChecked(),
+                "process_existing": str(self.combo_watch_mode.currentData() or "new_only") in ("existing_and_new", "all"),
+                "debounce_ms": self.spin_watch_debounce.value(),
+                "ignore_temp": True,
             },
         }
 
@@ -483,6 +645,7 @@ QPushButton {{
 
         proc_mode: str = str(self.combo_proc_mode.currentData() or "direct")
         direct_actions: List[Dict[str, Any]] = []
+        flow_steps: List[Dict[str, Any]] = []
         if proc_mode == "direct":
             try:
                 parsed_acts = json.loads(self.edit_direct_actions.toPlainText().strip() or "[]")
@@ -492,11 +655,21 @@ QPushButton {{
             except Exception as exc:
                 notification_manager.notify("Invalid Direct Actions JSON", str(exc), level="error")
                 return
+        elif proc_mode == "flow":
+            try:
+                parsed_steps = json.loads(self.edit_flow_steps.toPlainText().strip() or "[]")
+                if not isinstance(parsed_steps, list):
+                    raise ValueError("Flow steps must be a JSON list.")
+                flow_steps = parsed_steps
+            except Exception as exc:
+                notification_manager.notify("Invalid Flow Steps JSON", str(exc), level="error")
+                return
 
         allowed_tools: List[str] = [t.strip() for t in self.edit_allowed_tools.text().split(",") if t.strip()]
         process: Dict[str, Any] = {
             "mode": proc_mode,
             "direct_actions": direct_actions,
+            "steps": flow_steps,
             "slm_prompt": self.edit_slm_prompt.toPlainText().strip(),
             "allowed_tools": allowed_tools,
         }

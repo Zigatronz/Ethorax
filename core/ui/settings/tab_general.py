@@ -1,7 +1,6 @@
 from __future__ import annotations
-from typing import Any, Dict
+from typing import Any
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
     QComboBox,
     QFrame,
@@ -14,15 +13,8 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from core.notification import (
-    load_svg_pixmap,
-    notification_manager,
-)
-from core.ui.settings.config_store import (
-    BRAND_WORDMARK_PATH,
-    get_app_metadata,
-    get_os_username,
-)
+from core.notification import notification_manager
+from core.ui.settings.config_store import get_os_username
 from core.ui.widgets import ModernToggleSwitch
 
 
@@ -206,118 +198,3 @@ def build_general_tab(dlg: Any) -> QWidget:
     layout.addStretch()
     scroll.setWidget(widget)
     return scroll
-
-
-def build_quick_launch_tab(dlg: Any) -> QWidget:
-    # Builds Prompt Overlay configuration tab
-    widget: QWidget = QWidget()
-    widget.setObjectName("settingsTabPage")
-    layout: QVBoxLayout = QVBoxLayout(widget)
-    layout.setContentsMargins(10, 8, 20, 12)
-    layout.setSpacing(14)
-
-    desc: QLabel = QLabel(
-        "Prompt Overlay opens on the 1st hotkey press for ultra-fast, zero-LLM matching of "
-        "zero-argument tools. Pressing the hotkey a 2nd time transitions to the full Chat GUI."
-    )
-    desc.setObjectName("mutedDescLabel")
-    desc.setWordWrap(True)
-    layout.addWidget(desc)
-
-    layout.addWidget(QLabel("Maximum Suggestions Shown (Default: 5):"))
-    dlg.spin_ql_max = QSpinBox()
-    dlg.spin_ql_max.setRange(1, 15)
-    dlg.spin_ql_max.setValue(5)
-    layout.addWidget(dlg.spin_ql_max)
-
-    queue_frame: QFrame = QFrame()
-    queue_frame.setObjectName("settingsSubCard")
-    q_layout: QVBoxLayout = QVBoxLayout(queue_frame)
-    q_lbl: QLabel = QLabel(
-        "Extension Dialog Queue System: Extensions can enqueue custom question & answer arrays "
-        "(e.g., ['yes', 'no', 'abort', 'cancel']) into Prompt Overlay. Only one displays at a time."
-    )
-    q_lbl.setObjectName("secondaryBodyLabel")
-    q_lbl.setWordWrap(True)
-    q_layout.addWidget(q_lbl)
-
-    btn_test_ql: QPushButton = QPushButton("Test Queued Custom Dialog in Prompt Overlay")
-    btn_test_ql.setObjectName("secondaryBtn")
-    btn_test_ql.clicked.connect(dlg._test_quick_launch_dialog)
-    q_layout.addWidget(btn_test_ql)
-
-    layout.addWidget(queue_frame)
-    layout.addStretch()
-    return widget
-
-
-def build_about_tab(dlg: Any) -> QWidget:
-    # Builds About Ethorax tab crediting Zigatronz and outlining vision, aim, and motto
-    meta: Dict[str, Any] = get_app_metadata()
-    widget: QWidget = QWidget()
-    widget.setObjectName("settingsTabPage")
-    layout: QVBoxLayout = QVBoxLayout(widget)
-    layout.setContentsMargins(16, 14, 20, 14)
-    layout.setSpacing(12)
-
-    logo_lbl: QLabel = QLabel()
-    pix: QPixmap = load_svg_pixmap(BRAND_WORDMARK_PATH, width=200)
-    if not pix.isNull():
-        logo_lbl.setPixmap(pix)
-    else:
-        logo_lbl.setText(meta.get("name", "Ethorax"))
-        logo_lbl.setObjectName("aboutLogoFallback")
-    layout.addWidget(logo_lbl)
-
-    ver_dev_lbl: QLabel = QLabel(
-        f"Version {meta.get('version', '1.0.0')}   ·   Architected & Developed by {meta.get('developer', 'Zigatronz')}"
-    )
-    ver_dev_lbl.setObjectName("accentSubtitleLabel")
-    layout.addWidget(ver_dev_lbl)
-
-    motto_lbl: QLabel = QLabel(
-        f'“{meta.get("motto", "At your service. Zero-overhead intelligence at the speed of thought.")}”'
-    )
-    motto_lbl.setObjectName("italicMutedLabel")
-    layout.addWidget(motto_lbl)
-
-    about_card: QFrame = QFrame()
-    about_card.setObjectName("aboutCard")
-    card_vbox: QVBoxLayout = QVBoxLayout(about_card)
-    card_vbox.setContentsMargins(14, 14, 14, 14)
-    card_vbox.setSpacing(8)
-
-    about_scroll: QScrollArea = QScrollArea()
-    about_scroll.setObjectName("settingsTransparentScroll")
-    about_scroll.setWidgetResizable(True)
-    about_scroll.setFrameShape(QFrame.Shape.NoFrame)
-    about_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-    about_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-    about_scroll.setAutoFillBackground(False)
-    about_scroll.viewport().setObjectName("settingsTransparentViewport")
-    about_scroll.viewport().setAutoFillBackground(False)
-
-    about_html: str = (
-        "<b>What Ethorax Does:</b><br/>"
-        "Ethorax is a stealthy, zero-CPU global hotkey command overlay and local AI productivity launcher "
-        "for Windows and Linux. It combines an instant algorithmic Prompt Overlay bar with a Dual-Model "
-        "Ollama pipeline: a speculative Small Language Model (SLM) filters candidate tools in real time "
-        "as you type, while the Main LLM executes commands with minimal token overhead.<br/><br/>"
-        "<b>What It Is Used For:</b><br/>"
-        "Instant desktop automation, natural-language tool execution, custom PySide6 utility widgets, "
-        "and sandboxed plugin workflows without cloud latency or privacy trade-offs.<br/><br/>"
-        "<b>Aim & Vision:</b><br/>"
-        "To empower developers and power users with a modular, local-first AI operating layer where "
-        "every feature is an isolated plugin and every keystroke responds at native speed.<br/><br/>"
-        "<b>Developer:</b> Zigatronz"
-    )
-    dlg.body_lbl = QLabel(about_html)
-    dlg.body_lbl.setObjectName("aboutBodyLabel")
-    dlg.body_lbl.setWordWrap(True)
-    dlg.body_lbl.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
-    dlg.body_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-    about_scroll.setWidget(dlg.body_lbl)
-    card_vbox.addWidget(about_scroll, 1)
-
-    layout.addWidget(about_card, 1)
-    return widget
