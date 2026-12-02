@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1e2532"/>
+      <stop offset="100%" stop-color="#11151d"/>
+    </linearGradient>
+    <linearGradient id="cubeTop" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#fbbf24"/>
+      <stop offset="100%" stop-color="#f59e0b"/>
+    </linearGradient>
+    <linearGradient id="cubeLeft" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#d97706"/>
+      <stop offset="100%" stop-color="#b45309"/>
+    </linearGradient>
+    <linearGradient id="cubeRight" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#92400e"/>
+      <stop offset="100%" stop-color="#78350f"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="url(#bgGrad)" stroke="#334155" stroke-width="2"/>
+  <polygon points="32,14 48,23 32,32 16,23" fill="url(#cubeTop)"/>
+  <polygon points="16,23 32,32 32,50 16,41" fill="url(#cubeLeft)"/>
+  <polygon points="48,23 32,32 32,50 48,41" fill="url(#cubeRight)"/>
+  <polyline points="16,23 32,32 48,23" fill="none" stroke="#fef3c7" stroke-opacity="0.45" stroke-width="1.4" stroke-linejoin="round"/>
+  <line x1="32" y1="32" x2="32" y2="50" stroke="#fef3c7" stroke-opacity="0.3" stroke-width="1.4"/>
+</svg>

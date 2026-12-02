@@ -1,0 +1,72 @@
+{
+    "id": "musicbee_playlists",
+    "name": "MusicBee & xAutoPF Playlists",
+    "version": "1.1.0",
+    "author": "Zigatronz",
+    "type": "utility",
+    "description": "Manage MusicBee .xautopf auto-playlist rules and convert or batch-build Extended M3U playlists with relative paths.",
+    "tools": [
+        {
+            "type": "function",
+            "targets": [
+                "llm",
+                "prompt_overlay"
+            ],
+            "llm_tool": true,
+            "prompt_overlay_tool": true,
+            "prompt_overlay_label": "open musicbee playlists",
+            "ui_bound": true,
+            "notify_on_complete": false,
+            "keywords": [
+                "musicbee",
+                "xautopf",
+                "playlist",
+                "playlists",
+                "m3u",
+                "ext m3u",
+                "music playlist"
+            ],
+            "function": {
+                "name": "open_musicbee_playlists",
+                "description": "Open the MusicBee & xAutoPF Playlists GUI window with Batch, Converter, and Settings tabs.",
+                "requires_ui_thread": true,
+                "parameters": {
+                    "type": "object",
+                    "properties": {},
+                    "required": []
+                }
+            }
+        },
+        {
+            "type": "function",
+            "targets": [
+                "llm",
+                "prompt_overlay"
+            ],
+            "llm_tool": true,
+            "prompt_overlay_tool": true,
+            "prompt_overlay_label": "run musicbee batch",
+            "ui_bound": false,
+            "notify_on_complete": false,
+            "keywords": [
+                "musicbee",
+                "batch",
+                "xautopf",
+                "playlist",
+                "playlists",
+                "export m3u",
+                "build playlists"
+            ],
+            "function": {
+                "name": "run_musicbee_batch",
+                "description": "Run the full MusicBee & xAutoPF batch export for all playlists in the configured Playlists Folder using saved settings. Waits until the entire batch completes and dispatches a completion or error notification.",
+                "requires_ui_thread": false,
+                "parameters": {
+                    "type": "object",
+                    "properties": {},
+                    "required": []
+                }
+            }
+        }
+    ]
+}

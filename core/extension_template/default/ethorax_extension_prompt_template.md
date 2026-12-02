@@ -10,7 +10,9 @@ Every extension lives in its own `snake_case` folder under `extensions/<ext_id>/
 extensions/<ext_id>/
 ├── extension.json      # Required manifest & OpenAI/Ollama-compatible tool schema
 ├── main.py             # Required entrypoint (lifecycle hooks + tool execution)
-└── gui.py              # Optional PySide6 UI module (only if the extension opens a window/dialog)
+├── gui.py              # Optional PySide6 UI module (only if the extension opens a window/dialog)
+├── icon.svg            # Optional icon (supports .svg, .png, .jpg, .jpeg, .ico; falls back to core/source/settings/extensions/ext_def_icon.svg)
+└── banner.svg          # Optional detail banner (supports .svg, .png, .jpg, .jpeg, .ico; falls back to core/source/settings/extensions/ext_def_banner.svg)
 ```
 
 *(Helper modules or read-only static assets may also live inside `extensions/<ext_id>/` and must be resolved relative to `Path(__file__).resolve().parent`. Never write mutable runtime state, logs, caches, or user config files inside `extensions/<ext_id>/` — always use `get_userdata_path()`.)*
@@ -27,11 +29,19 @@ extensions/<ext_id>/
     "version": "1.0.0",
     "author": "Zigatronz",
     "type": "<category>",
-    "persist_chat": true,
     "description": "<Clear 1-2 sentence summary of what this extension does.>",
     "tools": [
         {
             "type": "function",
+            "ui_bound": false,
+            "llm_tool": true,
+            "prompt_overlay_tool": false,
+            "prompt_overlay_label": "<optional friendly label in Prompt Overlay>",
+            "notify_on_complete": true,
+            "keywords": [
+                "<keyword 1>",
+                "<keyword 2>"
+            ],
             "function": {
                 "name": "<unique_snake_case_tool_name>",
                 "description": "<Clear, keyword-rich description so the SLM/LLM accurately selects this tool.>",
@@ -55,7 +65,12 @@ extensions/<ext_id>/
 ### Manifest Rules
 1. **`id`**: Must exactly match the extension folder name (`snake_case`).
 2. **`type`**: Must be one of `"entertainment"`, `"utility"`, `"productivity"`, or `"system"` (or a custom category configured in Settings).
-3. **`persist_chat`**: Boolean (`true` by default). Set to `false` only if triggering the tool should close/minimize chat without persisting the turn.
+3. **Surface & Routing Flags** *(optional keys on each tool entry)*:
+   - **`llm_tool`** (`true` by default): Exposes the tool to the Main LLM / SLM router.
+   - **`prompt_overlay_tool`** (`false` for read/query or argument-heavy tools, `true` for quick zero-arg actions): Controls whether the tool appears in the Prompt Overlay launcher. Use **`prompt_overlay_label`** to set a friendly display name.
+   - **`ui_bound`** (`false` by default): Set to `true` for tools that open/manipulate PySide6 UI widgets so they run on the Qt main thread.
+   - **`notify_on_complete`** (`true` by default): Set to `false` on GUI-opening tools to avoid redundant toast notifications.
+   - **`keywords`**: List of trigger words/phrases used by Ethorax's zero-VRAM Tier-0 router.
 4. **`requires_ui_thread`** *(optional boolean inside `function`)*: Set to `true` ONLY for tools that create or manipulate PySide6 widgets/dialogs directly. Pure backend/network/file tools should omit this or set `false` so remote bots (Discord/WhatsApp) and Mesh RPC can execute them directly in worker threads without waiting on the Qt UI thread.
 5. **`tools`**: Standard OpenAI/Ollama JSON Schema function definitions (4-space JSON indentation).
    - Every `function.name` MUST be globally unique across Ethorax. Never collide with reserved core tools:

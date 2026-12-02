@@ -1,8 +1,8 @@
 from __future__ import annotations
 from datetime import datetime
 from typing import Any, Dict, List, Optional
-from PySide6.QtCore import Qt, QUrl
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtCore import Qt, QTimer, QUrl
+from PySide6.QtGui import QDesktopServices, QIcon, QPainter, QPainterPath, QPixmap
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
@@ -24,6 +24,7 @@ from core.ui.settings.config_store import (
     settings_notifier,
 )
 from core.ui.settings.dialogs import (
+    CategoryManagerDialog,
     MemoryEditorDialog,
     MeshPairingDialog,
     TaskEditorDialog,
@@ -149,51 +150,207 @@ class SettingsDialogControllerMixin:
             ),
         )
 
+    @staticmethod
+    def _load_scaled_pixmap(asset_path: str, width: int, height: int, crop_fill: bool = False, radius: int = 0) -> QPixmap:
+        # Loads SVG/PNG/JPG/ICO safely via QIcon/QPixmap and scales cleanly with optional rounded crop
+        pix: QPixmap = QPixmap()
+        if asset_path:
+            icon = QIcon(asset_path)
+            if not icon.isNull():
+                pix = icon.pixmap(width * 2 if crop_fill else width, height * 2 if crop_fill else height)
+            if pix.isNull():
+                pix = QPixmap(asset_path)
+        if pix.isNull():
+            return QPixmap()
+
+        if crop_fill:
+            scaled = pix.scaled(
+                width,
+                height,
+                Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+            x_off = max(0, (scaled.width() - width) // 2)
+            y_off = max(0, (scaled.height() - height) // 2)
+            cropped = scaled.copy(x_off, y_off, width, height)
+            if radius <= 0:
+                return cropped
+            rounded = QPixmap(width, height)
+            rounded.fill(Qt.GlobalColor.transparent)
+            painter = QPainter(rounded)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            clip_path = QPainterPath()
+            clip_path.addRoundedRect(0, 0, width, height, radius, radius)
+            painter.setClipPath(clip_path)
+            painter.drawPixmap(0, 0, cropped)
+            painter.end()
+            return rounded
+
+        return pix.scaled(
+            width,
+            height,
+            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+
+    def _toggle_ext_category_collapse(self, category: str) -> None:
+        # Toggles category visibility in-place so the scroll position never jumps
+        if not hasattr(self, "_ext_collapsed_cats"):
+            self._ext_collapsed_cats: set[str] = set()
+        if category in self._ext_collapsed_cats:
+            self._ext_collapsed_cats.discard(category)
+            is_collapsed = False
+        else:
+            self._ext_collapsed_cats.add(category)
+            is_collapsed = True
+
+        cat_widgets = getattr(self, "_ext_cat_sections", {}).get(category)
+        if cat_widgets is not None:
+            btn, body_widget, count = cat_widgets
+            arrow = "▸" if is_collapsed else "▾"
+            btn.setText(f"{arrow}  {category.title()} ({count})")
+            body_widget.setVisible(not is_collapsed)
+            return
+        self._populate_extensions_list()
+
     def _populate_extensions_list(self) -> None:
         from core.extension_manager import extension_manager, get_allowed_categories
 
+        if not hasattr(self, "_ext_collapsed_cats"):
+            self._ext_collapsed_cats = set()
+        if not hasattr(self, "_ext_row_frames"):
+            self._ext_row_frames: Dict[str, QFrame] = {}
+        self._ext_cat_sections: Dict[str, tuple[QPushButton, QWidget, int]] = {}
+
+        prev_scroll = 0
+        if hasattr(self, "ext_list_scroll"):
+            prev_scroll = self.ext_list_scroll.verticalScrollBar().value()
+
         clear_layout(self.ext_list_layout)
         self.ext_toggles.clear()
+        self._ext_row_frames.clear()
         extension_manager.scan_extensions()
         all_exts = extension_manager.get_all_extensions()
         settings = load_settings()
         enabled_ids: List[str] = list(settings.get("enabled_extensions", []))
+        allowed_cats: List[str] = get_allowed_categories()
 
         self.combo_ext_cat_assign.blockSignals(True)
         self.combo_ext_cat_assign.clear()
-        self.combo_ext_cat_assign.addItems(get_allowed_categories())
+        self.combo_ext_cat_assign.addItems(allowed_cats)
         self.combo_ext_cat_assign.blockSignals(False)
 
-        first_id: Optional[str] = None
-        for ext_id, manifest in all_exts.items():
-            if first_id is None:
-                first_id = ext_id
+        filter_query: str = (
+            self.edit_ext_filter.text().strip().lower()
+            if hasattr(self, "edit_ext_filter")
+            else ""
+        )
 
-            row_frame: QFrame = QFrame()
-            row_frame.setObjectName("settingsListRow")
-            r_layout: QHBoxLayout = QHBoxLayout(row_frame)
-            r_layout.setContentsMargins(8, 6, 8, 6)
-            r_layout.setSpacing(8)
+        grouped: Dict[str, List[tuple[str, Dict[str, Any]]]] = {}
+        for ext_id, manifest in sorted(
+            all_exts.items(),
+            key=lambda kv: str(kv[1].get("name", kv[0])).lower(),
+        ):
+            if filter_query:
+                name_low = str(manifest.get("name", ext_id)).lower()
+                cat_low = str(manifest.get("type", "utility")).lower()
+                desc_low = str(manifest.get("description", "")).lower()
+                tool_names = " ".join(
+                    str(t.get("function", {}).get("name", "")).lower()
+                    for t in manifest.get("tools", [])
+                    if isinstance(t, dict)
+                )
+                haystack = f"{ext_id.lower()} {name_low} {cat_low} {desc_low} {tool_names}"
+                if filter_query not in haystack:
+                    continue
+            cat_key = str(manifest.get("type", "utility")).strip().lower() or "utility"
+            grouped.setdefault(cat_key, []).append((ext_id, manifest))
 
-            toggle: ModernToggleSwitch = ModernToggleSwitch("")
-            toggle.setFixedWidth(48)
-            toggle.setChecked(ext_id in enabled_ids)
-            toggle.toggled.connect(lambda checked, eid=ext_id: self._on_ext_toggled_live(eid, checked))
-            self.ext_toggles[ext_id] = toggle
-            r_layout.addWidget(toggle)
+        ordered_cats: List[str] = [c for c in allowed_cats if c in grouped]
+        for extra_cat in sorted(grouped.keys()):
+            if extra_cat not in ordered_cats:
+                ordered_cats.append(extra_cat)
 
-            btn_select: QPushButton = QPushButton(
-                f"{manifest.get('name', ext_id)}  ·  [{manifest.get('type', 'utility')}]"
-            )
-            btn_select.setObjectName("extListSelectBtn")
-            btn_select.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn_select.clicked.connect(lambda checked=False, eid=ext_id: self._inspect_extension(eid))
-            r_layout.addWidget(btn_select, 1)
-            self.ext_list_layout.addWidget(row_frame)
+        visible_ids: List[str] = []
+        current_selected: Optional[str] = getattr(self, "_selected_ext_id", None)
+
+        if not ordered_cats:
+            empty_lbl = QLabel("No matching extensions found.")
+            empty_lbl.setObjectName("emptyItalicLabel")
+            self.ext_list_layout.addWidget(empty_lbl)
+        else:
+            for cat_key in ordered_cats:
+                items = grouped[cat_key]
+                is_collapsed = (cat_key in self._ext_collapsed_cats) and not bool(filter_query)
+                arrow = "▸" if is_collapsed else "▾"
+                cat_btn = QPushButton(f"{arrow}  {cat_key.title()} ({len(items)})")
+                cat_btn.setObjectName("extCatHeaderBtn")
+                cat_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+                cat_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+                cat_btn.clicked.connect(
+                    lambda _checked=False, c=cat_key: self._toggle_ext_category_collapse(c)
+                )
+                self.ext_list_layout.addWidget(cat_btn)
+
+                cat_body = QWidget(self.ext_list_container)
+                cat_body.setObjectName("settingsTransparentBody")
+                cat_body_lay = QVBoxLayout(cat_body)
+                cat_body_lay.setContentsMargins(0, 0, 0, 2)
+                cat_body_lay.setSpacing(3)
+
+                for ext_id, manifest in items:
+                    visible_ids.append(ext_id)
+                    row_frame: QFrame = QFrame()
+                    is_selected = ext_id == current_selected
+                    row_frame.setObjectName(
+                        "extListRowCompactSelected" if is_selected else "extListRowCompact"
+                    )
+                    row_frame.setFixedHeight(32)
+                    r_layout: QHBoxLayout = QHBoxLayout(row_frame)
+                    r_layout.setContentsMargins(6, 2, 6, 2)
+                    r_layout.setSpacing(6)
+
+                    toggle: ModernToggleSwitch = ModernToggleSwitch("")
+                    toggle.setFixedWidth(44)
+                    toggle.setChecked(ext_id in enabled_ids)
+                    toggle.toggled.connect(lambda checked, eid=ext_id: self._on_ext_toggled_live(eid, checked))
+                    self.ext_toggles[ext_id] = toggle
+                    r_layout.addWidget(toggle)
+
+                    icon_lbl: QLabel = QLabel()
+                    icon_lbl.setObjectName("extIconLabel")
+                    icon_lbl.setFixedSize(20, 20)
+                    icon_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                    icon_pix = self._load_scaled_pixmap(str(manifest.get("_icon_path", "")), 20, 20)
+                    if not icon_pix.isNull():
+                        icon_lbl.setPixmap(icon_pix)
+                    r_layout.addWidget(icon_lbl)
+
+                    btn_select: QPushButton = QPushButton(str(manifest.get("name", ext_id)))
+                    btn_select.setObjectName("extListSelectBtn")
+                    btn_select.setCursor(Qt.CursorShape.PointingHandCursor)
+                    btn_select.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+                    btn_select.clicked.connect(lambda checked=False, eid=ext_id: self._inspect_extension(eid))
+                    r_layout.addWidget(btn_select, 1)
+
+                    self._ext_row_frames[ext_id] = row_frame
+                    cat_body_lay.addWidget(row_frame)
+
+                self._ext_cat_sections[cat_key] = (cat_btn, cat_body, len(items))
+                self.ext_list_layout.addWidget(cat_body)
+                cat_body.setVisible(not is_collapsed)
 
         self.ext_list_layout.addStretch()
-        if first_id is not None:
-            self._inspect_extension(first_id)
+        if current_selected and current_selected in visible_ids:
+            self._inspect_extension(current_selected)
+        elif visible_ids:
+            self._inspect_extension(visible_ids[0])
+
+        if hasattr(self, "ext_list_scroll"):
+            QTimer.singleShot(
+                0,
+                lambda v=prev_scroll: self.ext_list_scroll.verticalScrollBar().setValue(v),
+            )
 
     def _on_ext_toggled_live(self, ext_id: str, enabled: bool) -> None:
         from core.extension_manager import extension_manager
@@ -210,11 +367,26 @@ class SettingsDialogControllerMixin:
         if not manifest:
             return
         self._selected_ext_id = ext_id
+
+        if hasattr(self, "_ext_row_frames"):
+            for row_eid, frame in self._ext_row_frames.items():
+                target_name = "extListRowCompactSelected" if row_eid == ext_id else "extListRowCompact"
+                if frame.objectName() != target_name:
+                    frame.setObjectName(target_name)
+                    frame.style().unpolish(frame)
+                    frame.style().polish(frame)
+
+        if hasattr(self, "lbl_ext_banner") and hasattr(self.lbl_ext_banner, "set_banner_path"):
+            self.lbl_ext_banner.set_banner_path(str(manifest.get("_banner_path", "")))
+
+        if hasattr(self, "lbl_ext_icon"):
+            icon_pix = self._load_scaled_pixmap(str(manifest.get("_icon_path", "")), 36, 36)
+            self.lbl_ext_icon.setPixmap(icon_pix)
+
         self.lbl_ext_title.setText(f"{manifest.get('name', ext_id)} (v{manifest.get('version', '1.0.0')})")
         author: str = str(manifest.get("author", "Zigatronz"))
-        persist: bool = bool(manifest.get("persist_chat", True))
         desc: str = str(manifest.get("description", ""))
-        self.lbl_ext_meta.setText(f"ID: {ext_id}  ·  Author: {author}  ·  Persist Chat: {persist}\n{desc}")
+        self.lbl_ext_meta.setText(f"ID: {ext_id}  ·  Author: {author}\n{desc}")
 
         self.combo_ext_cat_assign.blockSignals(True)
         self.combo_ext_cat_assign.setCurrentText(str(manifest.get("type", "utility")))
@@ -241,18 +413,10 @@ class SettingsDialogControllerMixin:
             self._populate_extensions_list()
             self._inspect_extension(self._selected_ext_id)
 
-    def _add_custom_category(self) -> None:
-        new_cat: str = self.edit_new_cat.text().strip().lower()
-        if not new_cat:
-            return
-        settings = load_settings()
-        cats: List[str] = list(settings.get("custom_categories", ["entertainment", "utility", "productivity", "system"]))
-        if new_cat not in cats:
-            cats.append(new_cat)
-            settings["custom_categories"] = cats
-            save_settings(settings)
-        self.edit_new_cat.clear()
-        self._populate_extensions_list()
+    def _open_category_manager_dialog(self) -> None:
+        dlg = CategoryManagerDialog(parent=self)
+        dlg.categories_changed.connect(self._populate_extensions_list)
+        dlg.exec()
 
     def _open_selected_ext_folder(self) -> None:
         from core.extension_manager import extension_manager

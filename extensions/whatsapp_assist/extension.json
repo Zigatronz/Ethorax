@@ -4,7 +4,6 @@
     "version": "1.0.0",
     "author": "Zigatronz",
     "type": "productivity",
-    "persist_chat": true,
     "description": "Personal WhatsApp Assistant powered by Neonize with QR code login. Lets Ethorax list chats, read messages, summarize conversations, search chat history, and send WhatsApp messages on command.",
     "tools": [
         {

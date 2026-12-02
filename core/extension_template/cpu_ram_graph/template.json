@@ -2,7 +2,6 @@
     "id": "cpu_ram_graph",
     "name": "Simple CPU & RAM Usage Graph (PySide6 GUI)",
     "description": "Real-time PySide6 custom-painted line graph displaying live system CPU and memory usage percentages with rolling telemetry history.",
-    "persist_chat": false,
     "entrypoint": "main.py",
     "manifest": "extension.json",
     "files": [

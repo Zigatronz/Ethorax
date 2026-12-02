@@ -900,7 +900,6 @@ class CenterPaneTurnControllerMixin:
         max_react_steps: int = max(1, min(25, int(settings.get("react_max_steps", 6) or 6)))
         selected_model: str = self._active_request_model or get_configured_main_model(settings)
         active_session = self._load_target_session_without_switching_view(self._active_request_session_id)
-        should_keep_overlay: bool = True
         any_tool_error: bool = False
         last_error_msg: str = ""
 
@@ -967,7 +966,7 @@ class CenterPaneTurnControllerMixin:
                     f"Arguments: {args_preview}",
                 )
 
-            result_data, persist_chat = tool_extractor.execute_tool(current_tool_name, current_args)
+            result_data, _ = tool_extractor.execute_tool(current_tool_name, current_args)
             self._executed_tools_in_turn.add(current_tool_name)
             self._executed_call_signatures.add(call_sig)
             self._tool_call_depth += 1
@@ -1060,21 +1059,9 @@ class CenterPaneTurnControllerMixin:
                 "content": formatted_result,
             })
 
-            if not persist_chat:
-                should_keep_overlay = False
-
         chat_session_manager.save_session(active_session)
         if self._is_viewing_request_session():
             self._update_tool_pills(self._candidate_tool_names)
-
-        if not should_keep_overlay:
-            logger.info(f"Tool '{tool_name}' has persist_chat=False. Hiding chat window.")
-            self._is_processing = False
-            self._set_send_button_running(False)
-            self._set_inline_processing_status("")
-            self._finalize_active_ai_steps(auto_collapse=True)
-            self.hide()
-            return
 
         remaining_tool_names: List[str] = []
         if self._tool_call_depth < max_react_steps:

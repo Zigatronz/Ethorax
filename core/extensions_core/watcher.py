@@ -1,4 +1,5 @@
 from __future__ import annotations
+import os
 from pathlib import Path
 from typing import Dict, List, Optional, Set
 from PySide6.QtCore import QFileSystemWatcher, QObject, QTimer, Signal
@@ -11,8 +12,26 @@ class ExtensionWatcher(QObject):
     changes_detected: Signal = Signal(str)
 
     # Folder names and file suffixes that must always be ignored by the watcher
-    IGNORED_DIR_NAMES: Set[str] = {"__pycache__", ".git", ".pytest_cache", ".mypy_cache"}
+    IGNORED_DIR_NAMES: Set[str] = {"__pycache__", ".git", ".pytest_cache", ".mypy_cache", "node_modules", ".venv", "venv"}
     IGNORED_FILE_SUFFIXES: tuple[str, ...] = (".pyc", ".pyo", ".pyd", ".tmp", ".swp", ".bak", "~")
+    WATCHED_FILE_SUFFIXES: tuple[str, ...] = (
+        ".py",
+        ".json",
+        ".txt",
+        ".js",
+        ".css",
+        ".html",
+        ".qss",
+        ".md",
+        ".yaml",
+        ".yml",
+        ".toml",
+        ".ini",
+        ".cfg",
+        ".sh",
+        ".bat",
+        ".ps1",
+    )
 
     def __init__(self, parent: Optional[QObject] = None) -> None:
         super().__init__(parent)
@@ -25,13 +44,18 @@ class ExtensionWatcher(QObject):
 
     @classmethod
     def _is_ignored_path(cls, raw_path: str) -> bool:
-        # Returns True if any path component is a cache folder or has an ignored bytecode/temp suffix
-        normalized: str = str(raw_path).replace("\\", "/")
-        parts: List[str] = [p for p in normalized.split("/") if p]
+        # Checks only path components relative to EXTENSIONS_DIR so ancestor dot-folders never suppress events
+        try:
+            rel_path: Path = Path(raw_path).resolve().relative_to(EXTENSIONS_DIR.resolve())
+            parts: tuple[str, ...] = rel_path.parts
+        except Exception:
+            normalized: str = str(raw_path).replace("\\", "/")
+            parts = tuple(p for p in normalized.split("/") if p)
+
         for part in parts:
             if part in cls.IGNORED_DIR_NAMES or part.startswith("."):
                 return True
-        lower_path: str = normalized.lower()
+        lower_path: str = str(raw_path).lower()
         return any(lower_path.endswith(sfx) for sfx in cls.IGNORED_FILE_SUFFIXES)
 
     def _capture_real_snapshot(self) -> Dict[str, tuple[int, int]]:
@@ -98,11 +122,12 @@ class ExtensionWatcher(QObject):
         self._pending_paths.clear()
 
     def refresh_watched_paths(self) -> None:
-        # Synchronizes watched extension folders and key code/manifest files (strictly ignores __pycache__)
+        # Recursively registers all non-cache extension subdirectories and script/config files
+        # (QFileSystemWatcher is non-recursive, so nested folders like internal/ must be added explicitly)
         if self._watcher is None:
             return
 
-        desired_dirs: Set[str] = {str(EXTENSIONS_DIR)}
+        desired_dirs: Set[str] = {os.path.normpath(str(EXTENSIONS_DIR))}
         desired_files: Set[str] = set()
         current_folders: Set[str] = set()
 
@@ -111,16 +136,24 @@ class ExtensionWatcher(QObject):
                 if not entry.is_dir() or entry.name.startswith(".") or entry.name in self.IGNORED_DIR_NAMES:
                     continue
                 current_folders.add(entry.name)
-                desired_dirs.add(str(entry))
-                for fname in ("extension.json", "main.py", "gui.py", "requirements.txt"):
-                    fpath: Path = entry / fname
-                    if fpath.is_file():
-                        desired_files.add(str(fpath))
+                for root_str, dirnames, filenames in os.walk(entry):
+                    dirnames[:] = [
+                        d
+                        for d in dirnames
+                        if not d.startswith(".") and d not in self.IGNORED_DIR_NAMES
+                    ]
+                    desired_dirs.add(os.path.normpath(root_str))
+                    for fname in filenames:
+                        low_name: str = fname.lower()
+                        if fname.startswith(".") or low_name.endswith(self.IGNORED_FILE_SUFFIXES):
+                            continue
+                        if low_name.endswith(self.WATCHED_FILE_SUFFIXES):
+                            desired_files.add(os.path.normpath(os.path.join(root_str, fname)))
 
         self._known_ext_folders = current_folders
 
-        current_dirs: Set[str] = set(self._watcher.directories())
-        current_files: Set[str] = set(self._watcher.files())
+        current_dirs: Set[str] = {os.path.normpath(p) for p in self._watcher.directories()}
+        current_files: Set[str] = {os.path.normpath(p) for p in self._watcher.files()}
 
         to_remove_dirs: List[str] = list(current_dirs - desired_dirs)
         if to_remove_dirs:
@@ -183,7 +216,7 @@ class ExtensionWatcher(QObject):
         if len(affected_names) > 3:
             summary += f" (+{len(affected_names) - 3} more)"
 
-        msg: str = f"Detected changes in {summary}. Click to reload extensions."
+        msg: str = f"Detected changes in {summary}."
         logger.info(f"ExtensionWatcher triggered: {msg}")
         self.changes_detected.emit(msg)
 

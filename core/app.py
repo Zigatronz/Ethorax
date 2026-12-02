@@ -62,6 +62,16 @@ from core.memory import memory_engine
 from core.tasks import task_engine
 
 
+class _MainThreadCallbackBridge(QObject):
+    # Ensures signals emitted from non-Qt background threads (e.g. Win32 hotkey thread) execute on the main Qt GUI thread
+    def __init__(self, callback: Any, parent: Optional[QObject] = None) -> None:
+        super().__init__(parent)
+        self._callback = callback
+
+    def invoke(self) -> None:
+        self._callback()
+
+
 class _ExtensionUISoundFilter(QObject):
     # Plays ui_pop.wav automatically whenever any extension opens a top-level UI window or dialog
     def __init__(self, parent: Optional[QObject] = None) -> None:
@@ -168,8 +178,15 @@ class EthoraxApplication:
         self.overlay.app_restart_requested.connect(self.restart_app)
         self.overlay.reload_extensions_requested.connect(self.reload_extensions)
 
-        # Connect 3-stage global hotkey cycle
-        self.hotkey_engine.hotkey_triggered.connect(self.handle_global_hotkey_cycle)
+        # Connect 3-stage global hotkey cycle via main-thread QObject bridge (QueuedConnection)
+        self._hotkey_bridge: _MainThreadCallbackBridge = _MainThreadCallbackBridge(
+            self.handle_global_hotkey_cycle,
+            parent=self.app,
+        )
+        self.hotkey_engine.hotkey_triggered.connect(
+            self._hotkey_bridge.invoke,
+            Qt.ConnectionType.QueuedConnection,
+        )
 
         # Connect Prompt Overlay signals
         prompt_overlay.zero_arg_tool_triggered.connect(self._on_prompt_overlay_zero_arg_tool)
@@ -366,10 +383,25 @@ class EthoraxApplication:
             self.overlay.on_searxng_status_changed(available, active_url)
 
     def open_settings(self) -> None:
-        # Opens modal settings dialog centered on the cursor's monitor
+        # Opens non-modal settings window without starting a nested Qt event loop
+        existing: Optional[SettingsDialog] = getattr(self, "_settings_dialog", None)
+        if existing is not None:
+            try:
+                if existing.isVisible():
+                    existing.showNormal()
+                    existing.raise_()
+                    existing.activateWindow()
+                    return
+            except RuntimeError:
+                self._settings_dialog = None
         dlg: SettingsDialog = SettingsDialog()
+        dlg.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         dlg.settings_saved.connect(self._on_settings_updated)
-        dlg.exec()
+        dlg.destroyed.connect(lambda _obj=None: setattr(self, "_settings_dialog", None))
+        self._settings_dialog = dlg
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
 
     def _on_settings_updated(self) -> None:
         # Reloads configuration and refreshes hotkey & mesh state if modified
@@ -378,7 +410,10 @@ class EthoraxApplication:
         if new_hotkey != self.hotkey_engine.hotkey_str:
             self.hotkey_engine.stop()
             self.hotkey_engine = GlobalHotkeyEngine(hotkey_str=new_hotkey)
-            self.hotkey_engine.hotkey_triggered.connect(self.handle_global_hotkey_cycle)
+            self.hotkey_engine.hotkey_triggered.connect(
+                self._hotkey_bridge.invoke,
+                Qt.ConnectionType.QueuedConnection,
+            )
             self.hotkey_engine.start()
             logger.info(f"Hotkey engine restarted with '{new_hotkey}'")
 

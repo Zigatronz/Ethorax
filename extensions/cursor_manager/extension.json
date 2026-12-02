@@ -1,0 +1,112 @@
+{
+    "id": "cursor_manager",
+    "name": "Cursor Manager",
+    "version": "1.0.0",
+    "author": "Zigatronz",
+    "type": "system",
+    "description": "Manage and apply custom Windows (.cur/.ani) cursor packs across Windows and Ubuntu-based Linux desktops with automatic XCursor conversion, persistent userdata storage, and a PySide6 management GUI.",
+    "tools": [
+        {
+            "type": "function",
+            "ui_bound": false,
+            "llm_tool": true,
+            "prompt_overlay_tool": true,
+            "prompt_overlay_label": "apply cursor",
+            "function": {
+                "name": "cursor_apply",
+                "description": "Apply a cursor pack from userdata or re-apply the currently active cursor pack to the operating system (Windows or Linux).",
+                "requires_ui_thread": false,
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "pack_name": {
+                            "type": "string",
+                            "description": "Optional name of the cursor pack to apply. If omitted, applies the active pack from config."
+                        }
+                    },
+                    "required": []
+                }
+            }
+        },
+        {
+            "type": "function",
+            "ui_bound": false,
+            "llm_tool": true,
+            "prompt_overlay_tool": false,
+            "function": {
+                "name": "cursor_change",
+                "description": "Switch to a different cursor pack or change a single cursor slot (such as OCR_NORMAL, OCR_HAND, OCR_IBEAM, OCR_WAIT) to a specific .cur or .ani file and apply it immediately.",
+                "requires_ui_thread": false,
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "pack_name": {
+                            "type": "string",
+                            "description": "Name of the cursor pack to switch to or modify."
+                        },
+                        "slot": {
+                            "type": "string",
+                            "description": "Optional cursor slot ID (e.g. OCR_NORMAL, OCR_HAND, OCR_WAIT) to override with a specific file."
+                        },
+                        "file_path": {
+                            "type": "string",
+                            "description": "Optional path to a .cur or .ani file to import/assign to the slot."
+                        }
+                    },
+                    "required": []
+                }
+            }
+        },
+        {
+            "type": "function",
+            "ui_bound": false,
+            "llm_tool": true,
+            "prompt_overlay_tool": true,
+            "prompt_overlay_label": "reset cursor",
+            "function": {
+                "name": "cursor_reset",
+                "description": "Reset all system cursors back to the operating system default cursor theme.",
+                "requires_ui_thread": false,
+                "parameters": {
+                    "type": "object",
+                    "properties": {},
+                    "required": []
+                }
+            }
+        },
+        {
+            "type": "function",
+            "ui_bound": false,
+            "llm_tool": true,
+            "prompt_overlay_tool": false,
+            "function": {
+                "name": "cursor_list",
+                "description": "List all installed cursor packs in userdata, their available .cur/.ani files, the active pack, and auto-apply status.",
+                "requires_ui_thread": false,
+                "parameters": {
+                    "type": "object",
+                    "properties": {},
+                    "required": []
+                }
+            }
+        },
+        {
+            "type": "function",
+            "ui_bound": true,
+            "llm_tool": true,
+            "prompt_overlay_tool": true,
+            "prompt_overlay_label": "open cursor manager",
+            "notify_on_complete": false,
+            "function": {
+                "name": "cursor_open_gui",
+                "description": "Open the Cursor Manager PySide6 GUI window to manage cursor packs, import .cur/.ani files, map slots, toggle startup auto-apply, and apply or reset cursors.",
+                "requires_ui_thread": true,
+                "parameters": {
+                    "type": "object",
+                    "properties": {},
+                    "required": []
+                }
+            }
+        }
+    ]
+}

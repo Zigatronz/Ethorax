@@ -2,7 +2,6 @@
     "id": "simple_bmi",
     "name": "Simple BMI Calculator (PySide6 GUI)",
     "description": "Interactive PySide6 glassmorphic widget with height (cm) and weight (kg) inputs, Calculate and Close buttons, and BMI status output in the footer.",
-    "persist_chat": false,
     "entrypoint": "main.py",
     "manifest": "extension.json",
     "files": [

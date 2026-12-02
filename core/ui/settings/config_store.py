@@ -94,6 +94,8 @@ def get_default_settings() -> Dict[str, Any]:
         "chat_win_height": 700,
         "chat_win_offset_x": -1,
         "chat_win_offset_y": -1,
+        "chat_main_splitter_sizes": [230, 690, 260],
+        "chat_right_splitter_sizes": [260, 260],
         "enabled_extensions": ["datetime", "cookiejar", "discord_bot", "weather"],
         "custom_categories": ["entertainment", "utility", "productivity", "system"],
         "mesh_enabled": True,
@@ -392,6 +394,8 @@ def update_setting(key: str, value: Any) -> Tuple[bool, str]:
         "chat_win_height",
         "chat_win_offset_x",
         "chat_win_offset_y",
+        "chat_main_splitter_sizes",
+        "chat_right_splitter_sizes",
         "mesh_enabled",
         "mesh_discovery_enabled",
         "mesh_node_name",
@@ -466,6 +470,11 @@ def update_setting(key: str, value: Any) -> Tuple[bool, str]:
             normalized_val = int_val
         elif clean_key in ("chat_win_offset_x", "chat_win_offset_y"):
             normalized_val = int(value)
+        elif clean_key in ("chat_main_splitter_sizes", "chat_right_splitter_sizes"):
+            if isinstance(value, list):
+                normalized_val = [max(0, int(v)) for v in value]
+            else:
+                return False, f"{clean_key} must be a list of integers." 
         elif clean_key in ("deep_research_planner_temp", "deep_research_report_temp"):
             normalized_val = round(max(0.0, min(1.0, float(value))), 2)
         elif clean_key == "deep_research_model_mode":

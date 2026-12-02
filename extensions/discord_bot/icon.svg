@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <defs>
+    <linearGradient id="dbBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#23274a"/>
+      <stop offset="100%" stop-color="#121426"/>
+    </linearGradient>
+    <linearGradient id="dbAccent" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#818cf8"/>
+      <stop offset="100%" stop-color="#4f46e5"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="url(#dbBg)" stroke="#3730a3" stroke-width="2"/>
+  <path d="M16 21c5-3 10-4 16-4s11 1 16 4c3 6 4 13 3 21-4 3-9 5-14 6l-2-4c2-1 4-2 5-3-4 1-10 1-14 0 1 1 3 2 5 3l-2 4c-5-1-10-3-14-6-1-8 0-15 3-21z" fill="url(#dbAccent)"/>
+  <circle cx="26" cy="33" r="3.4" fill="#ffffff"/>
+  <circle cx="38" cy="33" r="3.4" fill="#ffffff"/>
+</svg>

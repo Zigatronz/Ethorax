@@ -4,7 +4,6 @@
     "version": "1.0.0",
     "author": "Zigatronz",
     "type": "utility",
-    "persist_chat": true,
     "description": "Batch download numbered image sequences from URL templates containing an <index> placeholder with magic-byte image validation, zero-padding support, and a themed Ethorax GUI.",
     "tools": [
         {

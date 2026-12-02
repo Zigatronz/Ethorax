@@ -74,8 +74,14 @@ class SettingsDialog(SettingsDialogControllerMixin, QDialog):
         self.setWindowTitle("Ethorax Settings")
         self.resize(960, 660)
         self.setMinimumSize(680, 520)
+        self.setWindowFlags(
+            Qt.WindowType.Window
+            | Qt.WindowType.WindowMinimizeButtonHint
+            | Qt.WindowType.WindowMaximizeButtonHint
+            | Qt.WindowType.WindowCloseButtonHint
+        )
         self.setWindowModality(Qt.WindowModality.NonModal)
-        self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
+        self._has_centered_once: bool = False
 
         self.ext_toggles: Dict[str, ModernToggleSwitch] = {}
         self._selected_ext_id: Optional[str] = None
@@ -129,8 +135,10 @@ class SettingsDialog(SettingsDialogControllerMixin, QDialog):
 
     def showEvent(self, event: Any) -> None:
         super().showEvent(event)
-        theme_manager.play_sound("ui_pop")
-        center_widget_on_cursor_screen(self)
+        if not self._has_centered_once:
+            self._has_centered_once = True
+            theme_manager.play_sound("ui_pop")
+            center_widget_on_cursor_screen(self)
 
     def _set_searxng_status(self, text: str, state: str = "muted") -> None:
         self._searxng_status_state = state

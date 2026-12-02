@@ -556,8 +556,11 @@ class PromptOverlayWindow(QWidget):
     def _clear_suggestions(self) -> None:
         while self.suggestions_layout.count() > 0:
             item = self.suggestions_layout.takeAt(0)
-            if item.widget() is not None:
-                item.widget().deleteLater()
+            w = item.widget()
+            if w is not None:
+                w.hide()
+                w.setParent(None)
+                w.deleteLater()
         self._matched_items.clear()
         self._selected_index = 0
         self.divider_line.setVisible(False)
@@ -616,8 +619,11 @@ class PromptOverlayWindow(QWidget):
     def _render_suggestions(self, matches: List[Dict[str, str]]) -> None:
         while self.suggestions_layout.count() > 0:
             item = self.suggestions_layout.takeAt(0)
-            if item.widget() is not None:
-                item.widget().deleteLater()
+            w = item.widget()
+            if w is not None:
+                w.hide()
+                w.setParent(None)
+                w.deleteLater()
 
         self._matched_items = matches
         self._selected_index = 0

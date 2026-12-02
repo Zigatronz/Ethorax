@@ -1913,6 +1913,364 @@
                     }
                 }
             }
+        },
+        {
+            "type": "function",
+            "group": "filesystem",
+            "ui_bound": false,
+            "keywords": [
+                "search file",
+                "find file",
+                "locate file",
+                "glob",
+                "extension"
+            ],
+            "function": {
+                "name": "search_file",
+                "description": "Search for files by name substring/glob and optional extension list with low-token relative paths and limit. Prefer this over list_dir when looking for specific files.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {
+                            "type": "string",
+                            "description": "Root directory to search in (default: '.')."
+                        },
+                        "query": {
+                            "type": "string",
+                            "description": "Case-insensitive filename substring or glob pattern (e.g. 'anticheat', '*.exe')."
+                        },
+                        "extensions": {
+                            "type": "array",
+                            "items": {
+                                "type": "string"
+                            },
+                            "description": "Optional list of file extensions to match (e.g. ['.exe', '.dll'])."
+                        },
+                        "recursive": {
+                            "type": "boolean",
+                            "description": "Search subdirectories recursively (default: true)."
+                        },
+                        "max_depth": {
+                            "type": "integer",
+                            "description": "Maximum recursion depth (default: 6, max: 12)."
+                        },
+                        "limit": {
+                            "type": "integer",
+                            "description": "Maximum number of file matches to return (default: 25, max: 100)."
+                        },
+                        "include_hidden": {
+                            "type": "boolean",
+                            "description": "Include hidden files and build/vcs folders (default: false)."
+                        }
+                    },
+                    "required": []
+                }
+            }
+        },
+        {
+            "type": "function",
+            "group": "filesystem",
+            "ui_bound": false,
+            "keywords": [
+                "search folder",
+                "find folder",
+                "find directory",
+                "locate folder"
+            ],
+            "function": {
+                "name": "search_folder",
+                "description": "Search for folders/directories by name substring or glob pattern with low-token relative paths and limit.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {
+                            "type": "string",
+                            "description": "Root directory to search in (default: '.')."
+                        },
+                        "query": {
+                            "type": "string",
+                            "description": "Case-insensitive folder name substring or glob pattern."
+                        },
+                        "recursive": {
+                            "type": "boolean",
+                            "description": "Search subdirectories recursively (default: true)."
+                        },
+                        "max_depth": {
+                            "type": "integer",
+                            "description": "Maximum recursion depth (default: 6, max: 12)."
+                        },
+                        "limit": {
+                            "type": "integer",
+                            "description": "Maximum number of folder matches to return (default: 25, max: 100)."
+                        },
+                        "include_hidden": {
+                            "type": "boolean",
+                            "description": "Include hidden/vcs directories (default: false)."
+                        }
+                    },
+                    "required": []
+                }
+            }
+        },
+        {
+            "type": "function",
+            "group": "processes",
+            "ui_bound": false,
+            "keywords": [
+                "active apps",
+                "running apps",
+                "foreground process",
+                "open games",
+                "task manager"
+            ],
+            "function": {
+                "name": "list_active_apps",
+                "description": "List currently running non-OS foreground/visible-window applications (games, browsers, desktop apps) with customizable output fields and sorting before limit.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "name_contains": {
+                            "type": "string",
+                            "description": "Case-insensitive substring filter for process names (e.g. 'fileu', 'game')."
+                        },
+                        "fields": {
+                            "type": "array",
+                            "items": {
+                                "type": "string",
+                                "enum": [
+                                    "pid",
+                                    "name",
+                                    "cpu_pct",
+                                    "mem_mb",
+                                    "gpu_pct",
+                                    "net_active",
+                                    "disk_rate",
+                                    "exe",
+                                    "cmdline",
+                                    "description",
+                                    "status"
+                                ]
+                            },
+                            "description": "Exact output fields to include to minimize token usage. Default: ['pid', 'name', 'net_active']."
+                        },
+                        "sort_by": {
+                            "type": "string",
+                            "enum": [
+                                "cpu",
+                                "ram",
+                                "gpu",
+                                "net",
+                                "disk",
+                                "name",
+                                "pid"
+                            ],
+                            "description": "Metric to sort by BEFORE applying limit (default: 'cpu')."
+                        },
+                        "sort_order": {
+                            "type": "string",
+                            "enum": [
+                                "desc",
+                                "asc"
+                            ],
+                            "description": "Sort direction (default: 'desc')."
+                        },
+                        "limit": {
+                            "type": "integer",
+                            "description": "Maximum number of processes to return after sorting (default: 15, max: 100)."
+                        },
+                        "min_cpu_pct": {
+                            "type": "number",
+                            "description": "Optional minimum CPU usage percentage filter."
+                        },
+                        "min_mem_mb": {
+                            "type": "number",
+                            "description": "Optional minimum RAM usage in MB filter."
+                        },
+                        "has_network": {
+                            "type": "boolean",
+                            "description": "Optional filter for processes with (true) or without (false) active non-loopback network connections."
+                        },
+                        "collapse_by_name": {
+                            "type": "boolean",
+                            "description": "When true, aggregate multiple instances of the same process name into one row (default: false)."
+                        }
+                    },
+                    "required": []
+                }
+            }
+        },
+        {
+            "type": "function",
+            "group": "processes",
+            "ui_bound": false,
+            "keywords": [
+                "background process",
+                "background apps",
+                "fileu",
+                "cpu hog",
+                "running process"
+            ],
+            "function": {
+                "name": "list_background_processes",
+                "description": "List currently running non-OS background processes (download managers like fileu.exe, launchers, helpers) with customizable output fields and sorting before limit.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "name_contains": {
+                            "type": "string",
+                            "description": "Case-insensitive substring filter for process names (e.g. 'fileu', 'game')."
+                        },
+                        "fields": {
+                            "type": "array",
+                            "items": {
+                                "type": "string",
+                                "enum": [
+                                    "pid",
+                                    "name",
+                                    "cpu_pct",
+                                    "mem_mb",
+                                    "gpu_pct",
+                                    "net_active",
+                                    "disk_rate",
+                                    "exe",
+                                    "cmdline",
+                                    "description",
+                                    "status"
+                                ]
+                            },
+                            "description": "Exact output fields to include to minimize token usage. Default: ['pid', 'name', 'net_active']."
+                        },
+                        "sort_by": {
+                            "type": "string",
+                            "enum": [
+                                "cpu",
+                                "ram",
+                                "gpu",
+                                "net",
+                                "disk",
+                                "name",
+                                "pid"
+                            ],
+                            "description": "Metric to sort by BEFORE applying limit (default: 'cpu')."
+                        },
+                        "sort_order": {
+                            "type": "string",
+                            "enum": [
+                                "desc",
+                                "asc"
+                            ],
+                            "description": "Sort direction (default: 'desc')."
+                        },
+                        "limit": {
+                            "type": "integer",
+                            "description": "Maximum number of processes to return after sorting (default: 15, max: 100)."
+                        },
+                        "min_cpu_pct": {
+                            "type": "number",
+                            "description": "Optional minimum CPU usage percentage filter."
+                        },
+                        "min_mem_mb": {
+                            "type": "number",
+                            "description": "Optional minimum RAM usage in MB filter."
+                        },
+                        "has_network": {
+                            "type": "boolean",
+                            "description": "Optional filter for processes with (true) or without (false) active non-loopback network connections."
+                        },
+                        "collapse_by_name": {
+                            "type": "boolean",
+                            "description": "When true, aggregate multiple instances of the same process name into one row (default: false)."
+                        }
+                    },
+                    "required": []
+                }
+            }
+        },
+        {
+            "type": "function",
+            "group": "processes",
+            "ui_bound": false,
+            "keywords": [
+                "system processes",
+                "os services",
+                "windows services",
+                "system daemons"
+            ],
+            "function": {
+                "name": "list_system_services",
+                "description": "List OS-level system processes and services with customizable output fields and sorting before limit.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "name_contains": {
+                            "type": "string",
+                            "description": "Case-insensitive substring filter for process names (e.g. 'fileu', 'game')."
+                        },
+                        "fields": {
+                            "type": "array",
+                            "items": {
+                                "type": "string",
+                                "enum": [
+                                    "pid",
+                                    "name",
+                                    "cpu_pct",
+                                    "mem_mb",
+                                    "gpu_pct",
+                                    "net_active",
+                                    "disk_rate",
+                                    "exe",
+                                    "cmdline",
+                                    "description",
+                                    "status"
+                                ]
+                            },
+                            "description": "Exact output fields to include to minimize token usage. Default: ['pid', 'name', 'net_active']."
+                        },
+                        "sort_by": {
+                            "type": "string",
+                            "enum": [
+                                "cpu",
+                                "ram",
+                                "gpu",
+                                "net",
+                                "disk",
+                                "name",
+                                "pid"
+                            ],
+                            "description": "Metric to sort by BEFORE applying limit (default: 'cpu')."
+                        },
+                        "sort_order": {
+                            "type": "string",
+                            "enum": [
+                                "desc",
+                                "asc"
+                            ],
+                            "description": "Sort direction (default: 'desc')."
+                        },
+                        "limit": {
+                            "type": "integer",
+                            "description": "Maximum number of processes to return after sorting (default: 15, max: 100)."
+                        },
+                        "min_cpu_pct": {
+                            "type": "number",
+                            "description": "Optional minimum CPU usage percentage filter."
+                        },
+                        "min_mem_mb": {
+                            "type": "number",
+                            "description": "Optional minimum RAM usage in MB filter."
+                        },
+                        "has_network": {
+                            "type": "boolean",
+                            "description": "Optional filter for processes with (true) or without (false) active non-loopback network connections."
+                        },
+                        "collapse_by_name": {
+                            "type": "boolean",
+                            "description": "When true, aggregate multiple instances of the same process name into one row (default: false)."
+                        }
+                    },
+                    "required": []
+                }
+            }
         }
     ]
 }

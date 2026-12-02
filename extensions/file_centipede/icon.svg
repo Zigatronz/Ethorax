@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <defs>
+    <linearGradient id="fcBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1e2532"/>
+      <stop offset="100%" stop-color="#111827"/>
+    </linearGradient>
+    <linearGradient id="duckGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#fde047"/>
+      <stop offset="100%" stop-color="#eab308"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="url(#fcBg)" stroke="#334155" stroke-width="2"/>
+  <path d="M16 37c0-6 5-10 11-10h5c4 0 8 2 10 5 1 2 2 5 0 8-2 4-7 6-13 6-8 0-13-4-13-9z" fill="url(#duckGrad)"/>
+  <circle cx="26" cy="23" r="8" fill="url(#duckGrad)"/>
+  <path d="M18 23l-6 2.2 6 2.3z" fill="#f97316"/>
+  <circle cx="24" cy="21.5" r="1.6" fill="#0f172a"/>
+  <path d="M26 35c3-2 7-2 10 0" fill="none" stroke="#ca8a04" stroke-width="2" stroke-linecap="round"/>
+  <g transform="translate(36, 36)">
+    <circle cx="6" cy="6" r="5" fill="none" stroke="#38bdf8" stroke-width="2.6"/>
+    <line x1="10.5" y1="9.5" x2="19" y2="16" stroke="#38bdf8" stroke-width="2.6" stroke-linecap="round"/>
+    <line x1="15" y1="13" x2="13" y2="16" stroke="#38bdf8" stroke-width="2.2" stroke-linecap="round"/>
+    <line x1="18" y1="15.2" x2="16" y2="18.2" stroke="#38bdf8" stroke-width="2.2" stroke-linecap="round"/>
+  </g>
+</svg>

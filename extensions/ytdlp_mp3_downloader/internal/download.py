@@ -19,7 +19,7 @@ from .metadata_struct import (
 )
 from .searxng import SearXNG
 from .settings import get_settings
-from .slm_work import SLM_work
+from .slm_work import SLM_work, detect_deterministic_drift, parse_input_hints
 from .ytdlp import ytdlp
 
 logger = get_logger(__name__)
@@ -139,6 +139,87 @@ def _sanitize_filename(name: str) -> str:
     return cleaned or "Untitled"
 
 
+SUPPORTED_AUDIO_EXTENSIONS = {
+    ".mp3",
+    ".flac",
+    ".wav",
+    ".m4a",
+    ".aac",
+    ".ogg",
+    ".opus",
+    ".wma",
+    ".aiff",
+    ".aif",
+    ".alac",
+    ".mka",
+    ".webm",
+}
+
+
+def convert_audio_to_mp3(source_path: Path | str, progress_callback=None) -> Path:
+    # Converts a non-MP3 audio file to MP3 via ffmpeg, moves original to Trash, and replaces it
+    src: Path = Path(source_path).resolve()
+    if not src.is_file():
+        raise FileNotFoundError(f"Audio file not found: {src}")
+    if src.suffix.lower() == ".mp3":
+        return src
+
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not ffmpeg_bin:
+        raise RuntimeError("ffmpeg is not installed or not found on PATH.")
+
+    try:
+        from send2trash import send2trash
+    except ImportError as exc:
+        raise RuntimeError("Missing 'send2trash' library required to safely trash the original file.") from exc
+
+    if progress_callback:
+        progress_callback("Converting to MP3...")
+
+    tmp_mp3: Path = src.with_name(f"{src.stem}.ethorax_tmp.mp3")
+    target_mp3: Path = src.with_suffix(".mp3")
+
+    cmd = [
+        ffmpeg_bin,
+        "-y",
+        "-i",
+        str(src),
+        "-vn",
+        "-codec:a",
+        "libmp3lame",
+        "-b:a",
+        "320k",
+        str(tmp_mp3),
+    ]
+    kwargs: dict = {
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.PIPE,
+        "text": True,
+    }
+    if sys.platform.startswith("win"):
+        kwargs["creationflags"] = 0x08000000
+
+    res = subprocess.run(cmd, **kwargs)
+    if res.returncode != 0 or not tmp_mp3.is_file():
+        if tmp_mp3.exists():
+            try:
+                tmp_mp3.unlink()
+            except Exception:
+                pass
+        err_tail = (res.stderr or "").strip().splitlines()[-1:] or ["ffmpeg conversion failed"]
+        raise RuntimeError(f"FFmpeg conversion failed: {err_tail[0]}")
+
+    # Move original non-MP3 file to system trash (non-destructive)
+    send2trash(str(src))
+
+    if target_mp3.exists():
+        send2trash(str(target_mp3))
+
+    tmp_mp3.replace(target_mp3)
+    logger.info(f"Converted '{src.name}' -> '{target_mp3.name}' and moved original to Trash.")
+    return target_mp3
+
+
 YOUTUBE_HOSTS = {
     "youtube.com",
     "www.youtube.com",
@@ -199,11 +280,30 @@ def normalize_youtube_url(raw_url: str) -> str:
 def build_track_stem(artist: str | None, title: str | None, remix: str | None = None, fallback: str = "Untitled") -> str:
     artist_part = (artist or "").strip() or "Unknown Artist"
     title_part = (title or "").strip() or fallback
+    remix_part = (remix or "").strip().strip("()[]{}").strip()
     stem = f"{artist_part} - {title_part}"
-    remix_part = (remix or "").strip()
     if remix_part:
-        stem += f" ({remix_part})"
+        title_low = title_part.lower()
+        remix_low = remix_part.lower()
+        if f"({remix_low})" not in title_low and f"[{remix_low}]" not in title_low:
+            stem += f" ({remix_part})"
     return _sanitize_filename(stem)
+
+
+def _existing_tags_summary(metadata: Metadata_MP3) -> str:
+    parts: list[str] = []
+    for attr, label in (
+        ("artist", "Artist"),
+        ("song_title", "Title"),
+        ("album", "Album"),
+        ("album_artist", "Album Artist"),
+        ("year", "Year"),
+        ("genre", "Genre"),
+    ):
+        val = getattr(metadata, attr, None)
+        if val is not None and str(val).strip():
+            parts.append(f"{label}={val}")
+    return ", ".join(parts)
 
 
 class download:
@@ -229,6 +329,159 @@ class download:
     def _emit_metadata(self, metadata: Metadata_MP3) -> None:
         if self.metadata_callback:
             self.metadata_callback(metadata.clone())
+
+    def _run_react_slm_with_revalidation(
+        self,
+        metadata: Metadata_MP3,
+        seed_input: str,
+        missing_text_tags: list[str],
+        uploader: str = "",
+        initial_query: str = "",
+    ) -> Metadata_SLM:
+        # Runs a 2-step ReAct search/extraction loop followed by post-extraction input-to-output revalidation
+        slm_ready = bool(self.slm and self.slm.is_ready)
+        searx_ready = bool(self.searxng and self.searxng.enabled and self.searxng.is_ready)
+        if not slm_ready or not seed_input.strip():
+            return Metadata_SLM()
+
+        existing_summary = _existing_tags_summary(metadata)
+        hints = parse_input_hints(seed_input, uploader=uploader)
+        exp_artist = (metadata.artist or hints["artist"] or "").strip()
+        exp_title = (metadata.song_title or hints["title"] or "").strip()
+        active_query = (initial_query or hints["clean_query"] or seed_input).strip()
+        collected_results: list[dict[str, str]] = []
+        seen_urls: set[str] = set()
+
+        def _merge_results(items: list[dict[str, str]]) -> None:
+            for item in items:
+                u = str(item.get("url") or "").strip()
+                if u and u in seen_urls:
+                    continue
+                if u:
+                    seen_urls.add(u)
+                collected_results.append(item)
+
+        best_candidate = Metadata_SLM()
+        for step_idx in range(2):
+            self._notify("ReAct Search + AI..." if searx_ready else f"ReAct AI ({step_idx + 1}/2)...")
+            if searx_ready and active_query:
+                step_results = self.searxng.search_metadata(
+                    active_query,
+                    expected_artist=exp_artist,
+                    expected_title=exp_title,
+                )
+                _merge_results(step_results)
+
+            context_str = self.searxng.format_context(collected_results[:8]) if collected_results else ""
+            cand = self.slm.get_clean_metadata(
+                seed_input,
+                search_context=context_str,
+                missing_fields=missing_text_tags,
+                uploader=uploader,
+            )
+
+            # Immediately drop drifted extraction before allowing it to drive follow-up queries
+            cand_drift, cand_drift_reason = detect_deterministic_drift(
+                source_input=seed_input,
+                candidate_artists=cand.artist,
+                candidate_title=cand.song_name,
+                uploader=uploader,
+            )
+            if cand_drift:
+                logger.warning(f"[ReAct Guard] Step {step_idx + 1} drifted for '{seed_input}': {cand_drift_reason}")
+                cand = self.slm.get_clean_metadata(
+                    seed_input,
+                    search_context="",
+                    missing_fields=missing_text_tags,
+                    uploader=uploader,
+                )
+
+            if cand.confidence >= best_candidate.confidence or (cand.artist and cand.song_name):
+                best_candidate = cand
+
+            if cand.artist and cand.song_name and cand.confidence >= 0.7:
+                break
+
+            next_parts = []
+            if exp_artist:
+                next_parts.append(exp_artist)
+            elif cand.artist:
+                next_parts.append(cand.artist[0] if isinstance(cand.artist, list) else str(cand.artist))
+            if exp_title:
+                next_parts.append(exp_title)
+            elif cand.song_name:
+                next_parts.append(str(cand.song_name))
+            refined_q = " - ".join(next_parts).strip() if len(next_parts) == 2 else " ".join(next_parts).strip()
+            if refined_q and refined_q.lower() != active_query.lower():
+                active_query = refined_q
+            else:
+                break
+
+        # Post-extraction ReAct revalidation: verify input-to-output satisfaction and detect music drift
+        critique_notes = ""
+        final_candidate = best_candidate
+        for audit_idx in range(2):
+            if not (final_candidate.artist or final_candidate.song_name or final_candidate.album):
+                break
+            self._notify("Revalidating meta...")
+            context_str = self.searxng.format_context(collected_results[:8]) if collected_results else ""
+            audit = self.slm.revalidate_metadata(
+                source_input=seed_input,
+                candidate=final_candidate,
+                search_context=context_str,
+                uploader=uploader,
+                existing_tags=existing_summary,
+                critique_notes=critique_notes,
+            )
+            final_candidate = audit["metadata"]
+            if audit["has_music_drift"]:
+                logger.warning(
+                    f"[ReAct Guard] Music drift detected for '{seed_input}': {audit['drift_reason']}. "
+                    "Quarantining drifted SLM fields."
+                )
+                quarantined = Metadata_SLM()
+                quarantined.confidence = 0.0
+                return quarantined
+
+            if audit["is_satisfied"]:
+                logger.info(f"[ReAct Guard] Input-to-output revalidation satisfied for '{seed_input}'.")
+                return final_candidate
+
+            critique_notes = audit.get("drift_reason") or "Incomplete or unverified metadata; refine carefully."
+            followup_q = audit.get("followup_query") or ""
+            if audit_idx == 0 and searx_ready and followup_q:
+                self._notify("ReAct Follow-up...")
+                extra_res = self.searxng.search_metadata_targeted(
+                    [followup_q],
+                    fetch_top_authoritative=True,
+                    expected_artist=exp_artist,
+                    expected_title=exp_title,
+                )
+                _merge_results(extra_res)
+                context_str = self.searxng.format_context(collected_results[:8])
+                final_candidate = self.slm.get_clean_metadata(
+                    seed_input,
+                    search_context=context_str,
+                    missing_fields=missing_text_tags,
+                    uploader=uploader,
+                )
+            else:
+                break
+
+        # Final deterministic guard before returning
+        final_drift, final_drift_reason = detect_deterministic_drift(
+            source_input=seed_input,
+            candidate_artists=final_candidate.artist,
+            candidate_title=final_candidate.song_name,
+            uploader=uploader,
+        )
+        if final_drift:
+            logger.warning(f"[ReAct Guard] Final drift quarantine for '{seed_input}': {final_drift_reason}")
+            quarantined = Metadata_SLM()
+            quarantined.confidence = 0.0
+            return quarantined
+
+        return final_candidate
 
     def download(self, url: str) -> Metadata_MP3:
         """
@@ -287,34 +540,29 @@ class download:
                     if metadata.song_title:
                         query_parts.append(metadata.song_title)
                     search_query = " - ".join(query_parts) if query_parts else (metadata_yt.title or "")
-
-                    searx_results = self.searxng.search_metadata(search_query) if searx_ready else []
-                    search_context = self.searxng.format_context(searx_results) if searx_results else ""
-                    slm_source = "SearXNG + Ollama" if searx_results else "Ollama"
-
                     slm_input = metadata_yt.title or search_query
-                    metadata_slm = self.slm.get_clean_metadata(
-                        slm_input,
-                        search_context=search_context,
-                        missing_fields=missing_text_tags,
+
+                    metadata_slm = self._run_react_slm_with_revalidation(
+                        metadata=metadata,
+                        seed_input=slm_input,
+                        missing_text_tags=missing_text_tags,
                         uploader=metadata_yt.uploader or "",
+                        initial_query=search_query,
                     )
+                    slm_source = "SearXNG + Ollama" if searx_ready else "Ollama"
 
                     if (not metadata_slm.artist or not metadata_slm.song_name) and metadata_yt.uploader:
                         alt_input = f"{metadata_yt.uploader} - {metadata_yt.title}"
                         if alt_input != slm_input:
-                            alt_results = self.searxng.search_metadata(alt_input) if searx_ready else []
-                            alt_context = self.searxng.format_context(alt_results) if alt_results else search_context
-                            if alt_results:
-                                slm_source = "SearXNG + Ollama"
-                            metadata_slm_new = self.slm.get_clean_metadata(
-                                alt_input,
-                                search_context=alt_context,
-                                missing_fields=missing_text_tags,
+                            metadata_slm_alt = self._run_react_slm_with_revalidation(
+                                metadata=metadata,
+                                seed_input=alt_input,
+                                missing_text_tags=missing_text_tags,
                                 uploader=metadata_yt.uploader or "",
+                                initial_query=alt_input,
                             )
-                            if metadata_slm_new.confidence > metadata_slm.confidence:
-                                metadata_slm = metadata_slm_new
+                            if metadata_slm_alt.confidence > metadata_slm.confidence:
+                                metadata_slm = metadata_slm_alt
 
                     metadata_slm.merge_to_mp3_metadata(
                         metadata,
@@ -341,14 +589,18 @@ class download:
                 logger.info("Step 3: Fetching missing metadata from iTunes.")
                 start_time = time.time()
 
+                yt_hints = parse_input_hints(metadata_yt.title or "", uploader=metadata_yt.uploader or "")
+                exp_artist = (metadata.artist or yt_hints["artist"] or "").strip()
+                exp_title = (metadata.song_title or yt_hints["title"] or "").strip()
+
                 itunes_queries: list[str] = []
-                if metadata.artist and metadata.song_title:
-                    itunes_queries.append(f"{metadata.artist} {metadata.song_title}")
-                if metadata_yt.title and metadata_yt.title not in itunes_queries:
-                    itunes_queries.append(metadata_yt.title)
-                if metadata_yt.uploader and metadata_yt.title:
-                    combo = f"{metadata_yt.uploader} {metadata_yt.title}"
-                    if combo not in itunes_queries and metadata_yt.uploader.lower() not in metadata_yt.title.lower():
+                if exp_artist and exp_title:
+                    itunes_queries.append(f"{exp_artist} {exp_title}")
+                if yt_hints["clean_query"] and yt_hints["clean_query"] not in itunes_queries:
+                    itunes_queries.append(yt_hints["clean_query"])
+                if metadata_yt.uploader and exp_title and not exp_artist:
+                    combo = f"{metadata_yt.uploader} {exp_title}"
+                    if combo not in itunes_queries and metadata_yt.uploader.lower() not in exp_title.lower():
                         itunes_queries.append(combo)
 
                 metadata_itunes = Metadata_ITunes()
@@ -356,7 +608,11 @@ class download:
                     if not query:
                         continue
                     try:
-                        metadata_itunes = itunes_metadata_fetcher(query)
+                        metadata_itunes = itunes_metadata_fetcher(
+                            query,
+                            expected_artist=exp_artist or None,
+                            expected_title=exp_title or None,
+                        )
                         break
                     except Exception:
                         continue
@@ -371,6 +627,15 @@ class download:
                 logger.warning(f"An error occurred during iTunes metadata fetch: {e}")
         else:
             logger.info("All core tags and artwork complete before Step 3. Skipping iTunes.")
+
+        # Apply clean deterministic parsed hints from YouTube title before raw YouTube fallbacks
+        yt_fallback_hints = parse_input_hints(metadata_yt.title or "", uploader=metadata_yt.uploader or "")
+        if yt_fallback_hints["artist"]:
+            metadata.set_field("artist", yt_fallback_hints["artist"], "YouTube (Parsed)", overwrite=False)
+        if yt_fallback_hints["title"]:
+            metadata.set_field("song_title", yt_fallback_hints["title"], "YouTube (Parsed)", overwrite=False)
+        if yt_fallback_hints["remix"]:
+            metadata.set_field("remix", yt_fallback_hints["remix"], "YouTube (Parsed)", overwrite=False)
 
         # Apply YouTube raw fallbacks ONLY for basic fields still missing after Steps 1-3
         metadata_yt.merge_to_mp3_metadata(
@@ -444,5 +709,145 @@ class download:
         self._emit_metadata(metadata)
         self._notify("Done")
         logger.info("Download completed successfully. " + str(Path(metadata.mp3_path).absolute()))
+        return metadata
+
+    def tag_local_mp3(
+        self,
+        mp3_path: Path | str,
+        convert_if_needed: bool = False,
+        drop_existing_metadata: bool = False,
+    ) -> Metadata_MP3:
+        # Auto-searches and embeds media tags for a local MP3 file using its filename via SearXNG + SLM + iTunes
+        target_path: Path = Path(mp3_path).resolve()
+        if not target_path.is_file():
+            raise FileNotFoundError(f"File not found: {target_path}")
+
+        if target_path.suffix.lower() != ".mp3":
+            if not convert_if_needed:
+                raise ValueError(f"File is not an MP3: {target_path.name}")
+            target_path = convert_audio_to_mp3(target_path, progress_callback=self.progress_callback)
+
+        filename_stem: str = target_path.stem.strip()
+        if drop_existing_metadata:
+            metadata = Metadata_MP3()
+            metadata.mp3_path = str(target_path)
+        else:
+            metadata = Metadata_MP3.from_mp3_file(target_path)
+        self._emit_metadata(metadata)
+
+        # Step 1: Initial search by filename with SearXNG + Ollama SLM
+        if not metadata.has_all_core_tags(include_artwork=False):
+            missing_text_tags = metadata.get_missing_core_tags(include_artwork=False)
+            slm_ready = bool(self.slm and self.slm.is_ready)
+            searx_ready = bool(self.searxng and self.searxng.enabled and self.searxng.is_ready)
+
+            if slm_ready:
+                try:
+                    slm_source = "SearXNG + Ollama" if searx_ready else "Ollama"
+                    metadata_slm = self._run_react_slm_with_revalidation(
+                        metadata=metadata,
+                        seed_input=filename_stem,
+                        missing_text_tags=missing_text_tags,
+                        uploader="",
+                        initial_query=filename_stem,
+                    )
+                    metadata_slm.merge_to_mp3_metadata(
+                        metadata,
+                        required_confidence=0.5,
+                        overwrite=False,
+                        source_label=slm_source,
+                    )
+                    self._emit_metadata(metadata)
+                except Exception as exc:
+                    logger.error(f"Local MP3 SearXNG + SLM step failed for '{filename_stem}': {exc}")
+
+        # Anchor clean deterministic filename hints if SLM drifted/offline so iTunes & final tags stay grounded
+        local_hints = parse_input_hints(filename_stem)
+        if local_hints["artist"]:
+            metadata.set_field("artist", local_hints["artist"], "Filename", overwrite=False)
+            metadata.set_field("album_artist", local_hints["artist"], "Filename", overwrite=False)
+        if local_hints["title"]:
+            metadata.set_field("song_title", local_hints["title"], "Filename", overwrite=False)
+        if local_hints["remix"]:
+            metadata.set_field("remix", local_hints["remix"], "Filename", overwrite=False)
+        self._emit_metadata(metadata)
+
+        # Step 2: iTunes Search API fallback for missing core tags or artwork (strictly verified against artist/title)
+        if not metadata.has_all_core_tags(include_artwork=True):
+            try:
+                self._notify("Fetch iTunes...")
+                exp_artist = (metadata.artist or local_hints["artist"] or "").strip()
+                exp_title = (metadata.song_title or local_hints["title"] or "").strip()
+
+                itunes_queries: list[str] = []
+                if exp_artist and exp_title:
+                    itunes_queries.append(f"{exp_artist} {exp_title}")
+                if local_hints["clean_query"] and local_hints["clean_query"] not in itunes_queries:
+                    itunes_queries.append(local_hints["clean_query"])
+
+                metadata_itunes = Metadata_ITunes()
+                for query in itunes_queries:
+                    try:
+                        metadata_itunes = itunes_metadata_fetcher(
+                            query,
+                            expected_artist=exp_artist or None,
+                            expected_title=exp_title or None,
+                        )
+                        break
+                    except Exception:
+                        continue
+
+                metadata_itunes.merge_to_mp3_metadata(metadata, overwrite=False, source_label="iTunes")
+                metadata.preload_artwork_bytes()
+                self._emit_metadata(metadata)
+            except Exception as exc:
+                logger.warning(f"Local MP3 iTunes fetch failed for '{filename_stem}': {exc}")
+
+        # Step 3: SearXNG image search if cover artwork is still missing
+        if not metadata.has_artwork():
+            if self.searxng and self.searxng.enabled and self.searxng.is_ready:
+                self._notify("Fetch cover...")
+                thumb_query = " ".join(
+                    p for p in [metadata.artist, metadata.song_title, metadata.album] if p
+                ).strip() or filename_stem
+                found_thumb = self.searxng.search_thumbnail(thumb_query)
+                if found_thumb:
+                    metadata.artwork_url = found_thumb
+                    metadata.artwork_bytes = None
+                    metadata.field_sources["artwork_url"] = "SearXNG Image"
+                    metadata.preload_artwork_bytes()
+                    self._emit_metadata(metadata)
+
+        # Step 4: Embed final metadata into the MP3 file (clear_empty only clears managed fields, preserving ratings/other frames)
+        self._notify("Embedding...")
+        metadata.mp3_path = str(target_path)
+        metadata.embed_metadata(target_path, clear_empty=drop_existing_metadata)
+
+        # Step 5: Rename MP3 cleanly as soon as tagging completes
+        try:
+            if metadata.artist or metadata.song_title:
+                new_stem = build_track_stem(
+                    artist=metadata.artist,
+                    title=metadata.song_title,
+                    remix=metadata.remix,
+                    fallback=target_path.stem,
+                )
+                folder = target_path.parent
+                new_path = folder / f"{new_stem}.mp3"
+                if target_path.resolve() != new_path.resolve():
+                    if new_path.exists():
+                        counter = 2
+                        while (folder / f"{new_stem} ({counter}).mp3").exists():
+                            counter += 1
+                        new_path = folder / f"{new_stem} ({counter}).mp3"
+                    os.rename(target_path, new_path)
+                    target_path = new_path
+                    metadata.mp3_path = str(target_path)
+        except Exception as exc:
+            logger.warning(f"Local MP3 tagged, but rename failed: {exc}")
+
+        self._emit_metadata(metadata)
+        self._notify("Done")
+        logger.info(f"Local MP3 auto-tagging completed: {target_path}")
         return metadata
 

@@ -4,7 +4,6 @@
     "version": "1.0.0",
     "author": "Zigatronz",
     "type": "utility",
-    "persist_chat": true,
     "description": "Provides accurate local date, time, and timezone information.",
     "tools": [
         {

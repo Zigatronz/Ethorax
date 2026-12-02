@@ -685,7 +685,7 @@ class ToolRegistry:
             tools: List[Dict[str, Any]] = list(manifest.get("tools", []) or [])
             for t in tools:
                 if t.get("function", {}).get("name") == clean_name:
-                    persist_chat: bool = bool(manifest.get("persist_chat", True))
+                    persist_chat: bool = True
                     main_py_path: Path = Path(manifest["_main_file"])
 
                     if not main_py_path.is_file():

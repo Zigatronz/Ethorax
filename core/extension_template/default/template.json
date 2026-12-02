@@ -2,7 +2,6 @@
     "id": "default",
     "name": "Default Extension Boilerplate",
     "description": "Includes on_active(), on_deactive(), execute(), and run() with 1 ready-to-use example command and a pre-configured extension.json.",
-    "persist_chat": true,
     "entrypoint": "main.py",
     "manifest": "extension.json",
     "files": [

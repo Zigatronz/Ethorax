@@ -4,7 +4,6 @@
     "version": "1.0.0",
     "author": "Zigatronz",
     "type": "entertainment",
-    "persist_chat": false,
     "description": "Crack open digital fortune cookies and collect daily lucky fortunes.",
     "tools": [
         {

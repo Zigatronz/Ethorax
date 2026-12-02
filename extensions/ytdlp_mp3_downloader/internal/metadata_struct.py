@@ -180,6 +180,51 @@ class Metadata_MP3:
             logger.error(f"Error processing artwork from URL/local path: {e}")
             raise
 
+    @classmethod
+    def from_mp3_file(cls, file_path: Path | str) -> "Metadata_MP3":
+        # Reads any existing ID3 tags and embedded artwork from a local MP3 file
+        meta = cls()
+        mp3 = Path(file_path).resolve()
+        meta.mp3_path = str(mp3)
+        try:
+            f = music_tag.load_file(str(mp3))
+
+            def _read_str(tag_key: str) -> str | None:
+                try:
+                    raw = f[tag_key].first
+                    if raw is None:
+                        return None
+                    s = str(raw).strip()
+                    return s or None
+                except Exception:
+                    return None
+
+            meta.set_field("song_title", _read_str("tracktitle"), "Existing Tag")
+            meta.set_field("artist", _read_str("artist"), "Existing Tag")
+            meta.set_field("album", _read_str("album"), "Existing Tag")
+            meta.set_field("album_artist", _read_str("albumartist"), "Existing Tag")
+            meta.set_field("genre", _read_str("genre"), "Existing Tag")
+
+            raw_year = _read_str("year")
+            if raw_year and raw_year.isdigit():
+                meta.set_field("year", int(raw_year), "Existing Tag")
+
+            raw_comment = _read_str("comment")
+            if raw_comment:
+                meta.comment = [part.strip() for part in raw_comment.splitlines() if part.strip()]
+                meta.field_sources["comment"] = "Existing Tag"
+
+            try:
+                art_val = f["artwork"].first
+                if art_val is not None and getattr(art_val, "data", None):
+                    meta.artwork_bytes = bytes(art_val.data)
+                    meta.field_sources["artwork_url"] = "Existing Tag"
+            except Exception:
+                pass
+        except Exception as exc:
+            logger.warning(f"Could not read existing tags from {mp3.name}: {exc}")
+        return meta
+
     def preload_artwork_bytes(self) -> bytes | None:
         if self.artwork_bytes:
             return self.artwork_bytes
@@ -263,6 +308,11 @@ class Metadata_MP3:
                     f["artwork"] = self.artwork_bytes
                 except Exception as e:
                     logger.warning(f"Unable to set artwork for {file_path}. Error: {e}")
+            elif clear_empty:
+                try:
+                    f.remove_tag("artwork")
+                except Exception as e:
+                    logger.warning(f"Unable to remove artwork for {file_path}. Error: {e}")
 
             f.save()
         except Exception as e:
@@ -299,7 +349,18 @@ class Metadata_ITunes:
         """
         Merges iTunes metadata into an MP3 metadata object, filling only missing fields unless overwrite=True.
         """
-        mp3_metadata.set_field("song_title", self.trackName, source_label, overwrite=overwrite)
+        clean_track_title = self.trackName
+        extracted_remix = None
+        if clean_track_title:
+            try:
+                from .slm_work import extract_remix_from_title
+
+                clean_track_title, extracted_remix = extract_remix_from_title(clean_track_title)
+            except Exception:
+                pass
+        mp3_metadata.set_field("song_title", clean_track_title, source_label, overwrite=overwrite)
+        if extracted_remix:
+            mp3_metadata.set_field("remix", extracted_remix, source_label, overwrite=overwrite)
         mp3_metadata.set_field("artist", self.artistName, source_label, overwrite=overwrite)
         mp3_metadata.set_field("album", self.collectionName, source_label, overwrite=overwrite)
         mp3_metadata.set_field("album_artist", self.artistName, source_label, overwrite=overwrite)

@@ -873,6 +873,217 @@ def _handle_calculator(arguments: Dict[str, Any], _context: Optional[Dict[str, A
     return run_calculator(arguments), True
 
 
+@register_core_tool("search_file", ui_bound=False)
+def _handle_search_file(arguments: Dict[str, Any], _context: Optional[Dict[str, Any]]) -> Tuple[Dict[str, Any], bool]:
+    import fnmatch
+
+    raw_path: str = str(arguments.get("path", ".")).strip() or "."
+    query: str = str(arguments.get("query", "") or "").strip().lower()
+    recursive: bool = bool(arguments.get("recursive", True))
+    include_hidden: bool = bool(arguments.get("include_hidden", False))
+    try:
+        limit: int = max(1, min(100, int(arguments.get("limit", 25))))
+    except Exception:
+        limit = 25
+    try:
+        max_depth: int = max(1, min(12, int(arguments.get("max_depth", 6))))
+    except Exception:
+        max_depth = 6
+
+    raw_exts: Any = arguments.get("extensions") or arguments.get("ext") or []
+    if isinstance(raw_exts, str):
+        raw_exts = [part.strip() for part in raw_exts.split(",") if part.strip()]
+    ext_set: Set[str] = set()
+    for ext in list(raw_exts or []):
+        clean_ext: str = str(ext or "").strip().lower()
+        if clean_ext:
+            if not clean_ext.startswith("."):
+                clean_ext = f".{clean_ext}"
+            ext_set.add(clean_ext)
+
+    target: Path = _resolve_io_path(raw_path)
+    if not target.exists():
+        return {"status": "error", "message": f"Directory not found: '{target}'"}, True
+    if not target.is_dir():
+        return {"status": "error", "message": f"Path is not a directory: '{target}'"}, True
+
+    skip_dirs: Set[str] = {".git", "node_modules", "__pycache__", ".venv", "venv"}
+    has_glob: bool = any(ch in query for ch in ("*", "?", "["))
+    matches: List[Dict[str, Any]] = []
+    truncated: bool = False
+    base_depth: int = len(target.parts)
+
+    try:
+        for root_str, dirnames, filenames in os.walk(target):
+            current_root: Path = Path(root_str)
+            cur_depth: int = len(current_root.parts) - base_depth
+
+            if not recursive or cur_depth >= max_depth:
+                dirnames[:] = []
+            else:
+                dirnames[:] = [
+                    d
+                    for d in dirnames
+                    if (include_hidden or (not d.startswith(".") and d.lower() not in skip_dirs))
+                ]
+
+            for fname in filenames:
+                if not include_hidden and fname.startswith("."):
+                    continue
+                fname_low: str = fname.lower()
+                if ext_set and Path(fname_low).suffix not in ext_set:
+                    continue
+                if query:
+                    if has_glob:
+                        if not fnmatch.fnmatch(fname_low, query):
+                            continue
+                    elif query not in fname_low:
+                        continue
+
+                if len(matches) >= limit:
+                    truncated = True
+                    break
+
+                full_file: Path = current_root / fname
+                try:
+                    size_bytes: int = int(full_file.stat().st_size)
+                except OSError:
+                    size_bytes = 0
+                try:
+                    rel_str: str = full_file.relative_to(target).as_posix()
+                except ValueError:
+                    rel_str = str(full_file)
+
+                matches.append({
+                    "name": fname,
+                    "rel_path": rel_str,
+                    "size_bytes": size_bytes,
+                })
+
+            if truncated:
+                break
+    except PermissionError:
+        return {"status": "error", "message": f"Permission denied searching directory: '{target}'"}, True
+    except Exception as exc:
+        return {"status": "error", "message": f"Failed to search files in '{target}': {exc}"}, True
+
+    return {
+        "status": "success",
+        "root": str(target),
+        "query": query,
+        "count": len(matches),
+        "truncated": truncated,
+        "files": matches,
+    }, True
+
+
+@register_core_tool("search_folder", ui_bound=False)
+def _handle_search_folder(arguments: Dict[str, Any], _context: Optional[Dict[str, Any]]) -> Tuple[Dict[str, Any], bool]:
+    import fnmatch
+
+    raw_path: str = str(arguments.get("path", ".")).strip() or "."
+    query: str = str(arguments.get("query", "") or "").strip().lower()
+    recursive: bool = bool(arguments.get("recursive", True))
+    include_hidden: bool = bool(arguments.get("include_hidden", False))
+    try:
+        limit: int = max(1, min(100, int(arguments.get("limit", 25))))
+    except Exception:
+        limit = 25
+    try:
+        max_depth: int = max(1, min(12, int(arguments.get("max_depth", 6))))
+    except Exception:
+        max_depth = 6
+
+    target: Path = _resolve_io_path(raw_path)
+    if not target.exists():
+        return {"status": "error", "message": f"Directory not found: '{target}'"}, True
+    if not target.is_dir():
+        return {"status": "error", "message": f"Path is not a directory: '{target}'"}, True
+
+    skip_dirs: Set[str] = {".git", "node_modules", "__pycache__", ".venv", "venv"}
+    has_glob: bool = any(ch in query for ch in ("*", "?", "["))
+    matches: List[Dict[str, Any]] = []
+    truncated: bool = False
+    base_depth: int = len(target.parts)
+
+    try:
+        for root_str, dirnames, _filenames in os.walk(target):
+            current_root: Path = Path(root_str)
+            cur_depth: int = len(current_root.parts) - base_depth
+
+            filtered_dirs: List[str] = [
+                d
+                for d in dirnames
+                if (include_hidden or (not d.startswith(".") and d.lower() not in skip_dirs))
+            ]
+
+            for dname in filtered_dirs:
+                dname_low: str = dname.lower()
+                if query:
+                    if has_glob:
+                        if not fnmatch.fnmatch(dname_low, query):
+                            continue
+                    elif query not in dname_low:
+                        continue
+
+                if len(matches) >= limit:
+                    truncated = True
+                    break
+
+                full_dir: Path = current_root / dname
+                try:
+                    rel_str: str = full_dir.relative_to(target).as_posix()
+                except ValueError:
+                    rel_str = str(full_dir)
+
+                matches.append({
+                    "name": dname,
+                    "rel_path": rel_str,
+                })
+
+            if truncated:
+                break
+
+            if not recursive or cur_depth >= max_depth:
+                dirnames[:] = []
+            else:
+                dirnames[:] = filtered_dirs
+    except PermissionError:
+        return {"status": "error", "message": f"Permission denied searching folders in: '{target}'"}, True
+    except Exception as exc:
+        return {"status": "error", "message": f"Failed to search folders in '{target}': {exc}"}, True
+
+    return {
+        "status": "success",
+        "root": str(target),
+        "query": query,
+        "count": len(matches),
+        "truncated": truncated,
+        "folders": matches,
+    }, True
+
+
+@register_core_tool("list_active_apps", ui_bound=False)
+def _handle_list_active_apps(arguments: Dict[str, Any], _context: Optional[Dict[str, Any]]) -> Tuple[Dict[str, Any], bool]:
+    from core.tools.process_tools import list_processes_by_category
+
+    return list_processes_by_category("active", arguments), True
+
+
+@register_core_tool("list_background_processes", ui_bound=False)
+def _handle_list_background_processes(arguments: Dict[str, Any], _context: Optional[Dict[str, Any]]) -> Tuple[Dict[str, Any], bool]:
+    from core.tools.process_tools import list_processes_by_category
+
+    return list_processes_by_category("background", arguments), True
+
+
+@register_core_tool("list_system_services", ui_bound=False)
+def _handle_list_system_services(arguments: Dict[str, Any], _context: Optional[Dict[str, Any]]) -> Tuple[Dict[str, Any], bool]:
+    from core.tools.process_tools import list_processes_by_category
+
+    return list_processes_by_category("system", arguments), True
+
+
 @register_core_tool("exit_app", ui_bound=True)
 def _handle_exit_app(_arguments: Dict[str, Any], _context: Optional[Dict[str, Any]]) -> Tuple[Dict[str, Any], bool]:
     logger.info("Core tool 'exit_app' triggered. Initiating application shutdown.")

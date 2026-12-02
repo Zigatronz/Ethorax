@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSizePolicy,
+    QSplitter,
     QVBoxLayout,
     QWidget,
 )
@@ -42,12 +43,25 @@ class RightPaneCandidatesMixin:
         return f"Tier-0 + {router_label} · N={prune_n} Prune"
 
     def _build_right_pane(self) -> QWidget:
-        # Constructs the Right Pane displaying compact speculative SLM tools & Mesh control
+        # Constructs the Right Pane with a vertical resizable split for Tool Groups & Memory Candidates + Mesh control
         pane: QWidget = QWidget()
         pane.setObjectName("rightPane")
         layout: QVBoxLayout = QVBoxLayout(pane)
         layout.setContentsMargins(14, 16, 14, 14)
         layout.setSpacing(8)
+
+        self.right_splitter: QSplitter = QSplitter(Qt.Orientation.Vertical, pane)
+        self.right_splitter.setObjectName("rightPaneSplitter")
+        self.right_splitter.setChildrenCollapsible(False)
+        self.right_splitter.setHandleWidth(6)
+
+        # Top Section: Tool Filtering Candidates (by Tool Group)
+        tool_section: QWidget = QWidget()
+        tool_section.setObjectName("rightSectionContainer")
+        tool_section.setMinimumHeight(110)
+        tool_sec_layout: QVBoxLayout = QVBoxLayout(tool_section)
+        tool_sec_layout.setContentsMargins(0, 0, 0, 6)
+        tool_sec_layout.setSpacing(6)
 
         header_row: QHBoxLayout = QHBoxLayout()
         header_lbl: QLabel = QLabel("Tool Filtering Candidates")
@@ -58,11 +72,11 @@ class RightPaneCandidatesMixin:
         self.lbl_tools_count: QLabel = QLabel("0/0")
         self.lbl_tools_count.setObjectName("paneAccentCount")
         header_row.addWidget(self.lbl_tools_count)
-        layout.addLayout(header_row)
+        tool_sec_layout.addLayout(header_row)
 
         self.lbl_slm_model_info: QLabel = QLabel(f"Tool Filter: {get_configured_tool_filter_model()}")
         self.lbl_slm_model_info.setObjectName("paneMonoMuted")
-        layout.addWidget(self.lbl_slm_model_info)
+        tool_sec_layout.addWidget(self.lbl_slm_model_info)
 
         self.tools_scroll: QScrollArea = QScrollArea()
         self._configure_transparent_scroll_area(self.tools_scroll)
@@ -76,11 +90,11 @@ class RightPaneCandidatesMixin:
         self.tools_layout.setSpacing(4)
 
         self.tools_scroll.setWidget(self.tools_widget)
-        layout.addWidget(self.tools_scroll, 1)
+        tool_sec_layout.addWidget(self.tools_scroll, 1)
 
-        # Tool Filtering Status Block (positioned directly above Memory Candidates)
+        # Tool Filtering Status Block
         tool_status_row: QHBoxLayout = QHBoxLayout()
-        tool_status_row.setContentsMargins(0, 4, 0, 0)
+        tool_status_row.setContentsMargins(0, 2, 0, 0)
         tool_status_row.setSpacing(6)
         self.slm_status_dot: QLabel = QLabel("●")
         tool_status_row.addWidget(self.slm_status_dot)
@@ -88,21 +102,24 @@ class RightPaneCandidatesMixin:
         self.lbl_slm_status.setObjectName("paneStatusLabel")
         tool_status_row.addWidget(self.lbl_slm_status)
         tool_status_row.addStretch()
-        layout.addLayout(tool_status_row)
+        tool_sec_layout.addLayout(tool_status_row)
 
         self.lbl_slm_keepalive: QLabel = QLabel(self._format_routing_status_summary())
         self.lbl_slm_keepalive.setObjectName("paneMonoMuted")
-        layout.addWidget(self.lbl_slm_keepalive)
+        tool_sec_layout.addWidget(self.lbl_slm_keepalive)
 
-        tool_mem_divider: QFrame = QFrame()
-        tool_mem_divider.setObjectName("sectionDivider")
-        tool_mem_divider.setFrameShape(QFrame.Shape.HLine)
-        tool_mem_divider.setFixedHeight(1)
-        layout.addWidget(tool_mem_divider)
+        self.right_splitter.addWidget(tool_section)
 
-        # Memory Candidates Section (mirrors Tool Filtering Candidates layout & status)
+        # Bottom Section: Memory Candidates (mirrors Tool Filtering Candidates layout & status)
+        mem_section: QWidget = QWidget()
+        mem_section.setObjectName("rightSectionContainer")
+        mem_section.setMinimumHeight(110)
+        mem_sec_layout: QVBoxLayout = QVBoxLayout(mem_section)
+        mem_sec_layout.setContentsMargins(0, 6, 0, 2)
+        mem_sec_layout.setSpacing(6)
+
         mem_hdr_row: QHBoxLayout = QHBoxLayout()
-        mem_hdr_row.setContentsMargins(0, 2, 0, 0)
+        mem_hdr_row.setContentsMargins(0, 0, 0, 0)
         self.lbl_mem_candidates_title: QLabel = QLabel("Memory Candidates")
         self.lbl_mem_candidates_title.setObjectName("paneHeaderLabel")
         mem_hdr_row.addWidget(self.lbl_mem_candidates_title)
@@ -110,11 +127,11 @@ class RightPaneCandidatesMixin:
         self.lbl_mem_count: QLabel = QLabel("0/0")
         self.lbl_mem_count.setObjectName("paneAccentCount")
         mem_hdr_row.addWidget(self.lbl_mem_count)
-        layout.addLayout(mem_hdr_row)
+        mem_sec_layout.addLayout(mem_hdr_row)
 
         self.lbl_mem_filter_info: QLabel = QLabel("Memory Filter: Dynamic Index")
         self.lbl_mem_filter_info.setObjectName("paneMonoMuted")
-        layout.addWidget(self.lbl_mem_filter_info)
+        mem_sec_layout.addWidget(self.lbl_mem_filter_info)
 
         self.mem_scroll: QScrollArea = QScrollArea()
         self._configure_transparent_scroll_area(self.mem_scroll)
@@ -128,11 +145,11 @@ class RightPaneCandidatesMixin:
         self.mem_layout.addStretch()
 
         self.mem_scroll.setWidget(self.mem_container)
-        layout.addWidget(self.mem_scroll, 1)
+        mem_sec_layout.addWidget(self.mem_scroll, 1)
 
-        # Memory Filtering Status Block (mirrors Tool Filtering status block)
+        # Memory Filtering Status Block
         mem_status_row: QHBoxLayout = QHBoxLayout()
-        mem_status_row.setContentsMargins(0, 4, 0, 0)
+        mem_status_row.setContentsMargins(0, 2, 0, 0)
         mem_status_row.setSpacing(6)
         self.mem_status_dot: QLabel = QLabel("●")
         mem_status_row.addWidget(self.mem_status_dot)
@@ -140,11 +157,17 @@ class RightPaneCandidatesMixin:
         self.lbl_mem_status.setObjectName("paneStatusLabel")
         mem_status_row.addWidget(self.lbl_mem_status)
         mem_status_row.addStretch()
-        layout.addLayout(mem_status_row)
+        mem_sec_layout.addLayout(mem_status_row)
 
         self.lbl_mem_substatus: QLabel = QLabel("Dynamic Memory Injection · Session Deduplicated")
         self.lbl_mem_substatus.setObjectName("paneMonoMuted")
-        layout.addWidget(self.lbl_mem_substatus)
+        mem_sec_layout.addWidget(self.lbl_mem_substatus)
+
+        self.right_splitter.addWidget(mem_section)
+        self.right_splitter.setStretchFactor(0, 1)
+        self.right_splitter.setStretchFactor(1, 1)
+        self.right_splitter.splitterMoved.connect(self._on_splitter_moved)
+        layout.addWidget(self.right_splitter, 1)
 
         mesh_divider: QFrame = QFrame()
         mesh_divider.setObjectName("sectionDivider")
@@ -248,7 +271,10 @@ class RightPaneCandidatesMixin:
         self._candidate_tool_names = preview_tools
 
         if conf == "high":
-            self.lbl_slm_status.setText(f"Tier-0 Match ({len(preview_tools)} tools)")
+            tool_to_group, _ = tool_extractor.get_tool_group_mappings()
+            matched_groups: Set[str] = {tool_to_group.get(t, f"core:{t}") for t in preview_tools}
+            grp_word: str = "group" if len(matched_groups) == 1 else "groups"
+            self.lbl_slm_status.setText(f"Tier-0 Match ({len(matched_groups)} {grp_word})")
             self._set_slm_status_dot("success")
         elif conf == "ambiguous":
             self.lbl_slm_status.setText("Tier-0 Weak (SLM on Submit)")
@@ -552,8 +578,18 @@ class RightPaneCandidatesMixin:
                 self.lbl_mem_status.setText(f"{scope_prefix}: Ready")
                 self._set_mem_status_dot("accent")
 
+    @staticmethod
+    def _format_tool_group_label(group_id: str) -> str:
+        raw: str = str(group_id or "").strip()
+        for prefix in ("ext:", "core:"):
+            if raw.startswith(prefix):
+                raw = raw[len(prefix):]
+                break
+        cleaned: str = raw.replace("_", " ").replace("-", " ").strip()
+        return cleaned.title() if cleaned else str(group_id or "Group")
+
     def _update_tool_pills(self, active_tool_names: List[str]) -> None:
-        # Renders compact tool items in the Right Pane (populates immediately even on fresh startup)
+        # Renders compact tool-group cards in the Right Pane (tools activate by group)
         was_visible: bool = self.isVisible()
         self._tools_dirty = False
 
@@ -563,10 +599,26 @@ class RightPaneCandidatesMixin:
         try:
             clear_layout(self.tools_layout)
 
+            grouped_entries: List[Dict[str, Any]] = []
             if self._is_remote_mode() and self._remote_state is not None:
-                all_summaries: List[Dict[str, str]] = list(self._remote_state.get("tools", []))
+                remote_tools: List[Dict[str, Any]] = list(self._remote_state.get("tools", []))
+                remote_map: Dict[str, List[Dict[str, str]]] = {}
+                remote_order: List[str] = []
+                for t in remote_tools:
+                    t_name: str = str(t.get("name", "")).strip()
+                    if not t_name:
+                        continue
+                    gid: str = str(t.get("group", "")).strip() or t_name
+                    if gid not in remote_map:
+                        remote_map[gid] = []
+                        remote_order.append(gid)
+                    remote_map[gid].append({
+                        "name": t_name,
+                        "description": str(t.get("description", "")).strip(),
+                    })
+                grouped_entries = [{"group": gid, "tools": remote_map[gid]} for gid in remote_order]
             else:
-                all_summaries = tool_extractor.get_tool_summaries()
+                grouped_entries = tool_extractor.get_all_grouped_summaries()
 
             is_querying: bool = bool(self.input_field.text().strip())
             persisted_set: Set[str] = (
@@ -581,12 +633,11 @@ class RightPaneCandidatesMixin:
             )
             active_set: Set[str] = persisted_set | candidate_set
 
-            self.lbl_tools_count.setText(f"{len(active_set)}/{len(all_summaries)} active")
-
             c: Dict[str, str] = get_colors()
             passive_pill_bg: str = color_with_alpha(c["bg_card"], 0.72)
 
-            if not all_summaries:
+            if not grouped_entries:
+                self.lbl_tools_count.setText("0/0 active")
                 no_lbl: QLabel = QLabel("No extensions or tools currently enabled.", self.tools_widget)
                 no_lbl.setWordWrap(True)
                 no_lbl.setStyleSheet(
@@ -596,20 +647,55 @@ class RightPaneCandidatesMixin:
                 self.tools_layout.addStretch()
                 return
 
-            sorted_tools: List[Dict[str, str]] = sorted(
-                all_summaries,
-                key=lambda t: (0 if t["name"] in active_set else 1, t["name"]),
+            prepared_groups: List[Dict[str, Any]] = []
+            active_group_count: int = 0
+            for g_entry in grouped_entries:
+                gid = str(g_entry.get("group", "")).strip()
+                members: List[Dict[str, str]] = list(g_entry.get("tools", []) or [])
+                member_names: List[str] = [str(m.get("name", "")).strip() for m in members if str(m.get("name", "")).strip()]
+                if not member_names:
+                    continue
+                is_candidate_grp: bool = any(m in candidate_set for m in member_names)
+                is_persisted_grp: bool = any(m in persisted_set for m in member_names)
+                is_active_grp: bool = is_candidate_grp or is_persisted_grp
+                if is_active_grp:
+                    active_group_count += 1
+                label: str = self._format_tool_group_label(gid)
+                prepared_groups.append({
+                    "group": gid,
+                    "label": label,
+                    "members": members,
+                    "member_names": member_names,
+                    "is_candidate": is_candidate_grp,
+                    "is_persisted": is_persisted_grp,
+                    "is_active": is_active_grp,
+                })
+
+            self.lbl_tools_count.setText(f"{active_group_count}/{len(prepared_groups)} active")
+
+            prepared_groups.sort(
+                key=lambda g: (0 if g["is_active"] else 1, str(g["label"]).lower()),
             )
 
-            for tool_info in sorted_tools:
-                name: str = tool_info["name"]
-                desc_text: str = tool_info["description"]
-                is_active: bool = name in active_set
+            for grp in prepared_groups:
+                label = str(grp["label"])
+                gid = str(grp["group"])
+                members = list(grp["members"])
+                member_names = list(grp["member_names"])
+                is_active = bool(grp["is_active"])
+                tool_cnt: int = len(member_names)
+
+                tooltip_lines: List[str] = [f"{label} ({gid} · {tool_cnt} {'tool' if tool_cnt == 1 else 'tools'})"]
+                for m in members[:14]:
+                    m_desc: str = str(m.get("description", "")).strip()
+                    tooltip_lines.append(f"• {m['name']}: {m_desc}" if m_desc else f"• {m['name']}")
+                if len(members) > 14:
+                    tooltip_lines.append(f"... +{len(members) - 14} more")
 
                 pill_card: QFrame = QFrame(self.tools_widget)
                 pill_card.setObjectName("toolPillCard")
                 pill_card.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-                pill_card.setToolTip(f"{name}: {desc_text}")
+                pill_card.setToolTip("\n".join(tooltip_lines))
 
                 if is_active:
                     pill_card.setStyleSheet(
@@ -630,7 +716,7 @@ class RightPaneCandidatesMixin:
                 title_row.setContentsMargins(0, 0, 0, 0)
                 title_row.setSpacing(4)
 
-                name_lbl: QLabel = QLabel(name, pill_card)
+                name_lbl: QLabel = QLabel(label, pill_card)
                 name_lbl.setMinimumWidth(0)
                 name_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
                 if is_active:
@@ -643,16 +729,13 @@ class RightPaneCandidatesMixin:
                     )
                 title_row.addWidget(name_lbl, 1)
 
-                if name in candidate_set:
+                if grp["is_candidate"]:
                     badge_text: str = "ACTIVE"
-                elif name in persisted_set:
+                elif grp["is_persisted"]:
                     badge_text = "PERSISTED"
                 else:
                     badge_text = "PASSIVE" if not is_querying else "IDLE"
-                badge_lbl: QLabel = QLabel(
-                    badge_text,
-                    pill_card,
-                )
+                badge_lbl: QLabel = QLabel(badge_text, pill_card)
                 badge_lbl.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
                 if is_active:
                     badge_lbl.setStyleSheet(
@@ -667,14 +750,21 @@ class RightPaneCandidatesMixin:
                 title_row.addWidget(badge_lbl)
                 p_layout.addLayout(title_row)
 
-                if desc_text:
-                    compact_desc: str = desc_text if len(desc_text) <= 44 else desc_text[:41] + "..."
-                    desc_lbl: QLabel = QLabel(compact_desc, pill_card)
-                    desc_lbl.setWordWrap(True)
-                    desc_lbl.setMinimumWidth(0)
-                    desc_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-                    desc_lbl.setStyleSheet(f"color: {c['text_muted']}; font-size: 9px; background: transparent; border: none;")
-                    p_layout.addWidget(desc_lbl)
+                if tool_cnt == 1 and members[0].get("description"):
+                    raw_sub: str = str(members[0]["description"]).strip()
+                    sub_text: str = raw_sub if len(raw_sub) <= 46 else raw_sub[:43] + "..."
+                else:
+                    preview_names: str = ", ".join(member_names[:3])
+                    if tool_cnt > 3:
+                        preview_names += f", +{tool_cnt - 3}"
+                    sub_text = f"{tool_cnt} {'tool' if tool_cnt == 1 else 'tools'} · {preview_names}"
+
+                desc_lbl: QLabel = QLabel(sub_text, pill_card)
+                desc_lbl.setWordWrap(True)
+                desc_lbl.setMinimumWidth(0)
+                desc_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+                desc_lbl.setStyleSheet(f"color: {c['text_muted']}; font-size: 9px; background: transparent; border: none;")
+                p_layout.addWidget(desc_lbl)
 
                 self.tools_layout.addWidget(pill_card)
 

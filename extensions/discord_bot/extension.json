@@ -4,7 +4,6 @@
     "version": "1.1.0",
     "author": "Zigatronz",
     "type": "productivity",
-    "persist_chat": true,
     "description": "Lightweight event-driven Discord Bot allowing authorized Admins and Members to chat with Ethorax's local Ollama LLM, plus full LLM tools to list servers/channels/members, read/send Discord messages, and manage user access groups.",
     "tools": [
         {
@@ -100,6 +99,8 @@
         {
             "type": "function",
             "ui_bound": false,
+            "llm_tool": true,
+            "prompt_overlay_tool": false,
             "keywords": [
                 "discord guilds",
                 "discord servers",
@@ -163,6 +164,8 @@
         {
             "type": "function",
             "ui_bound": false,
+            "llm_tool": true,
+            "prompt_overlay_tool": false,
             "keywords": [
                 "discord members",
                 "discord users",

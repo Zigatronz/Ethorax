@@ -4,7 +4,6 @@
     "version": "1.0.0",
     "author": "__AUTHOR__",
     "type": "__CATEGORY__",
-    "persist_chat": true,
     "description": "__DESCRIPTION__",
     "tools": [
         {

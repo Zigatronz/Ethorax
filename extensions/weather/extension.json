@@ -5,7 +5,6 @@
     "author": "Zigatronz",
     "type": "utility",
     "description": "Live current weather, hourly/daily forecasts, rain & storm tracking, air quality & haze, and historical weather via Open-Meteo with geopy Nominatim geocoding and coordinate memory.",
-    "persist_chat": true,
     "tools": [
         {
             "type": "function",

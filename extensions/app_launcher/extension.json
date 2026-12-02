@@ -4,7 +4,6 @@
     "version": "1.0.0",
     "author": "Zigatronz",
     "type": "productivity",
-    "persist_chat": true,
     "description": "Scans, searches, registers, and launches installed desktop applications on Windows and Linux, with a Prompt Overlay picker when invoked without an app name.",
     "tools": [
         {
@@ -49,7 +48,7 @@
                             "description": "Application name, executable/command (optionally including inline arguments like 'explorer.exe D:\\' or 'code D:\\project'), or local file/folder path. Omit or pass null to open the Prompt Overlay picker UI."
                         },
                         "args": {
-                            "description": "Optional command-line arguments to pass to the application — either a single argument/command string (e.g. 'D:\\' or '/select,D:\\file.txt') or an array of argument strings (e.g. ['--new-window', 'D:\\project'])."
+                            "description": "Optional command-line arguments to pass to the application \u2014 either a single argument/command string (e.g. 'D:\\' or '/select,D:\\file.txt') or an array of argument strings (e.g. ['--new-window', 'D:\\project'])."
                         },
                         "working_dir": {
                             "type": "string",

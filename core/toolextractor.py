@@ -434,6 +434,9 @@ class ToolExtractor:
     def get_tool_group_mappings(self) -> Tuple[Dict[str, str], Dict[str, List[str]]]:
         return tool_registry.get_tool_group_mappings()
 
+    def get_all_grouped_summaries(self) -> List[Dict[str, Any]]:
+        return tool_registry.get_all_grouped_summaries()
+
     def evaluate_tier0_routing(
         self,
         prompt: str,

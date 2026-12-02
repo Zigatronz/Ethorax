@@ -80,7 +80,6 @@ def load_extension_templates() -> List[Dict[str, Any]]:
                     "files": template_files,
                     "entrypoint": str(data.get("entrypoint", "main.py")),
                     "manifest": str(data.get("manifest", "extension.json")),
-                    "persist_chat": bool(data.get("persist_chat", True)),
                     "_folder": folder,
                 }
             )

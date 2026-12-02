@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMainWindow,
     QMenu,
+    QMessageBox,
     QPushButton,
     QScrollArea,
     QSplitter,
@@ -35,7 +36,7 @@ from core.notification import (
 )
 from core.theme import build_scrollbar_qss, color_with_alpha, get_colors, theme_manager
 
-from .download import build_track_stem, download, reveal_path_in_file_manager
+from .download import SUPPORTED_AUDIO_EXTENSIONS, build_track_stem, download, reveal_path_in_file_manager
 from .logger import get_logger
 from .metadata_struct import Metadata_MP3
 from .searxng import SearXNG
@@ -190,7 +191,7 @@ QLineEdit {{
     background-color: {c["bg_input"]};
     border: 1px solid {c["border"]};
     border-radius: 7px;
-    padding: 7px 10px;
+    padding: 5px 8px;
     color: {c["text_primary"]};
     selection-background-color: {c["primary"]};
     selection-color: {c["on_primary"]};
@@ -328,6 +329,21 @@ QMenu::item:selected {{
     color: {c["on_primary"]};
 }}
 
+QMessageBox {{
+    background-color: {c["bg_surface"]};
+    color: {c["text_primary"]};
+}}
+
+QMessageBox QLabel {{
+    color: {c["text_primary"]};
+    font-size: 13px;
+    background-color: transparent;
+}}
+
+QMessageBox QPushButton {{
+    min-width: 76px;
+}}
+
 {scrollbar_qss}
 """
 
@@ -355,7 +371,7 @@ class ThumbnailDropZone(QLabel):
         super().__init__(parent)
         self.setObjectName("ThumbnailDropZone")
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.setFixedSize(164, 164)
+        self.setFixedSize(124, 124)
         self.setAcceptDrops(True)
         self.setWordWrap(True)
         self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
@@ -387,8 +403,8 @@ class ThumbnailDropZone(QLabel):
             return False
         self._current_bytes = data
         scaled = pixmap.scaled(
-            154,
-            154,
+            116,
+            116,
             Qt.AspectRatioMode.KeepAspectRatio,
             Qt.TransformationMode.SmoothTransformation,
         )
@@ -503,21 +519,25 @@ class MetadataFieldWidget(QWidget):
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(3)
+        layout.setSpacing(2)
 
+        hdr_row = QHBoxLayout()
+        hdr_row.setContentsMargins(0, 0, 0, 0)
+        hdr_row.setSpacing(6)
         self.label = QLabel(label_text)
         self.label.setObjectName("FieldLabel")
-        layout.addWidget(self.label)
+        hdr_row.addWidget(self.label)
+        hdr_row.addStretch(1)
+        self.source_label = QLabel("From: —")
+        self.source_label.setObjectName("SourceHint")
+        hdr_row.addWidget(self.source_label)
+        layout.addLayout(hdr_row)
 
         self.line_edit = QLineEdit()
         self.line_edit.setPlaceholderText(placeholder)
         self.line_edit.setProperty("dirty", "false")
         self.line_edit.textChanged.connect(self._on_text_changed)
         layout.addWidget(self.line_edit)
-
-        self.source_label = QLabel("From: —")
-        self.source_label.setObjectName("SourceHint")
-        layout.addWidget(self.source_label)
 
     def _repolish(self) -> None:
         self.line_edit.style().unpolish(self.line_edit)
@@ -596,6 +616,7 @@ class DownloaderMainWindow(QMainWindow):
         self._committed_artwork_bytes: Optional[bytes] = None
         self._pending_artwork_bytes: Optional[bytes] = None
         self._artwork_dirty: bool = False
+        self._artwork_removed: bool = False
         self._centered_once: bool = False
         self._settings_hooked: bool = False
         self._searx_hooked: bool = False
@@ -645,6 +666,8 @@ class DownloaderMainWindow(QMainWindow):
         self.resize(1060, 700)
         self.setMinimumSize(780, 540)
         self.setWindowIcon(load_ethorax_icon())
+        self.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose, False)
+        self.setAcceptDrops(True)
 
         icon_png: Path = _INTERNAL_DIR / "source" / "icon.png"
 
@@ -715,7 +738,7 @@ class DownloaderMainWindow(QMainWindow):
         input_layout.setSpacing(8)
 
         self.url_input = QLineEdit()
-        self.url_input.setPlaceholderText("Paste YouTube or YouTube Music URL(s) and press Enter...")
+        self.url_input.setPlaceholderText("Paste YouTube URL(s) or drag & drop MP3 / audio files here...")
         self.url_input.returnPressed.connect(self._handle_add_download)
         input_layout.addWidget(self.url_input, 1)
 
@@ -783,8 +806,8 @@ class DownloaderMainWindow(QMainWindow):
         editor_card = QFrame()
         editor_card.setObjectName("Card")
         editor_layout = QVBoxLayout(editor_card)
-        editor_layout.setContentsMargins(14, 12, 14, 12)
-        editor_layout.setSpacing(10)
+        editor_layout.setContentsMargins(10, 8, 10, 8)
+        editor_layout.setSpacing(6)
 
         editor_header = QHBoxLayout()
         editor_title = QLabel("Metadata Editor")
@@ -803,8 +826,8 @@ class DownloaderMainWindow(QMainWindow):
         scroll_content = QWidget()
         scroll_content.setObjectName("EditorScrollContent")
         form_layout = QVBoxLayout(scroll_content)
-        form_layout.setContentsMargins(0, 2, 6, 4)
-        form_layout.setSpacing(10)
+        form_layout.setContentsMargins(0, 0, 4, 2)
+        form_layout.setSpacing(5)
 
         # Thumbnail Section
         thumb_section = QVBoxLayout()
@@ -832,10 +855,15 @@ class DownloaderMainWindow(QMainWindow):
         self.browse_thumb_btn.setObjectName("SmallButton")
         self.browse_thumb_btn.clicked.connect(self._browse_thumbnail)
 
+        self.remove_thumb_btn = QPushButton("Remove Image")
+        self.remove_thumb_btn.setObjectName("SmallButton")
+        self.remove_thumb_btn.clicked.connect(self._remove_thumbnail)
+
         thumb_actions.addWidget(thumb_title)
         thumb_actions.addWidget(thumb_hint)
         thumb_actions.addWidget(self.paste_thumb_btn)
         thumb_actions.addWidget(self.browse_thumb_btn)
+        thumb_actions.addWidget(self.remove_thumb_btn)
         thumb_actions.addStretch(1)
         thumb_top.addLayout(thumb_actions, 1)
 
@@ -863,6 +891,11 @@ class DownloaderMainWindow(QMainWindow):
         self.apply_feedback_lbl = QLabel("")
         self.apply_feedback_lbl.setObjectName("AppSubtitle")
         action_bar.addWidget(self.apply_feedback_lbl, 1)
+
+        self.rescan_btn = QPushButton("Rescan")
+        self.rescan_btn.setToolTip("Re-run SearXNG + SLM + iTunes metadata lookup for this track")
+        self.rescan_btn.clicked.connect(self._rescan_selected_track)
+        action_bar.addWidget(self.rescan_btn)
 
         self.reset_btn = QPushButton("Reset")
         self.reset_btn.clicked.connect(self._reset_editor_changes)
@@ -945,6 +978,106 @@ class DownloaderMainWindow(QMainWindow):
         for widget in (self.ollama_badge, self.searx_badge):
             widget.style().unpolish(widget)
             widget.style().polish(widget)
+
+    def _extract_dropped_audio_files(self, mime: Any) -> List[Path]:
+        if mime is None or not mime.hasUrls():
+            return []
+        audio_files: List[Path] = []
+        for url in mime.urls():
+            local_str = url.toLocalFile()
+            if not local_str:
+                continue
+            p = Path(local_str)
+            if p.is_file() and p.suffix.lower() in SUPPORTED_AUDIO_EXTENSIONS:
+                audio_files.append(p)
+        return audio_files
+
+    def dragEnterEvent(self, event: Any) -> None:
+        if self._extract_dropped_audio_files(event.mimeData()):
+            event.acceptProposedAction()
+            return
+        super().dragEnterEvent(event)
+
+    def dropEvent(self, event: Any) -> None:
+        audio_files = self._extract_dropped_audio_files(event.mimeData())
+        if not audio_files:
+            super().dropEvent(event)
+            return
+
+        event.acceptProposedAction()
+        mp3_files = [p for p in audio_files if p.suffix.lower() == ".mp3"]
+        other_audio = [p for p in audio_files if p.suffix.lower() != ".mp3"]
+
+        files_to_process: List[Tuple[Path, bool]] = [(p, False) for p in mp3_files]
+
+        if other_audio:
+            names_preview = "\n".join(f"• {p.name}" for p in other_audio[:6])
+            if len(other_audio) > 6:
+                names_preview += f"\n... and {len(other_audio) - 6} more"
+            reply = QMessageBox.question(
+                self,
+                "Convert Audio to MP3?",
+                (
+                    "The following dropped file(s) are not MP3:\n\n"
+                    f"{names_preview}\n\n"
+                    "Convert them to MP3 first and auto-tag them?\n"
+                    "(The original file will be moved to Trash and replaced with the new MP3.)"
+                ),
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.Yes,
+            )
+            if reply == QMessageBox.StandardButton.Yes:
+                files_to_process.extend((p, True) for p in other_audio)
+
+        if not files_to_process:
+            return
+
+        drop_existing = False
+        if mp3_files:
+            msg_box = QMessageBox(self)
+            msg_box.setWindowTitle("Existing MP3 Metadata")
+            msg_box.setText(
+                "How should existing metadata in the dropped MP3 file(s) be handled?\n"
+                "(Ratings and other unrelated tags are always preserved.)"
+            )
+            btn_keep = msg_box.addButton("Keep Existing (Fill Missing)", QMessageBox.ButtonRole.AcceptRole)
+            btn_keep.setObjectName("PrimaryButton")
+            btn_drop = msg_box.addButton("Drop && Rescan Tags", QMessageBox.ButtonRole.DestructiveRole)
+            btn_drop.setObjectName("DangerButton")
+            btn_cancel = msg_box.addButton(QMessageBox.StandardButton.Cancel)
+            msg_box.setDefaultButton(btn_keep)
+            msg_box.exec()
+            clicked = msg_box.clickedButton()
+            if clicked == btn_cancel:
+                return
+            drop_existing = clicked == btn_drop
+
+        for file_path, needs_convert in files_to_process:
+            self.enqueue_local_file(
+                file_path,
+                convert_if_needed=needs_convert,
+                drop_existing_metadata=drop_existing,
+            )
+
+    def enqueue_local_file(
+        self,
+        file_path: Path,
+        convert_if_needed: bool = False,
+        drop_existing_metadata: bool = False,
+    ) -> None:
+        entry = self.controller.start_local_file_tagging(
+            file_path=file_path,
+            convert_if_needed=convert_if_needed,
+            drop_existing_metadata=drop_existing_metadata,
+            status_emitter=self.signals.status_changed.emit,
+            metadata_emitter=self.signals.metadata_updated.emit,
+            finished_emitter=self.signals.download_finished.emit,
+        )
+        if entry:
+            row_idx = self._append_table_row(entry["id"], entry["url"], entry["status"])
+            if self.selected_row_id is None:
+                self.table.selectRow(row_idx)
+        self._update_footer_activity()
 
     def enqueue_url(self, url: str) -> None:
         clean_url: str = str(url or "").strip()
@@ -1098,16 +1231,19 @@ class DownloaderMainWindow(QMainWindow):
         self._committed_artwork_bytes = None
         self._pending_artwork_bytes = None
         self._artwork_dirty = False
+        self._artwork_removed = False
         self.thumbnail_zone.set_dirty(False)
         self.thumbnail_zone.set_placeholder("Select a track\nto view or edit")
         self.thumb_source_lbl.setText("From: —")
         self.paste_thumb_btn.setEnabled(False)
         self.browse_thumb_btn.setEnabled(False)
+        self.remove_thumb_btn.setEnabled(False)
 
         for fw in self.field_widgets.values():
             fw.set_committed("", "", preserve_if_dirty=False)
             fw.set_enabled(False)
 
+        self.rescan_btn.setEnabled(False)
         self.apply_btn.setEnabled(False)
         self.reset_btn.setEnabled(False)
 
@@ -1167,12 +1303,14 @@ class DownloaderMainWindow(QMainWindow):
             if not (preserve_dirty and self._artwork_dirty):
                 self._pending_artwork_bytes = None
                 self._artwork_dirty = False
+                self._artwork_removed = False
                 self.thumbnail_zone.set_dirty(False)
                 self.thumbnail_zone.set_image_bytes(meta.artwork_bytes)
         elif not (preserve_dirty and self._artwork_dirty):
             self._committed_artwork_bytes = None
             self._pending_artwork_bytes = None
             self._artwork_dirty = False
+            self._artwork_removed = False
             self.thumbnail_zone.set_dirty(False)
             self.thumbnail_zone.set_placeholder("Drop or Paste\nCover Image")
 
@@ -1183,10 +1321,26 @@ class DownloaderMainWindow(QMainWindow):
             return
         if self.thumbnail_zone.set_image_bytes(jpeg_bytes):
             self._pending_artwork_bytes = jpeg_bytes
+            self._artwork_removed = False
             self._artwork_dirty = True
             self.thumbnail_zone.set_dirty(True)
             self.apply_feedback_lbl.setText("")
             self._update_editor_buttons()
+
+    def _remove_thumbnail(self) -> None:
+        if not self.selected_row_id:
+            return
+        if not self._committed_artwork_bytes and not self._pending_artwork_bytes:
+            return
+        self._pending_artwork_bytes = None
+        self._artwork_removed = bool(self._committed_artwork_bytes)
+        self._artwork_dirty = bool(self._committed_artwork_bytes)
+        self.thumbnail_zone.set_dirty(self._artwork_dirty)
+        self.thumbnail_zone.set_placeholder(
+            "Image will be removed\n(Click Apply)" if self._artwork_removed else "Drop or Paste\nCover Image"
+        )
+        self.apply_feedback_lbl.setText("")
+        self._update_editor_buttons()
 
     def _paste_thumbnail(self) -> None:
         if not self.selected_row_id:
@@ -1223,6 +1377,7 @@ class DownloaderMainWindow(QMainWindow):
 
     def _update_editor_buttons(self) -> None:
         if not self.selected_row_id:
+            self.rescan_btn.setEnabled(False)
             self.apply_btn.setEnabled(False)
             self.reset_btn.setEnabled(False)
             return
@@ -1232,6 +1387,11 @@ class DownloaderMainWindow(QMainWindow):
         has_file = bool(data.get("mp3_path")) and Path(data["mp3_path"]).is_file()
         dirty_count = self._count_dirty_fields()
 
+        has_displayed_art = bool(self._pending_artwork_bytes) or (
+            bool(self._committed_artwork_bytes) and not self._artwork_removed
+        )
+        self.remove_thumb_btn.setEnabled(has_displayed_art)
+        self.rescan_btn.setEnabled(has_file and not is_processing)
         self.reset_btn.setEnabled(dirty_count > 0)
         self.apply_btn.setEnabled(dirty_count > 0 and has_file and not is_processing)
 
@@ -1244,6 +1404,28 @@ class DownloaderMainWindow(QMainWindow):
                 suffix = "change" if dirty_count == 1 else "changes"
                 self.apply_feedback_lbl.setText(f"{dirty_count} unapplied {suffix}")
 
+    def _rescan_selected_track(self) -> None:
+        if not self.selected_row_id:
+            return
+        row_id = self.selected_row_id
+        data = self.controller.select_row(row_id)
+        mp3_path_str = data.get("mp3_path", "")
+        if not mp3_path_str or not Path(mp3_path_str).is_file():
+            self.apply_feedback_lbl.setText("No MP3 file to rescan.")
+            return
+        self._artwork_dirty = False
+        self._artwork_removed = False
+        self._pending_artwork_bytes = None
+        self.apply_feedback_lbl.setText("Rescanning tags...")
+        self.controller.rescan_existing_row(
+            row_id=row_id,
+            status_emitter=self.signals.status_changed.emit,
+            metadata_emitter=self.signals.metadata_updated.emit,
+            finished_emitter=self.signals.download_finished.emit,
+        )
+        self._update_editor_buttons()
+        self._update_footer_activity()
+
     def _reset_editor_changes(self) -> None:
         if not self.selected_row_id:
             return
@@ -1252,6 +1434,7 @@ class DownloaderMainWindow(QMainWindow):
 
         self._pending_artwork_bytes = None
         self._artwork_dirty = False
+        self._artwork_removed = False
         self.thumbnail_zone.set_dirty(False)
         if self._committed_artwork_bytes:
             self.thumbnail_zone.set_image_bytes(self._committed_artwork_bytes)
@@ -1280,16 +1463,23 @@ class DownloaderMainWindow(QMainWindow):
                 updates[key] = val
                 dirty_keys.append(key)
 
-        new_artwork = self._pending_artwork_bytes if self._artwork_dirty else None
-        if not dirty_keys and new_artwork is None:
+        new_artwork = self._pending_artwork_bytes if (self._artwork_dirty and not self._artwork_removed) else None
+        remove_artwork = self._artwork_removed
+        if not dirty_keys and new_artwork is None and not remove_artwork:
             return
 
-        ok, msg, updated_meta = self.controller.apply_manual_metadata(row_id, updates, new_artwork)
+        ok, msg, updated_meta = self.controller.apply_manual_metadata(
+            row_id,
+            updates,
+            new_artwork,
+            remove_artwork=remove_artwork,
+        )
         if not ok or not isinstance(updated_meta, Metadata_MP3):
             self.apply_feedback_lbl.setText(msg)
             return
 
         self._artwork_dirty = False
+        self._artwork_removed = False
         self._pending_artwork_bytes = None
         self._sync_editor_from_metadata(updated_meta, preserve_dirty=False)
 
@@ -1490,7 +1680,13 @@ class gui:
         self.cleanup_cookie()
 
     def on_window_closing(self) -> None:
+        closing_win = self.window
         self.window = None
+        if closing_win is not None:
+            try:
+                closing_win.deleteLater()
+            except RuntimeError:
+                pass
         self.cleanup_cookie()
         logger.info("Downloader window closed and cookie file cleaned up.")
 
@@ -1621,6 +1817,7 @@ class gui:
         row_id: str,
         updates: Dict[str, Any],
         new_artwork_bytes: Optional[bytes] = None,
+        remove_artwork: bool = False,
     ) -> Tuple[bool, str, Optional[Metadata_MP3]]:
         if row_id not in self.table_data:
             return False, "Item not found.", None
@@ -1653,6 +1850,10 @@ class gui:
             meta.artwork_bytes = new_artwork_bytes
             meta.artwork_url = None
             meta.field_sources["artwork_url"] = "Manual"
+        elif remove_artwork:
+            meta.artwork_bytes = None
+            meta.artwork_url = None
+            meta.field_sources["artwork_url"] = ""
 
         try:
             meta.embed_metadata(Path(mp3_path_str), clear_empty=True)
@@ -1660,7 +1861,7 @@ class gui:
             logger.error(f"Failed to embed manual metadata: {exc}")
             return False, f"Failed to write tags: {exc}", None
 
-        if rename_needed:
+        if rename_needed or meta.artist or meta.song_title:
             try:
                 current_path = Path(mp3_path_str)
                 folder = current_path.parent
@@ -1687,6 +1888,165 @@ class gui:
         entry["metadata"] = meta
         logger.info(f"Applied manual metadata edits for row {row_id}: {meta.mp3_path}")
         return True, "Applied", meta.clone()
+
+    def start_local_file_tagging(
+        self,
+        file_path: Path,
+        convert_if_needed: bool = False,
+        drop_existing_metadata: bool = False,
+        status_emitter: Optional[Callable[[str, str], None]] = None,
+        metadata_emitter: Optional[Callable[[str, object], None]] = None,
+        finished_emitter: Optional[Callable[[str, object], None]] = None,
+    ) -> Optional[Dict[str, str]]:
+        target = Path(file_path).resolve()
+        if not target.is_file():
+            return None
+
+        current_id: str = str(self.row_counter)
+        self.row_counter += 1
+
+        self.table_data[current_id] = {
+            "url": target.stem,
+            "status": "Queued",
+            "mp3_path": str(target) if target.suffix.lower() == ".mp3" else "",
+            "metadata": Metadata_MP3(),
+            "is_processing": True,
+        }
+
+        threading.Thread(
+            target=self.local_file_instance,
+            args=(
+                target,
+                convert_if_needed,
+                drop_existing_metadata,
+                current_id,
+                status_emitter,
+                metadata_emitter,
+                finished_emitter,
+            ),
+            daemon=True,
+        ).start()
+
+        return {
+            "id": current_id,
+            "url": target.stem,
+            "status": "Queued",
+        }
+
+    def rescan_existing_row(
+        self,
+        row_id: str,
+        status_emitter: Optional[Callable[[str, str], None]] = None,
+        metadata_emitter: Optional[Callable[[str, object], None]] = None,
+        finished_emitter: Optional[Callable[[str, object], None]] = None,
+    ) -> bool:
+        if row_id not in self.table_data:
+            return False
+        mp3_path_str = self.table_data[row_id].get("mp3_path", "")
+        target = Path(mp3_path_str)
+        if not mp3_path_str or not target.is_file():
+            return False
+        self.table_data[row_id]["is_processing"] = True
+        self.table_data[row_id]["status"] = "Rescanning..."
+        if status_emitter:
+            status_emitter(row_id, "Rescanning...")
+        threading.Thread(
+            target=self.local_file_instance,
+            args=(target, False, True, row_id, status_emitter, metadata_emitter, finished_emitter),
+            daemon=True,
+        ).start()
+        return True
+
+    def local_file_instance(
+        self,
+        file_path: Path,
+        convert_if_needed: bool,
+        drop_existing_metadata: bool,
+        row_id: str,
+        status_emitter: Optional[Callable[[str, str], None]] = None,
+        metadata_emitter: Optional[Callable[[str, object], None]] = None,
+        finished_emitter: Optional[Callable[[str, object], None]] = None,
+    ) -> None:
+        def _safe_emit(emitter: Optional[Callable[..., None]], *args: Any) -> None:
+            if emitter is None:
+                return
+            try:
+                emitter(*args)
+            except RuntimeError:
+                return
+
+        def ui_progress_callback(status_msg: str) -> None:
+            if row_id in self.table_data:
+                if self.table_data[row_id]["status"] == status_msg:
+                    return
+                self.table_data[row_id]["status"] = status_msg
+                _safe_emit(status_emitter, row_id, status_msg)
+
+        def ui_metadata_callback(meta_snapshot: Metadata_MP3) -> None:
+            if row_id in self.table_data:
+                self.table_data[row_id]["metadata"] = meta_snapshot
+                if meta_snapshot.mp3_path:
+                    self.table_data[row_id]["mp3_path"] = str(meta_snapshot.mp3_path)
+                _safe_emit(metadata_emitter, row_id, meta_snapshot)
+
+        metadata = Metadata_MP3()
+        error_message: str = ""
+        try:
+            fresh_settings = self.refresh_settings()
+            slm_inst = (
+                self.slm
+                if (self.slm and self.slm.model_name == fresh_settings["slm"]["model"])
+                else SLM_work(settings=fresh_settings)
+            )
+            searx_inst = (
+                self.searxng
+                if (self.searxng and self.searxng.base_url == fresh_settings["searxng"]["base_url"])
+                else SearXNG(settings=fresh_settings)
+            )
+            self.slm = slm_inst
+            self.searxng = searx_inst
+
+            dn = download(
+                settings=fresh_settings,
+                slm=slm_inst,
+                searxng=searx_inst,
+                progress_callback=ui_progress_callback,
+                metadata_callback=ui_metadata_callback,
+            )
+            metadata = dn.tag_local_mp3(
+                file_path,
+                convert_if_needed=convert_if_needed,
+                drop_existing_metadata=drop_existing_metadata,
+            )
+        except Exception as exc:
+            ui_progress_callback("Failed")
+            logger.error(f"Local audio tagging failed for '{file_path}': {exc}")
+            error_message = str(exc)
+        finally:
+            if row_id in self.table_data:
+                self.table_data[row_id]["is_processing"] = False
+
+        if metadata.mp3_path and row_id in self.table_data:
+            mp3_path = Path(metadata.mp3_path).resolve()
+            self.table_data[row_id]["mp3_path"] = str(mp3_path)
+            self.table_data[row_id]["metadata"] = metadata
+            ui_progress_callback("Done")
+            notification_manager.notify(
+                title="MP3 Tagging Complete",
+                message=f"{mp3_path.name}\nClick to open folder.",
+                level="notify",
+                duration_ms=8000,
+                callback=lambda target=mp3_path: reveal_path_in_file_manager(target),
+            )
+        elif error_message:
+            notification_manager.notify(
+                title="MP3 Tagging Failed",
+                message=error_message[:220],
+                level="error",
+                duration_ms=8000,
+            )
+
+        _safe_emit(finished_emitter, row_id, metadata)
 
     def select_row(self, row_id: str) -> Dict[str, Any]:
         if row_id in self.table_data:

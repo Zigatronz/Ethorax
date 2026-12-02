@@ -4,7 +4,6 @@
     "version": "1.1.0",
     "author": "Zigatronz",
     "type": "productivity",
-    "persist_chat": true,
     "description": "Event-driven WhatsApp Bot powered by Neonize with QR code login allowing authorized Admins and Members to chat with Ethorax's local Ollama LLM, inspect attached images and PDFs, and run Ethorax tools remotely.",
     "tools": [
         {

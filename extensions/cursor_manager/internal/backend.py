@@ -1,0 +1,265 @@
+from __future__ import annotations
+
+import ctypes
+import os
+import platform
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Any, Dict, List
+
+from core.logger import logger
+
+from .constants import SYSTEM_CURSOR_IDS, XCURSOR_NAMES
+from .storage import load_config, resolve_pack_files, sanitize_pack_name, save_config
+from .xcursor import convert_cursor_to_xcursor
+
+IMAGE_CURSOR = 2
+LR_LOADFROMFILE = 0x00000010
+LR_DEFAULTSIZE = 0x00000040
+SPI_SETCURSORS = 0x0057
+
+
+def _is_windows() -> bool:
+    return platform.system().lower() == "windows"
+
+
+def _is_linux() -> bool:
+    return platform.system().lower() == "linux"
+
+
+def _apply_windows_cursor_file(cursor_path: Path, cursor_id: int) -> bool:
+    user32 = ctypes.windll.user32
+    user32.LoadImageW.restype = ctypes.c_void_p
+    user32.LoadImageW.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_wchar_p,
+        ctypes.c_uint,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_uint,
+    ]
+    user32.SetSystemCursor.restype = ctypes.c_bool
+    user32.SetSystemCursor.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+    user32.DestroyCursor.argtypes = [ctypes.c_void_p]
+
+    handle = user32.LoadImageW(
+        None,
+        str(cursor_path.resolve()),
+        IMAGE_CURSOR,
+        0,
+        0,
+        LR_LOADFROMFILE | LR_DEFAULTSIZE,
+    )
+    if not handle:
+        return False
+
+    ok = bool(user32.SetSystemCursor(handle, cursor_id))
+    if not ok:
+        user32.DestroyCursor(handle)
+    return ok
+
+
+def _apply_windows(resolved: Dict[str, Path]) -> Dict[str, Any]:
+    applied: List[str] = []
+    failed: List[str] = []
+    for slot_name, file_path in resolved.items():
+        cursor_id = SYSTEM_CURSOR_IDS.get(slot_name)
+        if cursor_id is None:
+            continue
+        if _apply_windows_cursor_file(file_path, cursor_id):
+            applied.append(slot_name)
+        else:
+            failed.append(slot_name)
+    return {
+        "status": "success" if applied else "error",
+        "platform": "windows",
+        "applied_count": len(applied),
+        "applied_slots": applied,
+        "failed_slots": failed,
+    }
+
+
+def _reset_windows() -> Dict[str, Any]:
+    user32 = ctypes.windll.user32
+    ok = bool(user32.SystemParametersInfoW(SPI_SETCURSORS, 0, None, 0))
+    return {
+        "status": "success" if ok else "error",
+        "platform": "windows",
+        "message": "Restored default Windows cursors." if ok else "Failed to restore default Windows cursors.",
+    }
+
+
+def _detect_linux_default_theme() -> str:
+    if shutil.which("gsettings"):
+        res = subprocess.run(
+            ["gsettings", "get", "org.gnome.desktop.interface", "cursor-theme"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if res.returncode == 0:
+            theme = res.stdout.strip().strip("'\"")
+            if theme and not theme.startswith("ethorax_"):
+                return theme
+    return "Yaru"
+
+
+def _set_linux_cursor_theme(theme_name: str) -> List[str]:
+    applied_methods: List[str] = []
+
+    if shutil.which("gsettings"):
+        res = subprocess.run(
+            ["gsettings", "set", "org.gnome.desktop.interface", "cursor-theme", theme_name],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if res.returncode == 0:
+            applied_methods.append("gsettings")
+
+    if shutil.which("xfconf-query"):
+        res = subprocess.run(
+            [
+                "xfconf-query",
+                "-c",
+                "xsettings",
+                "-p",
+                "/Gtk/CursorThemeName",
+                "-s",
+                theme_name,
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if res.returncode == 0:
+            applied_methods.append("xfconf-query")
+
+    if shutil.which("plasma-apply-cursortheme"):
+        res = subprocess.run(
+            ["plasma-apply-cursortheme", theme_name],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if res.returncode == 0:
+            applied_methods.append("plasma-apply-cursortheme")
+
+    return applied_methods
+
+
+def _apply_linux(pack_name: str, resolved: Dict[str, Path]) -> Dict[str, Any]:
+    safe_name = sanitize_pack_name(pack_name)
+    theme_name = f"ethorax_{safe_name}"
+    theme_dir = Path.home() / ".icons" / theme_name
+    cursors_dir = theme_dir / "cursors"
+    cursors_dir.mkdir(parents=True, exist_ok=True)
+
+    config = load_config()
+    if not config.get("linux_default_theme"):
+        config["linux_default_theme"] = _detect_linux_default_theme()
+        save_config(config)
+
+    index_theme = theme_dir / "index.theme"
+    index_theme.write_text(
+        f"[Icon Theme]\nName={theme_name}\nComment=Generated by Ethorax Cursor Manager\nInherits=default\n",
+        encoding="utf-8",
+    )
+
+    applied: List[str] = []
+    failed: List[str] = []
+
+    for slot_name, src_file in resolved.items():
+        xnames = XCURSOR_NAMES.get(slot_name, [])
+        if not xnames:
+            continue
+        primary_name = xnames[0]
+        dst_file = cursors_dir / primary_name
+        if convert_cursor_to_xcursor(src_file, dst_file):
+            applied.append(slot_name)
+            for alias in xnames[1:]:
+                alias_path = cursors_dir / alias
+                if alias_path.exists() or alias_path.is_symlink():
+                    alias_path.unlink()
+                os.symlink(primary_name, alias_path)
+        else:
+            failed.append(slot_name)
+
+    if not applied:
+        return {
+            "status": "error",
+            "platform": "linux",
+            "message": "Could not convert any cursor files to XCursor format.",
+            "failed_slots": failed,
+        }
+
+    methods = _set_linux_cursor_theme(theme_name)
+    return {
+        "status": "success",
+        "platform": "linux",
+        "theme_name": theme_name,
+        "applied_count": len(applied),
+        "applied_slots": applied,
+        "failed_slots": failed,
+        "desktop_methods": methods,
+    }
+
+
+def _reset_linux() -> Dict[str, Any]:
+    config = load_config()
+    default_theme = config.get("linux_default_theme") or "Yaru"
+    methods = _set_linux_cursor_theme(default_theme)
+    return {
+        "status": "success" if methods else "error",
+        "platform": "linux",
+        "theme_name": default_theme,
+        "desktop_methods": methods,
+        "message": f"Restored Linux cursor theme to '{default_theme}'."
+        if methods
+        else "No supported Linux desktop cursor backend (gsettings/xfconf/plasma) found.",
+    }
+
+
+def apply_pack(pack_name: str) -> Dict[str, Any]:
+    resolved = resolve_pack_files(pack_name)
+    if not resolved:
+        return {
+            "status": "error",
+            "message": f"No matching .cur or .ani cursor files found in pack '{pack_name}'.",
+        }
+
+    if _is_windows():
+        result = _apply_windows(resolved)
+    elif _is_linux():
+        result = _apply_linux(pack_name, resolved)
+    else:
+        return {
+            "status": "error",
+            "message": f"Unsupported platform: {platform.system()}",
+        }
+
+    if result.get("status") == "success":
+        config = load_config()
+        config["active_pack"] = sanitize_pack_name(pack_name)
+        save_config(config)
+        result["pack_name"] = config["active_pack"]
+    return result
+
+
+def reset_cursors() -> Dict[str, Any]:
+    if _is_windows():
+        result = _reset_windows()
+    elif _is_linux():
+        result = _reset_linux()
+    else:
+        return {
+            "status": "error",
+            "message": f"Unsupported platform: {platform.system()}",
+        }
+
+    if result.get("status") == "success":
+        config = load_config()
+        config["active_pack"] = ""
+        save_config(config)
+    return result

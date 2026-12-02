@@ -1,0 +1,279 @@
+{
+    "id": "process_guard",
+    "name": "Process Guard",
+    "version": "1.1.0",
+    "author": "Zigatronz",
+    "type": "system",
+    "description": "Always-on lightweight process watchdog with action notifications, history log, and management GUI.",
+    "tools": [
+        {
+            "type": "function",
+            "ui_bound": true,
+            "llm_tool": true,
+            "prompt_overlay_tool": true,
+            "prompt_overlay_label": "open process guard",
+            "notify_on_complete": false,
+            "keywords": [
+                "open process guard",
+                "process guard gui",
+                "process guard window",
+                "manage process rules",
+                "process guard history"
+            ],
+            "function": {
+                "name": "open_process_guard_gui",
+                "description": "Open the Process Guard desktop GUI to view watchdog status, suspended processes, action history log, and add/edit/toggle/delete rules.",
+                "requires_ui_thread": true,
+                "parameters": {
+                    "type": "object",
+                    "properties": {},
+                    "required": []
+                }
+            }
+        },
+        {
+            "type": "function",
+            "ui_bound": false,
+            "llm_tool": true,
+            "prompt_overlay_tool": true,
+            "prompt_overlay_label": "process guard status",
+            "keywords": [
+                "process guard status",
+                "watchdog status",
+                "suspended processes",
+                "paused games"
+            ],
+            "function": {
+                "name": "process_guard_status",
+                "description": "Show Process Guard watchdog status, active rule count, and currently suspended processes.",
+                "requires_ui_thread": false,
+                "parameters": {
+                    "type": "object",
+                    "properties": {},
+                    "required": []
+                }
+            }
+        },
+        {
+            "type": "function",
+            "ui_bound": false,
+            "llm_tool": true,
+            "prompt_overlay_tool": false,
+            "keywords": [
+                "list process rules",
+                "process guard rules",
+                "watchdog rules"
+            ],
+            "function": {
+                "name": "process_guard_list_rules",
+                "description": "List all saved Process Guard automation rules from userdata/extensions/process_guard/rules.json.",
+                "requires_ui_thread": false,
+                "parameters": {
+                    "type": "object",
+                    "properties": {},
+                    "required": []
+                }
+            }
+        },
+        {
+            "type": "function",
+            "ui_bound": false,
+            "llm_tool": true,
+            "prompt_overlay_tool": false,
+            "keywords": [
+                "process guard history",
+                "process guard log",
+                "watchdog history",
+                "action history"
+            ],
+            "function": {
+                "name": "process_guard_get_history",
+                "description": "Retrieve recent Process Guard action history entries (suspends, resumes, kills, rule changes).",
+                "requires_ui_thread": false,
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "limit": {
+                            "type": "integer",
+                            "description": "Maximum number of most recent history entries to return (default: 30, max: 200)."
+                        }
+                    },
+                    "required": []
+                }
+            }
+        },
+        {
+            "type": "function",
+            "ui_bound": false,
+            "llm_tool": true,
+            "prompt_overlay_tool": false,
+            "keywords": [
+                "add process rule",
+                "create process rule",
+                "suspend game",
+                "kill idle process",
+                "fileu.exe",
+                "process guard"
+            ],
+            "function": {
+                "name": "process_guard_save_rule",
+                "description": "Save or update a Process Guard watchdog rule. Before calling this tool, inspect running processes (list_active_apps / list_background_processes), search_file or web_search for anti-cheat/competitive risks when relevant, and ALWAYS ask the user for approval via ask_user_clarification with options ['Save & Enable Rule', 'Save Disabled', 'Cancel'].",
+                "requires_ui_thread": false,
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "rule_id": {
+                            "type": "string",
+                            "description": "Optional snake_case rule ID. Generated from name/process_name if omitted."
+                        },
+                        "name": {
+                            "type": "string",
+                            "description": "Human-readable rule name (e.g. 'Kill Idle File Centipede')."
+                        },
+                        "process_name": {
+                            "type": "string",
+                            "description": "Primary target executable name (case-insensitive, e.g. 'fileu.exe')."
+                        },
+                        "exe_contains": {
+                            "type": "string",
+                            "description": "Optional substring that must appear in the full executable path."
+                        },
+                        "folder_path": {
+                            "type": "string",
+                            "description": "Optional install folder path prefix to pin the rule to a specific app/game."
+                        },
+                        "action": {
+                            "type": "string",
+                            "enum": [
+                                "suspend",
+                                "kill"
+                            ],
+                            "description": "Action to perform: 'suspend' (pause in RAM) or 'kill' (soft close -> grace_seconds -> force kill)."
+                        },
+                        "no_net_seconds": {
+                            "type": "integer",
+                            "description": "Sustained seconds with no non-loopback network activity required before triggering (default: 300)."
+                        },
+                        "idle_seconds": {
+                            "type": "integer",
+                            "description": "Optional OS user idle seconds required before triggering (e.g. 300 for offline games; 0 disables idle check)."
+                        },
+                        "min_cpu_pct": {
+                            "type": "number",
+                            "description": "Optional minimum CPU percentage threshold (0 disables CPU check)."
+                        },
+                        "auto_resume": {
+                            "type": "boolean",
+                            "description": "For 'suspend' rules: automatically resume when user returns from idle (default: false, manual resume)."
+                        },
+                        "grace_seconds": {
+                            "type": "integer",
+                            "description": "For 'kill' rules: seconds to wait after soft close before force-killing (default: 30)."
+                        },
+                        "enabled": {
+                            "type": "boolean",
+                            "description": "Whether the rule is active immediately (default: true)."
+                        }
+                    },
+                    "required": [
+                        "name",
+                        "process_name",
+                        "action"
+                    ]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "ui_bound": false,
+            "llm_tool": true,
+            "prompt_overlay_tool": false,
+            "keywords": [
+                "delete process rule",
+                "remove process rule"
+            ],
+            "function": {
+                "name": "process_guard_delete_rule",
+                "description": "Delete a saved Process Guard rule by rule_id.",
+                "requires_ui_thread": false,
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "rule_id": {
+                            "type": "string",
+                            "description": "ID of the rule to delete."
+                        }
+                    },
+                    "required": [
+                        "rule_id"
+                    ]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "ui_bound": false,
+            "llm_tool": true,
+            "prompt_overlay_tool": false,
+            "keywords": [
+                "enable process rule",
+                "disable process rule",
+                "toggle process rule"
+            ],
+            "function": {
+                "name": "process_guard_toggle_rule",
+                "description": "Enable or disable a saved Process Guard rule by rule_id.",
+                "requires_ui_thread": false,
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "rule_id": {
+                            "type": "string",
+                            "description": "ID of the rule to toggle."
+                        },
+                        "enabled": {
+                            "type": "boolean",
+                            "description": "Set true to enable or false to disable."
+                        }
+                    },
+                    "required": [
+                        "rule_id",
+                        "enabled"
+                    ]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "ui_bound": false,
+            "llm_tool": true,
+            "prompt_overlay_tool": true,
+            "prompt_overlay_label": "resume suspended processes",
+            "keywords": [
+                "resume suspended",
+                "unpause game",
+                "resume game",
+                "resume process"
+            ],
+            "function": {
+                "name": "resume_suspended_processes",
+                "description": "Resume one or all processes currently suspended by Process Guard.",
+                "requires_ui_thread": false,
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "process_name": {
+                            "type": "string",
+                            "description": "Optional process name to resume. Omit to resume all suspended processes."
+                        },
+                        "pid": {
+                            "type": "integer",
+                            "description": "Optional specific PID to resume."
+                        }
+                    },
+                    "required": []
+                }
+            }
+        }
+    ]
+}

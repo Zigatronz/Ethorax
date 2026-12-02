@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QScrollArea,
     QSizePolicy,
+    QSplitter,
     QVBoxLayout,
     QWidget,
 )
@@ -267,37 +268,33 @@ class ChatOverlayWindow(
         card_layout.setContentsMargins(0, 0, 0, 0)
         card_layout.setSpacing(0)
 
+        # Horizontal resizable 3-pane workspace splitter
+        self.main_splitter: QSplitter = QSplitter(Qt.Orientation.Horizontal, self.card_container)
+        self.main_splitter.setObjectName("chatMainSplitter")
+        self.main_splitter.setChildrenCollapsible(False)
+        self.main_splitter.setHandleWidth(5)
+
         # Left Pane: Session History
         self.left_pane: QWidget = self._build_left_pane()
-        self.left_pane.setMinimumWidth(210)
-        self.left_pane.setMaximumWidth(280)
-        card_layout.addWidget(self.left_pane, 2)
-
-        # Divider line 1
-        div1: QFrame = QFrame()
-        div1.setObjectName("paneDivider")
-        div1.setFrameShape(QFrame.Shape.VLine)
-        div1.setFixedWidth(1)
-        card_layout.addWidget(div1)
+        self.left_pane.setMinimumWidth(160)
+        self.main_splitter.addWidget(self.left_pane)
 
         # Center Pane: Transcript & Input
         self.center_pane: QWidget = self._build_center_pane()
-        self.center_pane.setMinimumWidth(420)
-        card_layout.addWidget(self.center_pane, 5)
+        self.center_pane.setMinimumWidth(340)
+        self.main_splitter.addWidget(self.center_pane)
 
-        # Divider line 2
-        div2: QFrame = QFrame()
-        div2.setObjectName("paneDivider")
-        div2.setFrameShape(QFrame.Shape.VLine)
-        div2.setFixedWidth(1)
-        card_layout.addWidget(div2)
-
-        # Right Pane: Speculative SLM Tools & Mesh Control
+        # Right Pane: Speculative SLM Tool Groups, Memory Candidates & Mesh Control
         self.right_pane: QWidget = self._build_right_pane()
-        self.right_pane.setMinimumWidth(220)
-        self.right_pane.setMaximumWidth(300)
-        card_layout.addWidget(self.right_pane, 2)
+        self.right_pane.setMinimumWidth(180)
+        self.main_splitter.addWidget(self.right_pane)
 
+        self.main_splitter.setStretchFactor(0, 0)
+        self.main_splitter.setStretchFactor(1, 1)
+        self.main_splitter.setStretchFactor(2, 0)
+        self.main_splitter.splitterMoved.connect(self._on_splitter_moved)
+
+        card_layout.addWidget(self.main_splitter)
         outer_layout.addWidget(self.card_container)
 
 
@@ -334,11 +331,42 @@ class ChatOverlayWindow(
                 self.move(target_x, target_y)
             else:
                 self.resize(max(self.minimumWidth(), saved_w), max(self.minimumHeight(), saved_h))
+            self._restore_splitter_sizes(settings)
         finally:
             self._is_restoring_geometry = False
 
+    def _restore_splitter_sizes(self, settings: Optional[Dict[str, Any]] = None) -> None:
+        active_settings: Dict[str, Any] = settings if settings is not None else load_settings()
+        raw_main: Any = active_settings.get("chat_main_splitter_sizes")
+        if (
+            hasattr(self, "main_splitter")
+            and isinstance(raw_main, list)
+            and len(raw_main) == 3
+            and all(isinstance(v, (int, float)) and int(v) > 0 for v in raw_main)
+        ):
+            self.main_splitter.setSizes([int(v) for v in raw_main])
+        elif hasattr(self, "main_splitter"):
+            self.main_splitter.setSizes([230, 690, 260])
+
+        raw_right: Any = active_settings.get("chat_right_splitter_sizes")
+        if (
+            hasattr(self, "right_splitter")
+            and isinstance(raw_right, list)
+            and len(raw_right) == 2
+            and all(isinstance(v, (int, float)) and int(v) > 0 for v in raw_right)
+        ):
+            self.right_splitter.setSizes([int(v) for v in raw_right])
+        elif hasattr(self, "right_splitter"):
+            self.right_splitter.setSizes([260, 260])
+
+    def _on_splitter_moved(self, _pos: int = 0, _index: int = 0) -> None:
+        if self._is_restoring_geometry:
+            return
+        self._reflow_transcript_bubbles()
+        self._geom_save_timer.start()
+
     def _persist_window_geometry(self) -> None:
-        # Persists current Chat UI size and screen-relative offset quietly to settings.json
+        # Persists current Chat UI size, screen-relative offset, and splitter sizes quietly to settings.json
         if self._is_restoring_geometry:
             return
         if self.isMinimized() or self.isMaximized():
@@ -355,12 +383,27 @@ class ChatOverlayWindow(
             offset_x = max(0, int(pos.x() - avail.x()))
             offset_y = max(0, int(pos.y() - avail.y()))
 
+        main_sizes: List[int] = (
+            [int(s) for s in self.main_splitter.sizes()]
+            if hasattr(self, "main_splitter")
+            else []
+        )
+        right_sizes: List[int] = (
+            [int(s) for s in self.right_splitter.sizes()]
+            if hasattr(self, "right_splitter")
+            else []
+        )
+        valid_main: bool = len(main_sizes) == 3 and all(s > 0 for s in main_sizes)
+        valid_right: bool = len(right_sizes) == 2 and all(s > 0 for s in right_sizes)
+
         settings: Dict[str, Any] = load_settings()
         if (
             int(settings.get("chat_win_width", 0)) == width
             and int(settings.get("chat_win_height", 0)) == height
             and int(settings.get("chat_win_offset_x", -1)) == offset_x
             and int(settings.get("chat_win_offset_y", -1)) == offset_y
+            and (not valid_main or settings.get("chat_main_splitter_sizes") == main_sizes)
+            and (not valid_right or settings.get("chat_right_splitter_sizes") == right_sizes)
         ):
             return
 
@@ -368,6 +411,10 @@ class ChatOverlayWindow(
         settings["chat_win_height"] = height
         settings["chat_win_offset_x"] = offset_x
         settings["chat_win_offset_y"] = offset_y
+        if valid_main:
+            settings["chat_main_splitter_sizes"] = main_sizes
+        if valid_right:
+            settings["chat_right_splitter_sizes"] = right_sizes
         save_settings(settings)
 
     def _configure_transparent_scroll_area(self, scroll: QScrollArea) -> None:
@@ -444,6 +491,32 @@ class ChatOverlayWindow(
             QFrame#paneDivider, QFrame#sectionDivider {{
                 background-color: {c["border_subtle"]};
                 border: none;
+            }}
+            QWidget#rightSectionContainer {{
+                background: transparent;
+                border: none;
+            }}
+            QSplitter#chatMainSplitter::handle {{
+                background-color: {c["border_subtle"]};
+                border-left: 2px solid {c["bg_canvas"]};
+                border-right: 2px solid {c["bg_canvas"]};
+            }}
+            QSplitter#chatMainSplitter::handle:hover,
+            QSplitter#chatMainSplitter::handle:pressed {{
+                background-color: {c["accent"]};
+                border-left: 1px solid {c["bg_canvas"]};
+                border-right: 1px solid {c["bg_canvas"]};
+            }}
+            QSplitter#rightPaneSplitter::handle {{
+                background-color: {c["border_subtle"]};
+                border-top: 2px solid {c["bg_canvas"]};
+                border-bottom: 3px solid {c["bg_canvas"]};
+            }}
+            QSplitter#rightPaneSplitter::handle:hover,
+            QSplitter#rightPaneSplitter::handle:pressed {{
+                background-color: {c["accent"]};
+                border-top: 2px solid {c["bg_canvas"]};
+                border-bottom: 2px solid {c["bg_canvas"]};
             }}
             QFrame#leftFooterBox {{
                 border-top: 1px solid {c["border_subtle"]};

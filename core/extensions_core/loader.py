@@ -24,6 +24,20 @@ CONSTANTS_PATH: Path = BASE_DIR / "core" / "constants.json"
 # Settings configuration file
 SETTINGS_PATH: Path = BASE_DIR / "userdata" / "settings.json"
 
+# Default fallback extension icon and banner assets
+DEFAULT_EXT_ICON_PATH: Path = BASE_DIR / "core" / "source" / "settings" / "extensions" / "ext_def_icon.svg"
+DEFAULT_EXT_BANNER_PATH: Path = BASE_DIR / "core" / "source" / "settings" / "extensions" / "ext_def_banner.svg"
+EXT_ASSET_SUFFIXES: tuple[str, ...] = (".svg", ".png", ".jpg", ".jpeg", ".ico")
+
+
+def resolve_extension_asset(ext_folder: Path, stem: str, default_path: Path) -> str:
+    # Resolves extensions/<ext_id>/<stem>.[svg|png|jpg|jpeg|ico] with fallback to default asset
+    for suffix in EXT_ASSET_SUFFIXES:
+        candidate: Path = ext_folder / f"{stem}{suffix}"
+        if candidate.is_file():
+            return str(candidate)
+    return str(default_path)
+
 
 def get_allowed_categories() -> List[str]:
     # Returns merged list of permitted extension categories from constants.json and settings.json
@@ -122,6 +136,8 @@ class ExtensionManager:
                 manifest["_folder"] = str(entry)
                 manifest["_main_file"] = str(entry / "main.py")
                 manifest["_has_gui"] = (entry / "gui.py").is_file()
+                manifest["_icon_path"] = resolve_extension_asset(entry, "icon", DEFAULT_EXT_ICON_PATH)
+                manifest["_banner_path"] = resolve_extension_asset(entry, "banner", DEFAULT_EXT_BANNER_PATH)
 
                 self.extensions[ext_id] = manifest
                 logger.info(f"Loaded extension '{ext_id}' ({ext_type}) by {manifest['author']}")

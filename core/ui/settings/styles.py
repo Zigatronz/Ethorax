@@ -286,6 +286,51 @@ QPushButton#extListSelectBtn:hover {{
 background: transparent;
 color: {c["accent"]};
 }}
+QFrame#extListRowCompact {{
+background-color: {c["bg_surface"]};
+border: 1px solid {c["border_subtle"]};
+border-radius: 5px;
+}}
+QFrame#extListRowCompact:hover {{
+border: 1px solid {c["border"]};
+}}
+QFrame#extListRowCompactSelected {{
+background-color: {c["accent_muted"]};
+border: 1px solid {c["accent"]};
+border-radius: 5px;
+}}
+QPushButton#extCatHeaderBtn {{
+text-align: left;
+background-color: {c["bg_elevated"]};
+color: {c["text_secondary"]};
+border: 1px solid {c["border_subtle"]};
+border-radius: 5px;
+padding: 3px 8px;
+font-size: 11px;
+font-weight: 700;
+}}
+QPushButton#extCatHeaderBtn:hover {{
+color: {c["text_primary"]};
+border: 1px solid {c["border"]};
+}}
+QLabel#extBannerLabel {{
+background-color: {c["bg_surface"]};
+border: 1px solid {c["border"]};
+border-radius: 8px;
+padding: 0px;
+}}
+QLabel#extIconLabel,
+QLabel#extDetailIconLabel {{
+background: transparent;
+border: none;
+}}
+QSplitter#extSplitter::handle {{
+background: transparent;
+}}
+QSplitter#extSplitter::handle:hover {{
+background-color: {c["border_strong"]};
+border-radius: 3px;
+}}
 QPushButton#compactPrimaryBtn {{
 background-color: {c["primary"]};
 color: {c["on_primary"]};

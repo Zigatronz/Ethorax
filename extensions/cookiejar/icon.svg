@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <defs>
+    <linearGradient id="cjBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#291d14"/>
+      <stop offset="100%" stop-color="#140e0a"/>
+    </linearGradient>
+    <linearGradient id="cookieBody" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#fcd34d"/>
+      <stop offset="60%" stop-color="#f59e0b"/>
+      <stop offset="100%" stop-color="#b45309"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="url(#cjBg)" stroke="#78350f" stroke-width="2"/>
+  <path d="M13 38c0-11 9-20 19-20s19 9 19 20c0 6-7 10-19 10s-19-4-19-10z" fill="url(#cookieBody)"/>
+  <path d="M18 27c5 6 9 12 14 21 5-9 9-15 14-21" fill="none" stroke="#92400e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M48 13l1.6 4.4L54 19l-4.4 1.6L48 25l-1.6-4.4L42 19l4.4-1.6z" fill="#fde047"/>
+</svg>

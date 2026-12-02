@@ -4,7 +4,6 @@
     "version": "1.0.0",
     "author": "Zigatronz",
     "type": "utility",
-    "persist_chat": true,
     "description": "Local-first media workstation for duplicate image cleaning, seamless image merging, auto border trimming, smart HEVC video compression, lossless MP4/JPG conversion, PDF to PNG extraction, and QR code generation or decoding.",
     "tools": [
         {
