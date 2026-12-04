@@ -272,6 +272,7 @@ class ToolRegistry:
             "create_extension": "create new extension",
             "reload_extensions": "reload extensions",
             "restart_app": "restart ethorax",
+            "restart_app_with_admin": "restart ethorax as admin",
             "list_mesh_peers": "list mesh peers",
             "exit_app": "exit ethorax",
         }

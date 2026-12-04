@@ -101,6 +101,7 @@ def send_soft_close_windows(pid: int) -> bool:
 
 
 def suspend_process(proc: Any, pid: int, name: str, rule_id: str, auto_resume: bool) -> bool:
+    psutil = import_psutil()
     try:
         proc.suspend()
         with STORAGE_LOCK:
@@ -122,10 +123,20 @@ def suspend_process(proc: Any, pid: int, name: str, rule_id: str, auto_resume: b
         )
         return True
     except Exception as exc:
+        is_no_such = bool(psutil is not None and isinstance(exc, psutil.NoSuchProcess))
+        is_access_denied = bool(psutil is not None and isinstance(exc, psutil.AccessDenied))
+        if is_no_such:
+            logger.debug(f"[{EXT_ID}] Process '{name}' (PID {pid}) exited before suspend.")
+            return False
+        detail_msg: str = (
+            f"Access denied suspending '{name}' (PID {pid}) (protected/elevated process or anti-cheat)."
+            if is_access_denied
+            else f"Failed to suspend '{name}' (PID {pid}): {exc}"
+        )
         notify_and_record(
             action="suspend_error",
             target=f"{name} (PID {pid})",
-            message=f"Failed to suspend '{name}' (PID {pid}): {exc}",
+            message=detail_msg,
             level="error",
             rule_id=rule_id,
         )

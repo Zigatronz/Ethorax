@@ -95,6 +95,7 @@ class EthoraxApplication:
         # Guard against re-entrant exit or restart triggers
         self._is_exiting: bool = False
         self._is_restarting: bool = False
+        self._restart_as_admin: bool = False
         self._exiting_window: Optional[ExitingOverlayWindow] = None
 
         # Create or retrieve the QApplication instance
@@ -262,6 +263,12 @@ class EthoraxApplication:
             return
         if action == "reload_extensions" or tool_name == "reload_extensions":
             self.reload_extensions()
+            return
+        if action == "restart_app_with_admin" or tool_name == "restart_app_with_admin":
+            self.restart_app(as_admin=True)
+            return
+        if action == "restart_app_with_admin" or tool_name == "restart_app_with_admin":
+            self.restart_app(as_admin=True)
             return
         if action == "restart_app" or tool_name == "restart_app":
             self.restart_app()
@@ -747,7 +754,76 @@ class EthoraxApplication:
         logger.info(f"[RestartDiag] Using Linux sys.executable: {sys.executable}")
         return str(Path(sys.executable))
 
-    def _launch_restarted_process(self) -> None:
+    def _launch_elevated_windows_process(self, python_exe: str, script_path: str, args: list[str], work_dir: str) -> None:
+        import ctypes
+
+        quoted_args: list[str] = [f'"{script_path}"'] + [
+            arg if (" " not in arg and '"' not in arg) else f'"{arg.replace(chr(34), chr(92) + chr(34))}"'
+            for arg in args
+        ]
+        params_str: str = " ".join(quoted_args)
+        logger.info(
+            f"[RestartDiag] Launching elevated Windows process via ShellExecuteW('runas'): "
+            f"file={python_exe!r}, params={params_str!r}, cwd={work_dir!r}"
+        )
+        rc: int = int(
+            ctypes.windll.shell32.ShellExecuteW(
+                None,
+                "runas",
+                python_exe,
+                params_str,
+                work_dir,
+                1,
+            )
+        )
+        logger.info(f"[RestartDiag] ShellExecuteW('runas') returned status code={rc}")
+        if rc <= 32:
+            raise OSError(f"ShellExecuteW('runas') failed with code {rc}")
+
+    def _launch_restarted_process(self, as_admin: bool | None = None) -> None:
+        elevated: bool = bool(self._restart_as_admin if as_admin is None else as_admin)
+        os.chdir(str(BASE_DIR))
+        rel_entry: str = str(Path("core") / "app.py")
+        abs_entry: Path = BASE_DIR / rel_entry
+        python_bin: str = self._resolve_restart_executable()
+        current_pid: int = os.getpid()
+        logger.info(
+            f"[RestartDiag] _launch_restarted_process start: pid={current_pid}, elevated={elevated}, cwd={os.getcwd()!r}, "
+            f"python_bin={python_bin!r} (abs={os.path.abspath(python_bin)!r}, exists={os.path.exists(python_bin)}), "
+            f"rel_entry={rel_entry!r} (exists={abs_entry.is_file()})"
+        )
+        self._flush_logs()
+
+        if sys.platform != "win32":
+            if elevated:
+                logger.warning("[RestartDiag] restart_app_with_admin requested on non-Windows platform; falling back to standard restart.")
+            exec_args: list[str] = [python_bin, rel_entry]
+            logger.info(f"[RestartDiag] Executing os.execv restart: {exec_args}")
+            os.execv(python_bin, exec_args)
+
+        if elevated:
+            try:
+                self._launch_elevated_windows_process(
+                    python_exe=os.path.abspath(python_bin),
+                    script_path=str(abs_entry),
+                    args=["--wait-pid", str(current_pid)],
+                    work_dir=str(BASE_DIR),
+                )
+            except Exception as admin_exc:
+                logger.error(f"[RestartDiag] Elevated Windows restart failed: {admin_exc}", exc_info=True)
+                theme_manager.play_sound("error")
+                notification_manager.notify(
+                    title="Admin Restart Failed",
+                    message=str(admin_exc),
+                    level="error",
+                )
+            finally:
+                self._flush_logs()
+            return
+
+        self._launch_standard_windows_restart(python_bin=python_bin, rel_entry=rel_entry, current_pid=current_pid)
+
+    def _launch_standard_windows_restart(self, python_bin: str, rel_entry: str, current_pid: int) -> None:
         # Uses relative paths anchored at BASE_DIR: os.execv on Linux, detached pythonw on Windows.
         os.chdir(str(BASE_DIR))
         rel_entry: str = str(Path("core") / "app.py")
@@ -802,19 +878,28 @@ class EthoraxApplication:
                 logger.debug(f"[RestartDiag] Could not read restart_error.log: {read_exc}")
             self._flush_logs()
 
-    def restart_app(self) -> None:
-        # Cleanly shuts down all services and launches a fresh instance
-        logger.info(f"[RestartDiag] restart_app() invoked: pid={os.getpid()}, _is_exiting={self._is_exiting}, _is_restarting={self._is_restarting}")
-        self.quit_app(restart=True)
+    def restart_app(self, as_admin: bool = False) -> None:
+        # Cleanly shuts down all services and launches a fresh instance (optionally elevated on Windows)
+        logger.info(
+            f"[RestartDiag] restart_app() invoked: pid={os.getpid()}, as_admin={as_admin}, "
+            f"_is_exiting={self._is_exiting}, _is_restarting={self._is_restarting}"
+        )
+        self.quit_app(restart=True, as_admin=as_admin)
 
-    def quit_app(self, restart: bool = False) -> None:
+    def quit_app(self, restart: bool = False, as_admin: bool = False) -> None:
         # Displays a borderless centered Exiting/Restarting floating card until shutdown completes
         if self._is_exiting:
             return
         self._is_exiting = True
         self._is_restarting = bool(restart)
+        self._restart_as_admin = bool(restart and as_admin)
 
-        action_label: str = "Restarting Ethorax..." if restart else "Exiting Ethorax..."
+        if restart and as_admin:
+            action_label: str = "Restarting Ethorax as Admin..."
+        elif restart:
+            action_label = "Restarting Ethorax..."
+        else:
+            action_label = "Exiting Ethorax..."
         logger.info(action_label)
 
         exiting_win: ExitingOverlayWindow = ExitingOverlayWindow(
@@ -905,7 +990,7 @@ class EthoraxApplication:
                 self.app.quit()
                 self._flush_logs()
                 if restart:
-                    self._launch_restarted_process()
+                    self._launch_restarted_process(as_admin=as_admin)
                 logger.info(f"[RestartDiag] Calling os._exit(0) from pid={os.getpid()}")
                 self._flush_logs()
                 os._exit(0)

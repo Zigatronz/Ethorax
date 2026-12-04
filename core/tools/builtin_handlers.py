@@ -168,6 +168,36 @@ def _handle_restart_app(_arguments: Dict[str, Any], _context: Optional[Dict[str,
     return {"status": "success", "action": "restart_app"}, False
 
 
+@register_core_tool("restart_app_with_admin", ui_bound=True)
+def _handle_restart_app_with_admin(_arguments: Dict[str, Any], _context: Optional[Dict[str, Any]]) -> Tuple[Dict[str, Any], bool]:
+    import os
+
+    if os.name != "nt":
+        logger.warning("Core tool 'restart_app_with_admin' called on non-Windows platform.")
+        theme_manager.play_sound("error")
+        return {
+            "status": "error",
+            "message": "Tool 'restart_app_with_admin' is exclusive to Windows.",
+        }, True
+    logger.info("Core tool 'restart_app_with_admin' triggered. Initiating elevated Windows restart.")
+    return {"status": "success", "action": "restart_app_with_admin"}, False
+
+
+@register_core_tool("restart_app_with_admin", ui_bound=True)
+def _handle_restart_app_with_admin(_arguments: Dict[str, Any], _context: Optional[Dict[str, Any]]) -> Tuple[Dict[str, Any], bool]:
+    import os
+
+    if os.name != "nt":
+        logger.warning("Core tool 'restart_app_with_admin' called on non-Windows platform.")
+        theme_manager.play_sound("error")
+        return {
+            "status": "error",
+            "message": "Tool 'restart_app_with_admin' is exclusive to Windows.",
+        }, True
+    logger.info("Core tool 'restart_app_with_admin' triggered. Initiating elevated Windows restart.")
+    return {"status": "success", "action": "restart_app_with_admin"}, False
+
+
 @register_core_tool("list_mesh_peers", ui_bound=False)
 def _handle_list_mesh_peers(_arguments: Dict[str, Any], _context: Optional[Dict[str, Any]]) -> Tuple[Dict[str, Any], bool]:
     from core.mesh import mesh_manager
@@ -1082,6 +1112,13 @@ def _handle_list_system_services(arguments: Dict[str, Any], _context: Optional[D
     from core.tools.process_tools import list_processes_by_category
 
     return list_processes_by_category("system", arguments), True
+
+
+@register_core_tool("is_process_exist", ui_bound=False)
+def _handle_is_process_exist(arguments: Dict[str, Any], _context: Optional[Dict[str, Any]]) -> Tuple[Dict[str, Any], bool]:
+    from core.tools.process_tools import is_process_exist
+
+    return is_process_exist(arguments), True
 
 
 @register_core_tool("exit_app", ui_bound=True)

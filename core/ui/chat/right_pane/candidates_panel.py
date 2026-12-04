@@ -674,7 +674,11 @@ class RightPaneCandidatesMixin:
             self.lbl_tools_count.setText(f"{active_group_count}/{len(prepared_groups)} active")
 
             prepared_groups.sort(
-                key=lambda g: (0 if g["is_active"] else 1, str(g["label"]).lower()),
+                key=lambda g: (
+                    0 if g["is_active"] else 1,
+                    1 if str(g["group"]).startswith("ext:") else 0,
+                    str(g["label"]).lower(),
+                ),
             )
 
             for grp in prepared_groups:

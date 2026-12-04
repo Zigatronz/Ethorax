@@ -423,7 +423,7 @@
                 "conversation",
                 "fresh"
             ],
-            "group": "chat_control",
+            "group": "sessions",
             "function": {
                 "name": "clear_chat_history",
                 "description": "Clears the active chat session context and starts a fresh conversation.",
@@ -475,10 +475,38 @@
                 "app",
                 "application"
             ],
-            "group": "restart_app",
+            "group": "app_control",
             "function": {
                 "name": "restart_app",
                 "description": "Cleanly restarts the Ethorax desktop application.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {},
+                    "required": []
+                }
+            }
+        },
+        {
+            "type": "function",
+            "ui_bound": true,
+            "requires": [],
+            "keywords": [
+                "restart",
+                "admin",
+                "administrator",
+                "elevated",
+                "elevation",
+                "uac",
+                "relaunch",
+                "ethorax",
+                "app",
+                "application",
+                "windows"
+            ],
+            "group": "app_control",
+            "function": {
+                "name": "restart_app_with_admin",
+                "description": "Windows-exclusive: restarts the Ethorax desktop application elevated as Administrator via Windows ShellExecute 'runas' (UAC prompt).",
                 "parameters": {
                     "type": "object",
                     "properties": {},
@@ -969,7 +997,7 @@
                 "explore",
                 "subfolders"
             ],
-            "group": "filesystem_io",
+            "group": "filesystem",
             "function": {
                 "name": "list_dir",
                 "description": "Lists files and subdirectories inside a local directory path (defaults to the Ethorax workspace root if path is omitted).",
@@ -1010,7 +1038,7 @@
                 "script",
                 "source"
             ],
-            "group": "filesystem_io",
+            "group": "filesystem",
             "function": {
                 "name": "read_file",
                 "description": "Reads the UTF-8 text content of a local file, with optional line range slicing and character limit.",
@@ -1056,7 +1084,7 @@
                 "text",
                 "json"
             ],
-            "group": "filesystem_io",
+            "group": "filesystem",
             "function": {
                 "name": "write_file",
                 "description": "Writes or appends UTF-8 text content to a local file on disk, creating parent directories if needed.",
@@ -1108,7 +1136,7 @@
                 "organize",
                 "sort"
             ],
-            "group": "filesystem_io",
+            "group": "filesystem",
             "function": {
                 "name": "move_path",
                 "description": "Moves or renames a local file or folder. If destination is an existing directory (or ends with a path separator / into_directory=true), moves source inside that directory; otherwise moves or renames source to destination.",
@@ -1165,7 +1193,7 @@
                 "directory",
                 "path"
             ],
-            "group": "filesystem_io",
+            "group": "filesystem",
             "function": {
                 "name": "delete_path",
                 "description": "Non-destructively deletes a local file or folder by moving it to the operating system Trash / Recycle Bin.",
@@ -1828,7 +1856,7 @@
                 "ethorax",
                 "app"
             ],
-            "group": "exit_app",
+            "group": "app_control",
             "function": {
                 "name": "exit_app",
                 "description": "Gracefully terminates the Ethorax application and triggers extension deactivation.",
@@ -2269,6 +2297,39 @@
                         }
                     },
                     "required": []
+                }
+            }
+        },
+        {
+            "type": "function",
+            "group": "processes",
+            "ui_bound": false,
+            "keywords": [
+                "is process exist",
+                "process exists",
+                "is running",
+                "check process",
+                "process running",
+                "app running"
+            ],
+            "function": {
+                "name": "is_process_exist",
+                "description": "Checks whether a process matching the given name is currently running and returns a boolean 'exists' result.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "name": {
+                            "type": "string",
+                            "description": "Process name to check (case-insensitive, e.g. 'fileu.exe', 'discord', 'chrome')."
+                        },
+                        "exact_match": {
+                            "type": "boolean",
+                            "description": "If true, matches the exact process name or stem (without .exe); if false (default), matches substring."
+                        }
+                    },
+                    "required": [
+                        "name"
+                    ]
                 }
             }
         }

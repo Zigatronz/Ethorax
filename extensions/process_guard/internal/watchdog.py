@@ -194,17 +194,20 @@ def _watchdog_tick(psutil: Any) -> None:
                         continue
 
                 action: str = str(rule.get("action", "suspend")).strip().lower()
-                _LAST_ACTION_TS[key] = now
                 _NO_NET_SINCE.pop(key, None)
 
                 if action == "suspend":
-                    suspend_process(
+                    ok: bool = suspend_process(
                         proc=proc,
                         pid=pid,
                         name=name,
                         rule_id=rule_id,
                         auto_resume=bool(rule.get("auto_resume", False)),
                     )
+                    if ok:
+                        _LAST_ACTION_TS[key] = now
+                    else:
+                        _LAST_ACTION_TS[key] = now + (ACTION_COOLDOWN_SECONDS * 4.0)
                 elif action == "kill":
                     grace_sec: int = max(1, int(rule.get("grace_seconds", 30) or 30))
                     start_two_stage_terminate(

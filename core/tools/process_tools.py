@@ -380,3 +380,42 @@ def list_processes_by_category(category: str, arguments: Dict[str, Any]) -> Dict
         "truncated": total_matched > len(compact_rows),
         "processes": compact_rows,
     }
+
+
+def is_process_exist(arguments: Dict[str, Any]) -> Dict[str, Any]:
+    psutil = _import_psutil()
+    if psutil is None:
+        return {
+            "status": "error",
+            "exists": False,
+            "message": "Missing library 'psutil'. Run: pip install psutil",
+        }
+
+    raw_name: str = str(arguments.get("name", "") or "").strip()
+    if not raw_name:
+        return {
+            "status": "error",
+            "exists": False,
+            "message": "Missing required 'name' argument.",
+        }
+
+    query: str = raw_name.lower()
+    query_stem: str = query[:-4] if query.endswith(".exe") else query
+    exact_match: bool = bool(arguments.get("exact_match", False))
+
+    for proc in psutil.process_iter(["name"]):
+        try:
+            proc_name: str = str(proc.info.get("name") or "").strip().lower()
+            if not proc_name:
+                continue
+            proc_stem: str = proc_name[:-4] if proc_name.endswith(".exe") else proc_name
+            if exact_match:
+                if proc_name == query or proc_stem == query_stem:
+                    return {"status": "success", "exists": True}
+            else:
+                if query in proc_name or (query_stem and query_stem in proc_stem):
+                    return {"status": "success", "exists": True}
+        except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+            continue
+
+    return {"status": "success", "exists": False}
