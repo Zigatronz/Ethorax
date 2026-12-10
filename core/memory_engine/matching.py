@@ -202,9 +202,15 @@ def match_memory_candidates(
             lower_prompt,
         )
     )
+    is_explanation_query: bool = bool(
+        _mem_re.search(
+            r"^\s*(?:who|what)\s+(?:is|are|was|were)\b",
+            lower_prompt,
+        )
+    )
     has_dynamic_overlap: bool = bool(prompt_tokens & dynamic_vocab)
 
-    if not is_personal_recall_query and not has_dynamic_overlap:
+    if not is_personal_recall_query and not is_explanation_query and not has_dynamic_overlap:
         return []
 
     scored: List[tuple[int, Dict[str, Any]]] = []
@@ -219,6 +225,7 @@ def match_memory_candidates(
         tag_tokens: set[str] = _tokenize_memory_text(" ".join(tags))
         cat_tokens: set[str] = _tokenize_memory_text(category)
         body_tokens: set[str] = _tokenize_memory_text(body)
+        combined_text: str = f"{title} {body} {' '.join(tags)}".lower()
 
         score: int = 0
         if title.lower() and title.lower() in lower_prompt:
@@ -227,6 +234,13 @@ def match_memory_candidates(
         score += 4 * len(prompt_tokens & tag_tokens)
         score += 3 * len(prompt_tokens & cat_tokens)
         score += 2 * len(prompt_tokens & body_tokens)
+        if is_explanation_query and (
+            "explain" in combined_text
+            or "explanation" in combined_text
+            or "clarification" in {t.lower() for t in tags}
+            or "communication" in {t.lower() for t in tags}
+        ):
+            score += 3
         if is_personal_recall_query and score == 0:
             score += 1
 
