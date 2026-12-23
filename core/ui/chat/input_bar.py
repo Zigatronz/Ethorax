@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 from core.theme import color_with_alpha, get_colors
-from core.ui.widgets import clear_layout
+from core.ui.widgets.controls import clear_layout
 
 
 # Supported image extensions for chat attach, paste, and drag-and-drop
@@ -24,6 +24,59 @@ SUPPORTED_IMAGE_SUFFIXES: Set[str] = {".png", ".jpg", ".jpeg", ".webp", ".bmp", 
 # Supported PDF document extensions for chat attach, paste, and drag-and-drop
 SUPPORTED_PDF_SUFFIXES: Set[str] = {".pdf"}
 
+# Supported code, markup, config, and plain-text extensions for chat attach, paste, and drag-and-drop
+SUPPORTED_CODE_SUFFIXES: Set[str] = {
+    ".py",
+    ".js",
+    ".jsx",
+    ".mjs",
+    ".cjs",
+    ".ts",
+    ".tsx",
+    ".html",
+    ".htm",
+    ".css",
+    ".scss",
+    ".less",
+    ".cs",
+    ".java",
+    ".c",
+    ".cpp",
+    ".cc",
+    ".h",
+    ".hpp",
+    ".go",
+    ".rs",
+    ".rb",
+    ".php",
+    ".swift",
+    ".kt",
+    ".kts",
+    ".sql",
+    ".sh",
+    ".bash",
+    ".zsh",
+    ".bat",
+    ".cmd",
+    ".ps1",
+    ".json",
+    ".yaml",
+    ".yml",
+    ".toml",
+    ".ini",
+    ".cfg",
+    ".conf",
+    ".xml",
+    ".md",
+    ".markdown",
+    ".txt",
+    ".log",
+    ".csv",
+    ".env",
+    ".r",
+    ".lua",
+}
+
 
 class ChatPromptInput(QPlainTextEdit):
     # Auto-sizing multi-line wrapping prompt input (Enter submits, Shift+Enter inserts newline, Ctrl+V intercepts media)
@@ -31,6 +84,7 @@ class ChatPromptInput(QPlainTextEdit):
     image_pasted: Signal = Signal(bytes, str)
     image_files_pasted: Signal = Signal(list)
     pdf_files_pasted: Signal = Signal(list)
+    code_files_pasted: Signal = Signal(list)
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
@@ -130,10 +184,11 @@ class ChatPromptInput(QPlainTextEdit):
         if mime is None:
             return False
 
-        # Check copied local image and PDF file URLs first
+        # Check copied local image, PDF, and code/text file URLs first
         if mime.hasUrls():
             img_paths: List[str] = []
             pdf_paths: List[str] = []
+            code_paths: List[str] = []
             for url in mime.urls():
                 if url.isLocalFile():
                     local_path: str = url.toLocalFile()
@@ -142,12 +197,17 @@ class ChatPromptInput(QPlainTextEdit):
                         img_paths.append(local_path)
                     elif suffix in SUPPORTED_PDF_SUFFIXES:
                         pdf_paths.append(local_path)
+                    elif suffix in SUPPORTED_CODE_SUFFIXES:
+                        code_paths.append(local_path)
             handled: bool = False
             if img_paths:
                 self.image_files_pasted.emit(img_paths)
                 handled = True
             if pdf_paths:
                 self.pdf_files_pasted.emit(pdf_paths)
+                handled = True
+            if code_paths:
+                self.code_files_pasted.emit(code_paths)
                 handled = True
             if handled:
                 return True

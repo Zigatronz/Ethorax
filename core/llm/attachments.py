@@ -155,6 +155,119 @@ def save_chat_pdf_bytes(pdf_bytes: bytes, original_name: str = "document.pdf") -
     return rel_path
 
 
+CODE_EXTENSION_LANG_MAP: Dict[str, str] = {
+    ".py": "python",
+    ".js": "javascript",
+    ".jsx": "jsx",
+    ".mjs": "javascript",
+    ".cjs": "javascript",
+    ".ts": "typescript",
+    ".tsx": "tsx",
+    ".html": "html",
+    ".htm": "html",
+    ".css": "css",
+    ".scss": "scss",
+    ".less": "less",
+    ".cs": "csharp",
+    ".java": "java",
+    ".c": "c",
+    ".cpp": "cpp",
+    ".cc": "cpp",
+    ".h": "c",
+    ".hpp": "cpp",
+    ".go": "go",
+    ".rs": "rust",
+    ".rb": "ruby",
+    ".php": "php",
+    ".swift": "swift",
+    ".kt": "kotlin",
+    ".kts": "kotlin",
+    ".sql": "sql",
+    ".sh": "bash",
+    ".bash": "bash",
+    ".zsh": "zsh",
+    ".bat": "bat",
+    ".cmd": "bat",
+    ".ps1": "powershell",
+    ".json": "json",
+    ".yaml": "yaml",
+    ".yml": "yaml",
+    ".toml": "toml",
+    ".ini": "ini",
+    ".cfg": "ini",
+    ".conf": "ini",
+    ".xml": "xml",
+    ".md": "markdown",
+    ".markdown": "markdown",
+    ".txt": "text",
+    ".log": "log",
+    ".csv": "csv",
+    ".env": "dotenv",
+    ".r": "r",
+    ".lua": "lua",
+}
+
+
+def infer_code_language(filename: str) -> str:
+    # Maps file extension to a Markdown code-fence language hint
+    ext: str = Path(str(filename or "file.txt")).suffix.lower()
+    return CODE_EXTENSION_LANG_MAP.get(ext, ext.lstrip(".") or "text")
+
+
+def save_chat_code_bytes(code_bytes: bytes, original_name: str = "snippet.txt") -> str:
+    # Persists code/text attachment bytes under userdata/history/attachments and returns Ethorax-relative path
+    ATTACHMENTS_DIR.mkdir(parents=True, exist_ok=True)
+    orig_path: Path = Path(str(original_name or "snippet.txt"))
+    raw_stem: str = orig_path.stem or "snippet"
+    safe_stem: str = re.sub(r"[^a-zA-Z0-9_-]+", "_", raw_stem).strip("_")[:40] or "snippet"
+    raw_ext: str = re.sub(r"[^a-zA-Z0-9]", "", orig_path.suffix.lstrip(".").lower())[:12] or "txt"
+    filename: str = f"code_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}_{safe_stem}.{raw_ext}"
+    target: Path = ATTACHMENTS_DIR / filename
+    with open(target, "wb") as fh:
+        fh.write(code_bytes)
+    rel_path: str = to_ethorax_relative_path(target)
+    logger.debug(f"Saved chat code/text attachment ({len(code_bytes)} bytes) to {rel_path}")
+    return rel_path
+
+
+def read_code_attachment_text(code_path: str, max_chars: int = 18000) -> Dict[str, Any]:
+    # Reads an attached code or text file cleanly for prompt injection
+    rel_path: str = to_ethorax_relative_path(code_path)
+    resolved: Path = resolve_ethorax_path(rel_path)
+    if not resolved.is_file():
+        return {
+            "status": "error",
+            "path": rel_path,
+            "filename": Path(rel_path).name,
+            "language": "text",
+            "content": "",
+            "truncated": False,
+        }
+    try:
+        raw_text: str = resolved.read_bytes().decode("utf-8", errors="replace")
+    except Exception as exc:
+        logger.debug(f"[CodeAttach] Failed reading '{rel_path}': {exc}")
+        return {
+            "status": "error",
+            "path": rel_path,
+            "filename": resolved.name,
+            "language": "text",
+            "content": "",
+            "truncated": False,
+        }
+    cap: int = max(500, int(max_chars or 18000))
+    truncated: bool = len(raw_text) > cap
+    text_out: str = raw_text[:cap].rstrip() + ("\n...(file truncated)..." if truncated else "")
+    return {
+        "status": "success",
+        "path": rel_path,
+        "filename": resolved.name,
+        "language": infer_code_language(resolved.name),
+        "content": text_out,
+        "truncated": truncated,
+    }
+
+
 def _parse_pdf_page_spec(pages_spec: str) -> Optional[List[int]]:
     # Converts 1-based page spec like '1-3,5' into 0-based page indices for pymupdf4llm
     clean: str = str(pages_spec or "").strip()

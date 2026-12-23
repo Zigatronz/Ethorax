@@ -9,11 +9,12 @@ import urllib.request
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 from PySide6.QtCore import QObject, QThread, Signal
 
-from core.chat import format_system_date_context, save_chat_image_bytes
+from core.llm.attachments import save_chat_image_bytes
+from core.llm.context_and_health import format_system_date_context
 from core.dependencies import notify_missing_dependency
 from core.logger import logger
 from core.searxng import searxng_manager
-from core.settings import (
+from core.ui.settings.config_store import (
     get_configured_main_model,
     get_configured_slm_model,
     load_settings,
@@ -810,6 +811,7 @@ class DeepResearchEngine:
                     chosen_image_urls.append(cand_u)
 
         downloaded_image_paths: List[str] = []
+        url_to_local_rel: Dict[str, str] = {}
         if chosen_image_urls:
             _notify_progress(f"Step 4/4 · Downloading {min(3, len(chosen_image_urls))} relevant research image(s)...")
             for img_url in chosen_image_urls[:4]:
@@ -818,13 +820,25 @@ class DeepResearchEngine:
                 saved_rel: Optional[str] = _download_research_image(img_url, timeout=min(10.0, page_timeout))
                 if saved_rel:
                     downloaded_image_paths.append(saved_rel)
+                    url_to_local_rel[img_url] = saved_rel
 
-        # Strip raw external markdown image syntax so Qt QTextBrowser never renders broken remote placeholders
-        cleaned_report_md: str = re.sub(
-            r"!\[[^\]]*\]\(https?://[^)\s]+\)\s*",
-            "",
-            final_report_md,
-        ).strip()
+        def _rewrite_or_drop_remote_img(match: re.Match[str]) -> str:
+            alt_txt: str = match.group(1)
+            raw_u: str = match.group(2).strip()
+            local_rel: Optional[str] = url_to_local_rel.get(raw_u)
+            if local_rel:
+                return f"![{alt_txt}]({local_rel})"
+            return ""
+
+        from core.llm.mermaid_fixer import fix_mermaid_blocks
+
+        cleaned_report_md: str = fix_mermaid_blocks(
+            re.sub(
+                r"!\[([^\]]*)\]\((https?://[^)\s]+)\)",
+                _rewrite_or_drop_remote_img,
+                final_report_md,
+            ).strip()
+        )
 
         elapsed_sec: float = round(time.time() - start_ts, 2)
         sources_list: List[Dict[str, str]] = [

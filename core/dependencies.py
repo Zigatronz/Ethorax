@@ -13,6 +13,9 @@ from core.logger import logger
 # Maps pip distribution names from requirements.txt to (import_module_name, feature_description, platform_filter)
 REQUIRED_PACKAGES: List[Tuple[str, str, str, str]] = [
     ("PySide6", "PySide6", "Desktop GUI framework", "all"),
+    ("requests", "requests", "HTTP client for Workspace RAD and network integrations", "all"),
+    ("psutil", "psutil", "Core process monitoring, suspend/resume, close/kill, and Process Guard", "all"),
+    ("Pillow", "PIL", "Image inspection and OCR fallback support", "all"),
     ("cryptography", "cryptography", "Peer-to-Peer Mesh AES-128-GCM encryption", "all"),
     ("discord.py", "discord", "Discord Bot extension", "all"),
     ("openmeteo-requests", "openmeteo_requests", "Weather Forecast extension", "all"),

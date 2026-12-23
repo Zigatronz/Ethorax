@@ -27,7 +27,7 @@ from extensions.discord_bot.internal.utils import (
 )
 
 
-class DiscordMessageHandlerMixin:
+class DiscordMessageHandlerMixin():
     # Incoming Discord message filtering, prefix commands, media capture, and LLM dispatch mixin
 
     def _should_trigger_on_message(

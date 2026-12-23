@@ -1,6 +1,10 @@
 from __future__ import annotations
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple, TYPE_CHECKING, cast
+if TYPE_CHECKING:
+    from PySide6.QtCore import QThread, QTimer
+    from PySide6.QtWidgets import QScrollArea
+    from core.ui.chat.input_bar import ChatPromptInput
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtWidgets import (
     QFrame,
@@ -14,6 +18,7 @@ from PySide6.QtWidgets import (
 from core.chat import (
     chat_session_manager,
     download_remote_image_to_attachments,
+    fix_mermaid_blocks,
     resolve_ethorax_path,
 )
 from core.llm.ollama_workers import resolve_vram_aware_num_ctx
@@ -32,15 +37,72 @@ from core.ui.chat.clarification_form import ClarificationFormCard
 from core.ui.chat.input_bar import ActiveToolsBar
 from core.ui.chat.media_preview import ClickableImageLabel, ImagePreviewDialog
 from core.ui.chat.steps_card import AIStepsCard
-from core.ui.widgets import (
-    CollapsibleMessageCard,
-    MarkdownBubbleView,
-    clear_layout,
-    extract_markdown_image_urls,
-)
+from core.ui.widgets.controls import clear_layout
+from core.ui.widgets.markdown import extract_markdown_image_urls
+from core.ui.widgets.markdown_bubble import MarkdownBubbleView
+from core.ui.widgets.message_card import CollapsibleMessageCard
 
 
-class CenterPaneTranscriptMixin:
+class CenterPaneTranscriptMixin():
+
+    if TYPE_CHECKING:
+        _active_ai_steps_card: Optional[AIStepsCard]
+        _active_clarification_card: Optional[ClarificationFormCard]
+        _active_request_model: str
+        _active_request_session_id: str
+        _active_tools_bar: Optional[ActiveToolsBar]
+        _candidate_tool_names: List[str]
+        _current_mem_extract_worker: Optional[MemoryExtractWorker]
+        _is_processing: bool
+        _last_eval_tokens: int
+        _last_max_ctx: int
+        _last_prompt_tokens: int
+        _latest_user_widget: Optional[QWidget]
+        _pending_clarification_ctx: Optional[Dict[str, Any]]
+        _remote_state: Optional[Dict[str, Any]]
+        _scroll_settle_timer: QTimer
+        _scroll_timer: QTimer
+        _session_active_tools: List[str]
+        _session_injected_memories: Dict[str, str]
+        _turn_collected_image_paths: List[str]
+        _user_stop_requested: bool
+
+        _assistant_bubbles: List[MarkdownBubbleView]
+        _user_bubbles: List[Tuple[QWidget, QLabel]]
+        _inline_status_widget: Optional[QFrame]
+        _streaming_bubble: Optional[MarkdownBubbleView]
+        _streaming_wrapper: Optional[QWidget]
+        _streaming_text_buffer: str
+
+        center_pane: QWidget
+        input_field: ChatPromptInput
+        lbl_session_title: QLabel
+        transcript_layout: QVBoxLayout
+        transcript_scroll: QScrollArea
+
+        def _is_remote_mode(self) -> bool: ...
+        def _is_viewing_request_session(self) -> bool: ...
+
+        def _load_target_session_without_switching_view(
+            self, target_session_id: str
+        ) -> Dict[str, Any]: ...
+
+        def _mount_clarification_card(
+            self, form_args: Dict[str, Any]
+        ) -> None: ...
+
+        def _refresh_memory_candidates_ui(self) -> None: ...
+        def _refresh_session_list(self) -> None: ...
+        def _register_worker(self, worker: QThread) -> None: ...
+        def _resolve_active_display_model(self) -> str: ...
+
+        def _sync_web_search_mode_from_session(
+            self, session_data: Dict[str, Any]
+        ) -> None: ...
+
+        def _update_tool_pills(
+            self, active_tool_names: List[str]
+        ) -> None: ...
     # Center Pane transcript rendering, bubble reflow, streaming, and memory/steps cards
 
     def _get_transcript_usable_width(self) -> int:
@@ -80,7 +142,9 @@ class CenterPaneTranscriptMixin:
             try:
                 wrapper.setMaximumWidth(u_max)
                 lbl.setMaximumWidth(u_max)
+                lbl.adjustSize()
                 lbl.updateGeometry()
+                wrapper.adjustSize()
                 wrapper.updateGeometry()
                 alive_user.append((wrapper, lbl))
             except RuntimeError:
@@ -178,6 +242,7 @@ class CenterPaneTranscriptMixin:
             msg_model: str = str(msg.get("model", session_default_model))
             msg_image_paths: List[str] = list(msg.get("image_paths", []) or [])
             msg_pdf_paths: List[str] = list(msg.get("pdf_paths", []) or [])
+            msg_code_paths: List[str] = list(msg.get("code_paths", []) or [])
             msg_ai_steps: List[Dict[str, str]] = list(msg.get("ai_steps", []) or [])
 
             if role == "assistant" and not content.strip() and msg.get("tool_calls"):
@@ -236,6 +301,7 @@ class CenterPaneTranscriptMixin:
                     model_name=msg_model,
                     image_paths=msg_image_paths,
                     pdf_paths=msg_pdf_paths,
+                    code_paths=msg_code_paths,
                     msg_index=idx,
                     duration_sec=msg_dur,
                     prompt_tokens=msg_ptok,
@@ -336,10 +402,45 @@ class CenterPaneTranscriptMixin:
                 preview,
             )
 
+    def _collect_session_image_list(self) -> List[Path]:
+        # Gathers all image paths in the active session in chronological order (older -> latest) for lightbox arrows
+        sess_data: Optional[Dict[str, Any]] = None
+        if self._is_remote_mode() and isinstance(self._remote_state, dict):
+            sess_data = self._remote_state.get("active_session")
+        elif chat_session_manager.active_session_id:
+            sess_data = chat_session_manager.load_session(chat_session_manager.active_session_id)
+
+        ordered: List[Path] = []
+        seen: Set[str] = set()
+        if not isinstance(sess_data, dict):
+            return ordered
+
+        for msg in list(sess_data.get("messages", []) or []):
+            if not isinstance(msg, dict):
+                continue
+            candidates: List[str] = list(msg.get("image_paths", []) or [])
+            candidates.extend(extract_markdown_image_urls(str(msg.get("content", ""))))
+            for raw_p in candidates:
+                clean_p: str = str(raw_p or "").strip()
+                if not clean_p or clean_p.lower().startswith(("http://", "https://")):
+                    continue
+                resolved: Path = resolve_ethorax_path(clean_p)
+                if resolved.is_file():
+                    key: str = str(resolved.resolve())
+                    if key not in seen:
+                        seen.add(key)
+                        ordered.append(resolved)
+        return ordered
+
     def _open_image_preview(self, path_str: str) -> None:
-        # Opens the single-click dark lightbox modal for any attached, web, or Deep Research image
+        # Opens the zoomable dark lightbox modal with left/right previous/next session image navigation
         resolved: Path = resolve_ethorax_path(path_str)
-        dlg: ImagePreviewDialog = ImagePreviewDialog(resolved, parent=self)
+        all_images: List[Path] = self._collect_session_image_list()
+        dlg: ImagePreviewDialog = ImagePreviewDialog(
+            resolved,
+            image_list=all_images,
+            parent=cast(QWidget, self),
+        )
         dlg.exec()
 
     def _on_branch_from_message(self, msg_index: int) -> None:
@@ -436,12 +537,13 @@ class CenterPaneTranscriptMixin:
         model_name: str = "",
         image_paths: Optional[List[str]] = None,
         pdf_paths: Optional[List[str]] = None,
+        code_paths: Optional[List[str]] = None,
         msg_index: Optional[int] = None,
         duration_sec: Optional[float] = None,
         prompt_tokens: Optional[int] = None,
         max_ctx: Optional[int] = None,
     ) -> None:
-        # Creates a styled message card with sender tags, clickable images, PDF badges, Markdown, and Branch action
+        # Creates a styled message card with sender tags, clickable inline images, PDF/code badges, Markdown, and Branch action
         settings: Dict[str, Any] = load_settings()
         username: str = str(settings.get("username", "")).strip() or get_os_username()
         main_model: str = model_name.strip() or self._resolve_active_display_model()
@@ -522,43 +624,75 @@ class CenterPaneTranscriptMixin:
                     pdf_row.addWidget(pdf_badge)
                 msg_vbox.addLayout(pdf_row)
 
+            if code_paths:
+                code_row: QHBoxLayout = QHBoxLayout()
+                code_row.setContentsMargins(0, 0, 0, 0)
+                code_row.setSpacing(6)
+                code_row.addStretch()
+                for code_p in code_paths:
+                    code_name: str = Path(str(code_p)).name
+                    code_badge: QLabel = QLabel(f"💻 {code_name}")
+                    code_badge.setObjectName("codeAttachBadge")
+                    code_badge.setToolTip(str(code_p))
+                    code_row.addWidget(code_badge)
+                msg_vbox.addLayout(code_row)
+
             u_max_w: int = self._compute_user_bubble_max_width()
             msg_wrapper.setMaximumWidth(u_max_w)
+            msg_wrapper.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Minimum)
             bubble: QLabel = QLabel(content)
             bubble.setObjectName("userMessageBubble")
             bubble.setWordWrap(True)
             bubble.setMinimumWidth(0)
             bubble.setMaximumWidth(u_max_w)
-            bubble.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
+            bubble.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
             bubble.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            msg_vbox.addWidget(bubble)
+            bubble.adjustSize()
+            msg_vbox.addWidget(bubble, 0, Qt.AlignmentFlag.AlignRight)
             row_layout.addStretch()
             row_layout.addWidget(msg_wrapper)
             self._latest_user_widget = msg_wrapper
             self._user_bubbles.append((msg_wrapper, bubble))
         else:
+            fixed_md: str = fix_mermaid_blocks(content)
+            # Map any leftover remote Markdown image URLs to local cached paths when available
+            url_map: Dict[str, str] = {}
+            md_urls: List[str] = extract_markdown_image_urls(fixed_md)
+            if image_paths and md_urls:
+                remote_urls: List[str] = [u for u in md_urls if u.lower().startswith(("http://", "https://"))]
+                for r_idx, r_url in enumerate(remote_urls):
+                    if r_idx < len(image_paths):
+                        url_map[r_url] = str(image_paths[r_idx])
+
             md_bubble: MarkdownBubbleView = MarkdownBubbleView(
-                content,
+                fixed_md,
                 max_width=self._compute_assistant_bubble_max_width(),
+                image_url_map=url_map,
+                on_image_clicked=self._open_image_preview,
             )
             msg_vbox.addWidget(md_bubble)
             self._assistant_bubbles.append(md_bubble)
 
-            # Render Deep Research, search_web_images, or Markdown-fetched images as clickable thumbnails
+            # Render only images not already embedded inline inside the Markdown message bubble
+            rendered_inline: Set[str] = md_bubble.get_rendered_inline_paths()
             if image_paths:
                 res_img_row: QHBoxLayout = QHBoxLayout()
                 res_img_row.setContentsMargins(2, 4, 2, 2)
                 res_img_row.setSpacing(8)
                 added_res_imgs: int = 0
                 for img_p in image_paths:
-                    resolved_img = resolve_ethorax_path(str(img_p))
+                    clean_raw: str = str(img_p).strip()
+                    resolved_img = resolve_ethorax_path(clean_raw)
+                    resolved_key: str = str(resolved_img.resolve()) if resolved_img.is_file() else ""
+                    if clean_raw in rendered_inline or (resolved_key and resolved_key in rendered_inline):
+                        continue
                     if not resolved_img.is_file():
                         continue
                     r_thumb: ClickableImageLabel = ClickableImageLabel(
                         resolved_path=resolved_img,
                         display_label=str(img_p),
-                        max_w=175,
-                        max_h=130,
+                        max_w=240,
+                        max_h=170,
                     )
                     if not r_thumb.pixmap().isNull():
                         r_thumb.clicked.connect(self._open_image_preview)
@@ -698,10 +832,11 @@ class CenterPaneTranscriptMixin:
             target_session["injected_memories"] = dict(target_session.get("injected_memories") or self._session_injected_memories)
             chat_session_manager.save_session(target_session)
 
-    def _collect_response_images(self, response_text: str) -> List[str]:
-        # Merges tool-downloaded web images and any Markdown image links into Ethorax-relative attachment paths
+    def _collect_response_images_with_map(self, response_text: str) -> Tuple[List[str], Dict[str, str]]:
+        # Downloads remote Markdown images into attachments and builds a URL -> local relative path map
         merged: List[str] = []
         seen: Set[str] = set()
+        url_map: Dict[str, str] = {}
 
         for rel_path in self._turn_collected_image_paths:
             clean_p: str = str(rel_path or "").strip()
@@ -714,15 +849,23 @@ class CenterPaneTranscriptMixin:
                 break
             if target.lower().startswith(("http://", "https://")):
                 downloaded_rel: Optional[str] = download_remote_image_to_attachments(target, timeout=10.0)
-                if downloaded_rel and downloaded_rel not in seen:
-                    seen.add(downloaded_rel)
-                    merged.append(downloaded_rel)
+                if downloaded_rel:
+                    url_map[target] = downloaded_rel
+                    if downloaded_rel not in seen:
+                        seen.add(downloaded_rel)
+                        merged.append(downloaded_rel)
             else:
                 resolved_local: Path = resolve_ethorax_path(target)
-                if resolved_local.is_file() and target not in seen:
-                    seen.add(target)
-                    merged.append(target)
+                if resolved_local.is_file():
+                    if target not in seen:
+                        seen.add(target)
+                        merged.append(target)
 
+        return merged, url_map
+
+    def _collect_response_images(self, response_text: str) -> List[str]:
+        # Merges tool-downloaded web images and any Markdown image links into Ethorax-relative attachment paths
+        merged, _ = self._collect_response_images_with_map(response_text)
         return merged
 
     def _clear_streaming_bubble(self) -> None:
@@ -770,6 +913,7 @@ class CenterPaneTranscriptMixin:
             md_bubble: MarkdownBubbleView = MarkdownBubbleView(
                 self._streaming_text_buffer,
                 max_width=self._compute_assistant_bubble_max_width(),
+                on_image_clicked=self._open_image_preview,
             )
             msg_vbox.addWidget(md_bubble)
             row_layout.addWidget(msg_wrapper)

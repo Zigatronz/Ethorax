@@ -29,7 +29,7 @@ from core.ui.settings.dialogs import (
     MeshPairingDialog,
     TaskEditorDialog,
 )
-from core.ui.widgets import ModernToggleSwitch, clear_layout
+from core.ui.widgets.controls import ModernToggleSwitch, clear_layout
 
 
 class SettingsDialogControllerMixin:
@@ -471,7 +471,8 @@ class SettingsDialogControllerMixin:
         self._refresh_mesh_lists()
 
     def _trigger_mesh_lan_scan(self) -> None:
-        from core.mesh import MeshScanWorker, mesh_manager
+        from core.mesh.manager import mesh_manager
+        from core.mesh.workers import MeshScanWorker
 
         self.btn_scan_lan.setEnabled(False)
         self.lbl_mesh_scan_status.setText("Scanning RFC1918 LAN & Tailscale ports 11435–11438...")
@@ -486,7 +487,7 @@ class SettingsDialogControllerMixin:
         self._refresh_mesh_lists()
 
     def _refresh_mesh_lists(self) -> None:
-        from core.mesh import mesh_manager
+        from core.mesh.manager import mesh_manager
 
         clear_layout(self.mesh_disc_layout)
         discovered: List[Dict[str, Any]] = mesh_manager.get_discovered_nodes()
@@ -592,7 +593,7 @@ class SettingsDialogControllerMixin:
         self.mesh_paired_layout.addStretch()
 
     def _rename_mesh_peer(self, node_id: str, current_name: str) -> None:
-        from core.mesh import mesh_manager
+        from core.mesh.manager import mesh_manager
 
         new_name, ok = QInputDialog.getText(self, "Rename Mesh Peer", "Display name:", text=current_name)
         if ok and new_name.strip():
@@ -600,7 +601,7 @@ class SettingsDialogControllerMixin:
             self._refresh_mesh_lists()
 
     def _ping_mesh_peer(self, node_id: str, display_name: str) -> None:
-        from core.mesh import mesh_manager
+        from core.mesh.manager import mesh_manager
         from core.mesh.workers import MeshPingWorker
 
         if hasattr(self, "lbl_mesh_scan_status"):
@@ -631,7 +632,7 @@ class SettingsDialogControllerMixin:
         self._refresh_mesh_lists()
 
     def _remove_mesh_peer(self, node_id: str) -> None:
-        from core.mesh import mesh_manager
+        from core.mesh.manager import mesh_manager
 
         mesh_manager.remove_peer(node_id)
         self._refresh_mesh_lists()
@@ -661,11 +662,15 @@ class SettingsDialogControllerMixin:
             self.tasks_table.setItem(
                 row_idx, 3, QTableWidgetItem(str(task.get("process", {}).get("mode", "direct")).upper())
             )
-            is_watch_active: bool = (
-                bool(task.get("enabled", True))
-                and str(task.get("schedule", {}).get("type", "")).lower() == "watch"
-            )
-            next_run_lbl: str = "Watching" if is_watch_active else str(task.get("next_run", "") or "—")
+            sched_type_str: str = str(task.get("schedule", {}).get("type", "")).lower()
+            is_watch_active: bool = bool(task.get("enabled", True)) and sched_type_str == "watch"
+            is_process_active: bool = bool(task.get("enabled", True)) and sched_type_str == "process"
+            if is_watch_active:
+                next_run_lbl: str = "Watching"
+            elif is_process_active:
+                next_run_lbl = "Watching Processes"
+            else:
+                next_run_lbl = str(task.get("next_run", "") or "—")
             self.tasks_table.setItem(row_idx, 4, QTableWidgetItem(next_run_lbl))
 
             toggle_wrap: QWidget = QWidget()
@@ -684,18 +689,55 @@ class SettingsDialogControllerMixin:
         from core.tasks import task_engine
 
         dlg: TaskEditorDialog = TaskEditorDialog(parent=self)
-        if dlg.exec() == QDialog.DialogCode.Accepted and dlg.result_payload is not None:
-            p = dlg.result_payload
-            task_engine.create_task(
-                name=p["name"],
-                schedule=p["schedule"],
-                process=p["process"],
-                condition=p["condition"],
-                fire_policy=p["fire_policy"],
-                auto_disable_on_fire=p["auto_disable_on_fire"],
-                enabled=p["enabled"],
+        if dlg.exec() != QDialog.DialogCode.Accepted or dlg.result_payload is None:
+            return
+
+        payload = dlg.result_payload
+
+        try:
+            result = task_engine.create_task(
+                name=payload["name"],
+                schedule=payload["schedule"],
+                process=payload["process"],
+                condition=payload["condition"],
+                fire_policy=payload["fire_policy"],
+                auto_disable_on_fire=payload["auto_disable_on_fire"],
+                enabled=payload["enabled"],
             )
-            self._refresh_tasks_list()
+        except Exception as exc:
+            logger.exception("[SettingsTasks] Unexpected task creation failure.")
+            notification_manager.notify(
+                "Task Creation Failed",
+                f"Could not save task '{payload.get('name', '')}': {exc}",
+                level="error",
+            )
+            return
+
+        if result.get("status") != "success":
+            message = str(result.get("message", "Unknown task creation error."))
+            logger.warning(
+                f"[SettingsTasks] Task creation rejected "
+                f"(name='{payload.get('name', '')}'): {message}"
+            )
+            notification_manager.notify(
+                "Task Creation Failed",
+                message,
+                level="error",
+            )
+            return
+
+        task = result.get("task", {})
+        logger.info(
+            f"[SettingsTasks] Created task "
+            f"'{task.get('name', payload.get('name', ''))}' "
+            f"({task.get('id', '<unknown>')})."
+        )
+        notification_manager.notify(
+            "Task Created",
+            str(result.get("schedule_summary", "Task saved successfully.")),
+            level="notify",
+        )
+        self._refresh_tasks_list()
 
     def _on_edit_task_row(self, row: int) -> None:
         # Opens TaskEditorDialog directly when user double-clicks a table row
@@ -709,15 +751,66 @@ class SettingsDialogControllerMixin:
 
         tid: str = self._get_selected_task_id()
         if not tid:
-            notification_manager.notify("Select a Task", "Click a task row first to edit it.", level="warning")
+            notification_manager.notify(
+                "Select a Task",
+                "Click a task row first to edit it.",
+                level="warning",
+            )
             return
+
         existing = task_engine.get_task(tid)
         if existing is None:
-            return
-        dlg: TaskEditorDialog = TaskEditorDialog(existing_task=existing, parent=self)
-        if dlg.exec() == QDialog.DialogCode.Accepted and dlg.result_payload is not None:
-            task_engine.update_task(tid, dlg.result_payload)
+            logger.warning(
+                f"[SettingsTasks] Cannot edit task '{tid}': task was not found."
+            )
+            notification_manager.notify(
+                "Task Not Found",
+                f"Task '{tid}' could not be found.",
+                level="warning",
+            )
             self._refresh_tasks_list()
+            return
+
+        dlg: TaskEditorDialog = TaskEditorDialog(
+            existing_task=existing,
+            parent=self,
+        )
+        if dlg.exec() != QDialog.DialogCode.Accepted or dlg.result_payload is None:
+            return
+
+        try:
+            result = task_engine.update_task(tid, dlg.result_payload)
+        except Exception as exc:
+            logger.exception(
+                f"[SettingsTasks] Unexpected update failure for task '{tid}'."
+            )
+            notification_manager.notify(
+                "Task Update Failed",
+                f"Could not save changes to task '{tid}': {exc}",
+                level="error",
+            )
+            return
+
+        if result.get("status") != "success":
+            message = str(result.get("message", "Unknown task update error."))
+            logger.warning(
+                f"[SettingsTasks] Task update rejected "
+                f"(id='{tid}'): {message}"
+            )
+            notification_manager.notify(
+                "Task Update Failed",
+                message,
+                level="error",
+            )
+            return
+
+        logger.info(f"[SettingsTasks] Updated task '{tid}'.")
+        notification_manager.notify(
+            "Task Updated",
+            str(result.get("schedule_summary", "Task updated successfully.")),
+            level="notify",
+        )
+        self._refresh_tasks_list()
 
     def _on_run_selected_task_now(self) -> None:
         from core.tasks import task_engine
@@ -738,15 +831,62 @@ class SettingsDialogControllerMixin:
 
         tid: str = self._get_selected_task_id()
         if not tid:
+            notification_manager.notify(
+                "Select a Task",
+                "Click a task row first to delete it.",
+                level="warning",
+            )
             return
-        task_engine.delete_task(tid)
+
+        try:
+            result = task_engine.delete_task(tid)
+        except Exception as exc:
+            logger.exception(
+                f"[SettingsTasks] Unexpected deletion failure for task '{tid}'."
+            )
+            notification_manager.notify(
+                "Task Deletion Failed",
+                f"Could not delete task '{tid}': {exc}",
+                level="error",
+            )
+            return
+
+        if result.get("status") != "success":
+            message = str(result.get("message", "Unknown task deletion error."))
+            logger.warning(
+                f"[SettingsTasks] Task deletion rejected "
+                f"(id='{tid}'): {message}"
+            )
+            notification_manager.notify(
+                "Task Deletion Failed",
+                message,
+                level="error",
+            )
+            return
+
+        logger.info(f"[SettingsTasks] Deleted task '{tid}'.")
+        notification_manager.notify(
+            "Task Deleted",
+            f"Task '{tid}' was deleted successfully.",
+            level="notify",
+        )
         self._refresh_tasks_list()
+
+    def _on_resume_suspended_processes(self) -> None:
+        from core.tools.process_tools import resume_process_tool
+
+        res = resume_process_tool({})
+        notification_manager.notify(
+            title="Process Recovery",
+            message=str(res.get("message", "Checked suspended processes.")),
+            level="notify" if res.get("status") == "success" else "warning",
+        )
 
     def _get_selected_memory_id(self) -> str:
         row: int = self.memory_table.currentRow()
         if row < 0:
             return ""
-        item = self.memory_table.item(row, 0)
+        item = self.memory_table.item(row, 1)
         return str(item.data(Qt.ItemDataRole.UserRole) or "") if item is not None else ""
 
     @staticmethod
@@ -791,29 +931,41 @@ class SettingsDialogControllerMixin:
             self._memory_sort_desc = not self._memory_sort_desc
         else:
             self._memory_sort_col = col_idx
-            # Default descending for Last Access / Access Count, ascending for text columns
-            self._memory_sort_desc = col_idx in (2, 3)
+            # Default descending for Last Access / Access Count, ascending for text/status columns
+            self._memory_sort_desc = col_idx in (3, 4)
         self._refresh_memories_list()
 
     def _refresh_memories_list(self) -> None:
         if not hasattr(self, "memory_table"):
             return
         from core.memory import memory_engine
+        from core.memory_engine.store import normalize_memory_status
+        from core.ui.widgets.controls import ThreeWayMemoryStatusSwitch
+        
 
         query: str = self.edit_memory_search.text().strip() if hasattr(self, "edit_memory_search") else ""
         records: List[Dict[str, Any]] = (
-            memory_engine.search_memory(query, limit=50)
+            memory_engine.search_memory(query, limit=50, include_disabled=True)
             if query
             else memory_engine.list_all_memories()
         )
 
+        status_rank: Dict[str, int] = {
+            "disabled": 0,
+            "enabled": 1,
+            "all_time": 2,
+        }
+
         def _sort_key(rec: Dict[str, Any]) -> Any:
             col = self._memory_sort_col
             if col == 0:
-                return str(rec.get("summary", "")).lower()
+                st_norm = normalize_memory_status(rec.get("status"), "enabled")
+                return status_rank.get(st_norm, 1)
             if col == 1:
+                return str(rec.get("summary", "")).lower()
+            if col == 2:
                 return ", ".join(rec.get("tags", [])).lower()
-            if col == 3:
+            if col == 4:
                 return int(rec.get("access_count", 0) or 0)
             raw_ts = str(rec.get("last_accessed") or rec.get("updated_at") or "")
             return self._parse_memory_timestamp(raw_ts)
@@ -833,18 +985,29 @@ class SettingsDialogControllerMixin:
         for row_idx, rec in enumerate(records):
             self.memory_table.insertRow(row_idx)
             mid: str = str(rec.get("id", ""))
+
+            st_val: str = normalize_memory_status(rec.get("status"), "enabled")
+            switch_widget: ThreeWayMemoryStatusSwitch = ThreeWayMemoryStatusSwitch(st_val)
+            switch_widget.status_changed.connect(
+                lambda new_status, memory_id=mid: memory_engine.set_memory_status(memory_id, new_status)
+            )
+            self.memory_table.setCellWidget(row_idx, 0, switch_widget)
+
             sum_item: QTableWidgetItem = QTableWidgetItem(str(rec.get("summary", "")))
             sum_item.setData(Qt.ItemDataRole.UserRole, mid)
             sum_item.setToolTip(str(rec.get("content", "")))
-            self.memory_table.setItem(row_idx, 0, sum_item)
-            self.memory_table.setItem(row_idx, 1, QTableWidgetItem(", ".join(rec.get("tags", [])) or "—"))
+            self.memory_table.setItem(row_idx, 1, sum_item)
+
+            self.memory_table.setItem(row_idx, 2, QTableWidgetItem(", ".join(rec.get("tags", [])) or "—"))
+
             raw_access: str = str(rec.get("last_accessed") or rec.get("updated_at") or "")
             access_item: QTableWidgetItem = QTableWidgetItem(self._format_relative_duration(raw_access))
             if raw_access:
                 access_item.setToolTip(raw_access)
-            self.memory_table.setItem(row_idx, 2, access_item)
-            self.memory_table.setItem(row_idx, 3, QTableWidgetItem(str(int(rec.get("access_count", 0) or 0))))
-            self.memory_table.setRowHeight(row_idx, 34)
+            self.memory_table.setItem(row_idx, 3, access_item)
+
+            self.memory_table.setItem(row_idx, 4, QTableWidgetItem(str(int(rec.get("access_count", 0) or 0))))
+            self.memory_table.setRowHeight(row_idx, 38)
 
     def _on_add_memory(self) -> None:
         from core.memory import memory_engine
@@ -908,7 +1071,7 @@ class SettingsDialogControllerMixin:
     def _on_memory_optimization_finished(self, result: Dict[str, Any]) -> None:
         if hasattr(self, "btn_opt_mem"):
             self.btn_opt_mem.setEnabled(True)
-            self.btn_opt_mem.setText("Optimize && Deduplicate Now")
+            self.btn_opt_mem.setText("Optimize")
         self._refresh_memories_list()
         notification_manager.notify(
             title="Memory Optimization",

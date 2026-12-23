@@ -8,14 +8,13 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 from core.logger import logger
 from core.mesh.crypto import (
     CRYPTO_AVAILABLE,
-    InvalidTag,
     decrypt_aes_gcm,
     encrypt_aes_gcm,
 )
 from core.mesh.network import http_post_json
 
 
-class MeshRpcMixin:
+class MeshRpcMixin():
     # Encrypted runtime RPC transport, action dispatcher, and remote chat/SLM execution mixin
 
     def _http_post_json(self, url: str, payload: Dict[str, Any], timeout: float = 10.0) -> Dict[str, Any]:
@@ -114,7 +113,7 @@ class MeshRpcMixin:
                 packet_b64=packet_b64,
                 associated_data=sender_id.encode("utf-8"),
             )
-        except (InvalidTag, Exception):
+        except Exception:
             return 401, {"error": "AES-GCM decryption or authentication failed."}
 
         # Replay attack protection (+/-30s window)
@@ -253,7 +252,7 @@ class MeshRpcMixin:
         if action == "remote_chat":
             prompt_text = str(payload.get("prompt", "")).strip()
             session_id = str(payload.get("session_id", "")).strip()
-            result = self._run_remote_chat_sync(prompt_text, session_id)
+            result = self._run_remote_chat_sync(prompt_text, session_id, options_payload=payload)
             self.remote_sessions_changed.emit()  # type: ignore[attr-defined]
             return result
 
@@ -288,9 +287,10 @@ class MeshRpcMixin:
             "keep_alive": "10m",
             "options": {"temperature": 0.0, "num_predict": 128},
         }
+        filter_timeout: float = min(120.0, max(30.0, float(settings.get("mesh_rpc_timeout_sec", 600) or 600)))
         matched: List[str] = []
         try:
-            resp = self._http_post_json(endpoint, request_body, timeout=15.0)
+            resp = self._http_post_json(endpoint, request_body, timeout=filter_timeout)
             raw_text: str = str(resp.get("response", "")).strip()
             match = re.search(r"\[.*?\]", raw_text, re.DOTALL)
             if match:
@@ -306,29 +306,47 @@ class MeshRpcMixin:
                 matched.append(kw)
         return matched
 
-    def _run_remote_chat_sync(self, prompt_text: str, session_id: str) -> Dict[str, Any]:
-        # Executes a full multi-step chat turn on this machine for an authenticated remote controller
+    def _run_remote_chat_sync(
+        self,
+        prompt_text: str,
+        session_id: str,
+        options_payload: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        # Executes a chat turn on this peer for an authenticated remote controller, tolerating slow CPU/RAM peers
         from core.chat import (
             _extract_text_tool_calls,
             _normalize_single_tool_call,
             _normalize_tool_arguments,
             build_default_system_prompt,
             chat_session_manager,
+            fix_mermaid_blocks,
+            read_code_attachment_text,
+            save_chat_code_bytes,
+            save_chat_image_bytes,
+            save_chat_pdf_bytes,
             sync_system_message_date,
         )
+        from core.llm.context_and_health import trim_messages_to_context_budget
         from core.memory import collect_injection_for_prompt, get_all_memory_entries
+        from core.searxng import searxng_manager
         from core.settings import get_configured_main_model, load_settings
-        from core.tool_registry import ensure_save_memory_schema
+        from core.tool_registry import ensure_save_memory_schema, is_hidden_tool_enabled
         from core.toolextractor import is_ui_bound_tool, tool_extractor
 
         if not prompt_text:
             return {"status": "error", "message": "Empty prompt."}
 
+        opts: Dict[str, Any] = dict(options_payload or {})
         settings: Dict[str, Any] = load_settings()
         host: str = str(settings.get("ollama_host", "127.0.0.1"))
         port: int = int(settings.get("ollama_port", 11434))
         main_model: str = get_configured_main_model(settings)
         allowed_tools: List[str] = list(settings.get("mesh_allowed_tools", []))
+        rpc_timeout: float = max(60.0, float(settings.get("mesh_rpc_timeout_sec", 600) or 600))
+        remote_effort: str = str(opts.get("thinking_effort", "low") or "low").strip().lower()
+        want_think: bool = remote_effort != "off"
+        want_web_search: bool = bool(opts.get("web_search", False))
+        remote_workspace_dir: str = str(opts.get("workspace_dir", "") or "").strip()
 
         session_data: Optional[Dict[str, Any]] = (
             chat_session_manager.load_session(session_id) if session_id else None
@@ -338,6 +356,29 @@ class MeshRpcMixin:
 
         if len(session_data.get("messages", [])) <= 1:
             session_data["title"] = prompt_text[:28] + ("..." if len(prompt_text) > 28 else "")
+
+        saved_images: List[str] = []
+        saved_pdfs: List[str] = []
+        saved_codes: List[str] = []
+        for att in list(opts.get("attachments", []) or []):
+            if not isinstance(att, dict):
+                continue
+            kind: str = str(att.get("kind", "")).strip().lower()
+            label: str = str(att.get("label", "attachment")).strip()
+            b64_data: str = str(att.get("data_b64", "")).strip()
+            if not b64_data:
+                continue
+            try:
+                raw_bytes: bytes = base64.b64decode(b64_data.encode("ascii"))
+            except Exception:
+                continue
+            if kind == "image" and raw_bytes:
+                ext_val: str = str(att.get("ext", "png") or "png")
+                saved_images.append(save_chat_image_bytes(raw_bytes, ext=ext_val))
+            elif kind == "pdf" and raw_bytes:
+                saved_pdfs.append(save_chat_pdf_bytes(raw_bytes, original_name=label or "document.pdf"))
+            elif kind == "code":
+                saved_codes.append(save_chat_code_bytes(raw_bytes, original_name=label or "snippet.txt"))
 
         prev_injected: Dict[str, str] = dict(session_data.get("injected_memories") or {})
         mem_pack: Dict[str, Any] = collect_injection_for_prompt(
@@ -356,12 +397,70 @@ class MeshRpcMixin:
                 }
             )
 
+        user_record: Dict[str, Any] = {"role": "user", "content": prompt_text}
+        if saved_images:
+            user_record["image_paths"] = saved_images
+        if saved_pdfs:
+            user_record["pdf_paths"] = saved_pdfs
+        if saved_codes:
+            user_record["code_paths"] = saved_codes
+
         session_data["model"] = main_model
-        session_data["messages"].append({"role": "user", "content": prompt_text})
+        session_data["messages"].append(user_record)
         chat_session_manager.save_session(session_data)
+
+        if remote_workspace_dir:
+            from core.workspace.worker import WorkspaceAgentWorker
+
+            ws_holder: Dict[str, Any] = {"status": "FAILED", "report": "", "meta": {}}
+            ws_worker = WorkspaceAgentWorker(
+                workspace_dir=remote_workspace_dir,
+                requirement_prompt=prompt_text,
+                host=host,
+                port=port,
+                model_name=main_model,
+            )
+
+            def _capture_ws(status_val: str, rep_val: str, meta_val: Dict[str, Any]) -> None:
+                ws_holder["status"] = status_val
+                ws_holder["report"] = rep_val
+                ws_holder["meta"] = dict(meta_val or {})
+
+            ws_worker.workspace_completed.connect(_capture_ws)
+            ws_worker.run()
+            ws_report: str = fix_mermaid_blocks(str(ws_holder.get("report", "")).strip() or "Workspace RAD finished.")
+            session_data["messages"].append({
+                "role": "assistant",
+                "model": f"{main_model} · Workspace",
+                "content": ws_report,
+            })
+            chat_session_manager.save_session(session_data)
+            return {
+                "status": "success",
+                "model": f"{main_model} · Workspace",
+                "reply": ws_report,
+                "matched_tools": [],
+                "memories": get_all_memory_entries(),
+                "session": session_data,
+                "sessions": chat_session_manager.list_sessions(),
+            }
 
         summaries: List[Dict[str, str]] = tool_extractor.get_tool_summaries()
         candidate_names: List[str] = self._run_remote_slm_filter_sync(prompt_text, summaries)
+        if saved_images:
+            if "analyze_image" not in candidate_names:
+                candidate_names.append("analyze_image")
+        else:
+            candidate_names = [t for t in candidate_names if t != "analyze_image"]
+        if saved_pdfs:
+            if "read_pdf" not in candidate_names:
+                candidate_names.append("read_pdf")
+        else:
+            candidate_names = [t for t in candidate_names if t != "read_pdf"]
+        if want_web_search and searxng_manager.is_available():
+            for ws_t in ("web_search", "fetch_webpage"):
+                if ws_t not in candidate_names:
+                    candidate_names.append(ws_t)
         if allowed_tools and "*" not in allowed_tools:
             candidate_names = [t for t in candidate_names if t in allowed_tools]
 
@@ -369,43 +468,60 @@ class MeshRpcMixin:
         endpoint: str = f"http://{host}:{port}/api/chat"
         final_reply: str = ""
 
+        save_mem_enabled: bool = is_hidden_tool_enabled("save_memory", settings)
         pending_remote_saved_memories: List[Dict[str, Any]] = []
         for _step in range(4):
             remaining: List[str] = [t for t in candidate_names if t not in executed_tools]
-            schemas: List[Dict[str, Any]] = ensure_save_memory_schema(
-                tool_extractor.filter_schemas_by_names(remaining)
+            raw_schemas: List[Dict[str, Any]] = tool_extractor.filter_schemas_by_names(remaining)
+            schemas: List[Dict[str, Any]] = (
+                ensure_save_memory_schema(raw_schemas) if save_mem_enabled else raw_schemas
             )
 
             clean_msgs: List[Dict[str, Any]] = []
             has_sys: bool = False
             for m in session_data["messages"]:
                 role_str: str = str(m.get("role", "user"))
-                if role_str in ("memory_injection", "memory_saved"):
+                if role_str in ("memory_injection", "memory_saved", "clarification_form"):
                     continue
                 content_val: str = str(m.get("content", ""))
                 if role_str == "system":
                     has_sys = True
                     content_val = sync_system_message_date(content_val)
+                elif role_str == "user":
+                    extra_blocks: List[str] = []
+                    for c_path in list(m.get("code_paths") or []):
+                        code_txt, lang_tag, fname = read_code_attachment_text(str(c_path))
+                        if code_txt:
+                            extra_blocks.append(f"Attached File `{fname}`:\n```{lang_tag}\n{code_txt}\n```")
+                    for img_p in list(m.get("image_paths") or []):
+                        extra_blocks.append(f"[Attached Image: {img_p}]")
+                    for pdf_p in list(m.get("pdf_paths") or []):
+                        extra_blocks.append(f"[Attached PDF: {pdf_p}]")
+                    if extra_blocks:
+                        content_val = f"{content_val.rstrip()}\n\n" + "\n\n".join(extra_blocks)
                 entry: Dict[str, Any] = {"role": role_str, "content": content_val}
                 if role_str == "assistant" and m.get("tool_calls"):
                     entry["tool_calls"] = m["tool_calls"]
                 clean_msgs.append(entry)
             if not has_sys:
                 clean_msgs.insert(0, {"role": "system", "content": build_default_system_prompt()})
-            clean_msgs[0]["content"] = (
-                f"{clean_msgs[0]['content']}\n"
-                "Memory Tool Rule: Whenever the user states a durable personal fact, preference, or asks you to remember something, "
-                "call 'save_memory' with third-person 'summary' (under 90 chars starting with 'User'), 'content', and 'tags', "
-                "and reply warmly in natural second-person conversation."
-            )
+            if save_mem_enabled:
+                clean_msgs[0]["content"] = (
+                    f"{clean_msgs[0]['content']}\n"
+                    "Memory Tool Rule: Whenever the user states a durable personal fact, preference, or asks you to remember something, "
+                    "call 'save_memory' with third-person 'summary' (under 90 chars starting with 'User'), 'content', and 'tags', "
+                    "and reply warmly in natural second-person conversation."
+                )
             if remote_injected_block:
                 clean_msgs.append({"role": "system", "content": remote_injected_block})
 
+            trimmed_msgs, _est_tok = trim_messages_to_context_budget(clean_msgs, schemas, max_ctx=4096)
+
             req_payload: Dict[str, Any] = {
                 "model": main_model,
-                "messages": clean_msgs,
+                "messages": trimmed_msgs,
                 "stream": False,
-                "think": False,
+                "think": want_think,
                 "keep_alive": "10m",
                 "options": {"temperature": 0.2, "num_ctx": 4096},
             }
@@ -414,11 +530,11 @@ class MeshRpcMixin:
 
             try:
                 try:
-                    resp = self._http_post_json(endpoint, req_payload, timeout=90.0)
+                    resp = self._http_post_json(endpoint, req_payload, timeout=rpc_timeout)
                 except urllib.error.HTTPError as http_err:
                     if http_err.code == 400 and "think" in req_payload:
                         req_payload.pop("think", None)
-                        resp = self._http_post_json(endpoint, req_payload, timeout=90.0)
+                        resp = self._http_post_json(endpoint, req_payload, timeout=rpc_timeout)
                     else:
                         raise
             except Exception as exc:
@@ -492,7 +608,7 @@ class MeshRpcMixin:
             content: str = str(msg_obj.get("content", "")).strip()
             if "<think>" in content and "</think>" in content:
                 content = content[content.rfind("</think>") + len("</think>"):].strip()
-            final_reply = content
+            final_reply = fix_mermaid_blocks(content)
             session_data["messages"].append({
                 "role": "assistant",
                 "model": main_model,

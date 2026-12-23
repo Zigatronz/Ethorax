@@ -33,35 +33,47 @@ def encode_image_path_to_base64(path_str: str) -> Optional[str]:
 
 
 def _extract_ocr_text_from_image(img_path: Path) -> str:
-    # Fast local OCR extractor (RapidOCR -> PyTesseract -> graceful empty fallback) so text in images is never missed
+    # Extracts image text using RapidOCR, then PyTesseract as fallback.
     try:
         from rapidocr_onnxruntime import RapidOCR
 
         engine = RapidOCR()
         result, _ = engine(str(img_path))
+
         if isinstance(result, list) and result:
             lines: List[str] = [
                 str(row[1]).strip()
                 for row in result
-                if isinstance(row, (list, tuple)) and len(row) >= 2 and str(row[1]).strip()
+                if isinstance(row, (list, tuple))
+                and len(row) >= 2
+                and str(row[1]).strip()
             ]
+
             joined: str = "\n".join(lines).strip()
             if joined:
                 return joined[:2500]
-    except Exception:
-        pass
+
+    except ImportError:
+        logger.debug("RapidOCR unavailable; falling back to PyTesseract.")
+    except Exception as exc:
+        logger.warning(f"RapidOCR failed: {exc}")
 
     try:
         import pytesseract
         from PIL import Image
 
         with Image.open(img_path) as pil_img:
-            raw_ocr: str = str(pytesseract.image_to_string(pil_img) or "").strip()
+            raw_ocr: str = str(
+                pytesseract.image_to_string(pil_img) or ""
+            ).strip()
+
         cleaned_ocr: str = re.sub(r"\n{3,}", "\n\n", raw_ocr).strip()
+
         if cleaned_ocr:
             return cleaned_ocr[:2500]
-    except Exception:
-        pass
+
+    except Exception as exc:
+        logger.warning(f"PyTesseract OCR failed: {exc}")
 
     return ""
 

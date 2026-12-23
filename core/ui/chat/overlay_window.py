@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 )
 from core.chat import (
     OllamaChatWorker,
+    ThinkingEffortWorker,
     chat_session_manager,
     warm_up_both_models,
 )
@@ -31,7 +32,8 @@ from core.create_extension import CreateExtensionDialog
 from core.deep_research import DeepResearchWorker
 from core.logger import logger
 from core.memory import MemoryExtractWorker
-from core.mesh import MeshRpcWorker, mesh_manager
+from core.mesh.workers import MeshRpcWorker
+from core.mesh.manager import mesh_manager
 from core.notification import (
     get_cursor_screen,
     load_ethorax_icon,
@@ -49,25 +51,22 @@ from core.settings import (
 from core.theme import build_scrollbar_qss, color_with_alpha, get_colors
 from core.tool_registry import tool_registry
 from core.toolextractor import SLMFilterWorker, ToolPruneWorker, tool_extractor
-from core.ui.chat.center_pane import (
-    CenterPaneHeaderMixin,
-    CenterPaneTranscriptMixin,
-    CenterPaneTurnControllerMixin,
-)
+from core.ui.chat.center_pane.header import CenterPaneHeaderMixin
+from core.ui.chat.center_pane.transcript import CenterPaneTranscriptMixin
+from core.ui.chat.center_pane.turn_controller.composition import CenterPaneTurnControllerMixin
 from core.ui.chat.clarification_form import ClarificationFormCard
 from core.ui.chat.input_bar import ActiveToolsBar
-from core.ui.chat.left_pane import LeftPaneSessionsMixin
+from core.ui.chat.left_pane.sessions import LeftPaneSessionsMixin
 from core.ui.chat.media_preview import ClickableImageLabel
-from core.ui.chat.right_pane import (
-    RightPaneCandidatesMixin,
-    RightPaneMeshMixin,
-)
+from core.ui.chat.right_pane.candidates_panel import RightPaneCandidatesMixin
+from core.ui.chat.right_pane.mesh_panel import RightPaneMeshMixin
 from core.ui.chat.steps_card import AIStepsCard
-from core.ui.widgets import (
-    CollapsibleMessageCard,
-    MarkdownBubbleView,
-    style_combobox_popup,
-)
+from core.ui.widgets.code_block import CodeBlockWidget
+from core.ui.widgets.controls import style_combobox_popup
+from core.ui.widgets.markdown_bubble import MarkdownBubbleView
+from core.ui.widgets.mermaid import MermaidDiagramWidget
+from core.ui.widgets.message_card import CollapsibleMessageCard
+from core.workspace.worker import WorkspaceAgentWorker
 
 
 # Base directory for loading brand assets
@@ -109,6 +108,8 @@ class ChatOverlayWindow(
         self._current_slm_worker: Optional[SLMFilterWorker] = None
         self._current_chat_worker: Optional[OllamaChatWorker] = None
         self._current_research_worker: Optional[DeepResearchWorker] = None
+        self._current_thinking_worker: Optional[ThinkingEffortWorker] = None
+        self._current_workspace_worker: Optional[WorkspaceAgentWorker] = None
         # Pool of active QThreads to prevent premature C++ QThread destruction
         self._running_workers: Set[QThread] = set()
         self._candidate_tool_names: List[str] = []
@@ -139,8 +140,13 @@ class ChatOverlayWindow(
         self._pending_user_msg_index: Optional[int] = None
         self._pending_images: List[Dict[str, Any]] = []
         self._pending_pdfs: List[Dict[str, Any]] = []
+        self._pending_code_files: List[Dict[str, Any]] = []
         self._deep_research_mode: bool = False
         self._web_search_mode: bool = False
+        self._workspace_mode: bool = False
+        self._workspace_dir: str = ""
+        init_effort: str = str(load_settings().get("thinking_effort_default", "low") or "low").strip().lower()
+        self._thinking_effort: str = init_effort if init_effort in ("off", "low", "medium", "high", "xhigh") else "low"
         self._turn_start_ts: float = 0.0
         self._last_prompt_tokens: int = 0
         self._last_max_ctx: int = 0
@@ -242,6 +248,10 @@ class ChatOverlayWindow(
                 self._current_chat_worker = None
             if self._current_research_worker is worker:
                 self._current_research_worker = None
+            if self._current_thinking_worker is worker:
+                self._current_thinking_worker = None
+            if self._current_workspace_worker is worker:
+                self._current_workspace_worker = None
             if self._current_prune_worker is worker:
                 self._current_prune_worker = None
             if self._current_mem_extract_worker is worker:
@@ -253,6 +263,36 @@ class ChatOverlayWindow(
                 logger.debug("Worker C++ object was already deleted during cleanup.")
 
         worker.finished.connect(_cleanup)
+
+    def stop_all_running_workers(self, timeout_ms: int = 2000) -> None:
+        # Stops active generation and waits briefly for tracked QThreads to finish before teardown
+        if getattr(self, "_is_processing", False) and hasattr(self, "_on_stop_generation"):
+            try:
+                self._on_stop_generation()
+            except Exception as exc:
+                logger.debug(f"Error while stopping generation during cleanup: {exc}")
+
+        live_workers: List[QThread] = []
+        for w in list(getattr(self, "_running_workers", set())):
+            try:
+                if w is not None and w.isRunning():
+                    abort_fn = getattr(w, "abort", None)
+                    if callable(abort_fn):
+                        try:
+                            abort_fn()
+                        except Exception:
+                            pass
+                    w.requestInterruption()
+                    live_workers.append(w)
+            except RuntimeError:
+                continue
+
+        for w in live_workers:
+            try:
+                if w.isRunning():
+                    w.wait(max(100, int(timeout_ms)))
+            except RuntimeError:
+                continue
 
     def _init_ui(self) -> None:
         # Edge-to-edge full-window container for the bordered resizable 3-pane workspace
@@ -721,6 +761,16 @@ class ChatOverlayWindow(
                 font-weight: 600;
                 font-family: monospace;
             }}
+            QLabel#codeAttachBadge {{
+                background-color: {c["accent_muted"]};
+                color: {c["accent_bright"]};
+                border: 1px solid {accent_border};
+                border-radius: 7px;
+                padding: 4px 9px;
+                font-size: 11px;
+                font-weight: 600;
+                font-family: monospace;
+            }}
             QLabel#msgDurationLabel {{
                 color: {c["text_muted"]};
                 font-size: 10px;
@@ -767,7 +817,16 @@ class ChatOverlayWindow(
         if hasattr(self, "pending_attachments_layout"):
             self._refresh_pending_attachments_bar()
 
-        for widget_cls in (MarkdownBubbleView, CollapsibleMessageCard, AIStepsCard, ActiveToolsBar, ClickableImageLabel, ClarificationFormCard):
+        for widget_cls in (
+            MarkdownBubbleView,
+            CodeBlockWidget,
+            MermaidDiagramWidget,
+            CollapsibleMessageCard,
+            AIStepsCard,
+            ActiveToolsBar,
+            ClickableImageLabel,
+            ClarificationFormCard,
+        ):
             for child in self.findChildren(widget_cls):
                 try:
                     child.refresh_theme()
@@ -911,6 +970,8 @@ class ChatOverlayWindow(
         self._apply_theme_styles()
         self.on_searxng_status_changed(searxng_manager.is_available(), searxng_manager.get_active_url())
         self._refresh_machine_dropdown()
+        if hasattr(self, "btn_send"):
+            self._set_send_button_running(self._is_processing)
         if self.isVisible():
             self._refresh_pending_attachments_bar()
 

@@ -22,6 +22,32 @@ from core.memory_engine.utils import (
     _tokenize_text,
 )
 
+VALID_MEMORY_STATUSES: Tuple[str, ...] = ("disabled", "enabled", "all_time")
+
+
+def normalize_memory_status(raw: Any, default: str = "enabled") -> str:
+    # Normalizes raw status/mode inputs into 'disabled', 'enabled' (default), or 'all_time'
+    if isinstance(raw, bool):
+        return "enabled" if raw else "disabled"
+    token: str = re.sub(r"[\s_-]+", "_", str(raw or "").strip().lower())
+    if token in ("disable", "disabled", "off", "false", "0"):
+        return "disabled"
+    if token in ("enable", "enabled", "normal", "default", "on", "true", "1"):
+        return "enabled"
+    if token in ("all_time", "alltime", "always", "pinned", "always_on", "always_enabled", "all"):
+        return "all_time"
+    return default
+
+
+def memory_status_label(status: Any) -> str:
+    # Returns human-readable label for the 3-way switch and table display
+    norm: str = normalize_memory_status(status, "enabled")
+    if norm == "disabled":
+        return "Disable"
+    if norm == "all_time":
+        return "All time"
+    return "Enable"
+
 
 class _MemoryOptimizeRunnable(QRunnable):
     # Background worker running memory consolidation off the Qt UI thread
@@ -80,10 +106,12 @@ class MemoryEngine(QObject):
                 summary: str = _clean_summary(str(data.get("summary", "")))
                 if not summary:
                     continue
+                status: str = normalize_memory_status(data.get("status"), "enabled")
                 new_index[mem_id] = {
                     "id": mem_id,
                     "summary": summary,
                     "tags": _normalize_tags(data.get("tags", [])),
+                    "status": status,
                     "created_at": str(data.get("created_at", "")),
                     "updated_at": str(data.get("updated_at", "")),
                     "last_accessed": str(data.get("last_accessed", "")),
@@ -108,6 +136,7 @@ class MemoryEngine(QObject):
             with open(path, "r", encoding="utf-8") as fh:
                 data: Dict[str, Any] = json.load(fh)
             if isinstance(data, dict):
+                data["status"] = normalize_memory_status(data.get("status"), "enabled")
                 return data
         except Exception as exc:
             logger.warning(f"[MemoryEngine] Could not load Tier-2 body for {memory_id}: {exc}")
@@ -143,11 +172,18 @@ class MemoryEngine(QObject):
         content: str,
         tags: Optional[List[str]] = None,
         allow_auto_merge: bool = True,
+        status: Optional[str] = None,
     ) -> Dict[str, Any]:
         # Saves a new memory or auto-merges into a highly similar existing Tier 1 entry
         clean_sum: str = _clean_summary(summary)
         clean_body: str = str(content or "").strip()
         clean_tags: List[str] = _normalize_tags(tags)
+        explicit_status: Optional[str] = (
+            normalize_memory_status(status, "enabled")
+            if status is not None and str(status).strip()
+            else None
+        )
+        effective_status: str = explicit_status or "enabled"
 
         if not clean_sum:
             return {"status": "error", "message": "Memory summary cannot be empty."}
@@ -185,11 +221,17 @@ class MemoryEngine(QObject):
                     merged_tags: List[str] = _normalize_tags(
                         list(existing_full.get("tags", [])) + clean_tags
                     )
+                    resolved_status: str = (
+                        explicit_status
+                        if explicit_status is not None
+                        else normalize_memory_status(existing_full.get("status"), "enabled")
+                    )
                     updated_record: Dict[str, Any] = {
                         "id": merged_target_id,
                         "summary": clean_sum,
                         "content": combined_body,
                         "tags": merged_tags,
+                        "status": resolved_status,
                         "created_at": str(existing_full.get("created_at", now_str)),
                         "updated_at": now_str,
                         "last_accessed": str(existing_full.get("last_accessed", now_str)),
@@ -200,6 +242,7 @@ class MemoryEngine(QObject):
                         "id": merged_target_id,
                         "summary": updated_record["summary"],
                         "tags": updated_record["tags"],
+                        "status": resolved_status,
                         "created_at": updated_record["created_at"],
                         "updated_at": updated_record["updated_at"],
                         "last_accessed": updated_record["last_accessed"],
@@ -221,6 +264,7 @@ class MemoryEngine(QObject):
                 "summary": clean_sum,
                 "content": clean_body,
                 "tags": clean_tags,
+                "status": effective_status,
                 "created_at": now_str,
                 "updated_at": now_str,
                 "last_accessed": now_str,
@@ -231,13 +275,14 @@ class MemoryEngine(QObject):
                 "id": mem_id,
                 "summary": clean_sum,
                 "tags": clean_tags,
+                "status": effective_status,
                 "created_at": now_str,
                 "updated_at": now_str,
                 "last_accessed": now_str,
                 "access_count": 0,
             }
 
-        logger.info(f"[MemoryEngine] Saved new memory '{mem_id}': {clean_sum}")
+        logger.info(f"[MemoryEngine] Saved new memory '{mem_id}' ({effective_status}): {clean_sum}")
         self.memories_changed.emit()
         return {
             "status": "success",
@@ -251,6 +296,7 @@ class MemoryEngine(QObject):
         summary: Optional[str] = None,
         content: Optional[str] = None,
         tags: Optional[List[str]] = None,
+        status: Optional[str] = None,
     ) -> Dict[str, Any]:
         # Updates an existing memory entry atomically and refreshes the RAM Tier 1 index
         clean_id: str = str(memory_id or "").strip()
@@ -277,6 +323,11 @@ class MemoryEngine(QObject):
                 if tags is not None
                 else _normalize_tags(existing.get("tags", []))
             )
+            new_status: str = (
+                normalize_memory_status(status, "enabled")
+                if status is not None and str(status).strip()
+                else normalize_memory_status(existing.get("status"), "enabled")
+            )
             now_str: str = _now_iso()
 
             updated: Dict[str, Any] = {
@@ -284,6 +335,7 @@ class MemoryEngine(QObject):
                 "summary": new_summary,
                 "content": new_content,
                 "tags": new_tags,
+                "status": new_status,
                 "created_at": str(existing.get("created_at", now_str)),
                 "updated_at": now_str,
                 "last_accessed": str(existing.get("last_accessed", now_str)),
@@ -294,18 +346,23 @@ class MemoryEngine(QObject):
                 "id": clean_id,
                 "summary": new_summary,
                 "tags": new_tags,
+                "status": new_status,
                 "created_at": updated["created_at"],
                 "updated_at": now_str,
                 "last_accessed": updated["last_accessed"],
                 "access_count": updated["access_count"],
             }
 
-        logger.info(f"[MemoryEngine] Updated memory '{clean_id}': {new_summary}")
+        logger.info(f"[MemoryEngine] Updated memory '{clean_id}' ({new_status}): {new_summary}")
         self.memories_changed.emit()
         return {
             "status": "success",
             "memory": updated,
         }
+
+    def set_memory_status(self, memory_id: str, status: str) -> Dict[str, Any]:
+        # Updates only the status ('disabled', 'enabled', 'all_time') of an existing memory
+        return self.update_memory(memory_id=memory_id, status=status)
 
     def delete_memory(self, memory_id: str) -> Dict[str, Any]:
         # Deletes a memory file from disk and evicts it from the Tier 1 RAM index
@@ -362,15 +419,35 @@ class MemoryEngine(QObject):
         full_match: bool = matched_tokens == total and total > 0
         return full_match, weighted_score, coverage
 
+    def get_all_time_memories(self) -> List[Dict[str, Any]]:
+        # Returns full records for all memories configured as 'all_time'
+        with self._lock:
+            all_time_ids: List[str] = [
+                mid
+                for mid, meta in self._index.items()
+                if normalize_memory_status(meta.get("status"), "enabled") == "all_time"
+            ]
+        records: List[Dict[str, Any]] = []
+        for mid in all_time_ids:
+            rec: Optional[Dict[str, Any]] = self.get_memory(mid)
+            if rec is not None:
+                records.append(rec)
+        records.sort(key=lambda item: str(item.get("updated_at", "")), reverse=True)
+        return records
+
     def prefilter_candidates(
         self,
         query: str,
         limit: int = DEFAULT_PREFILTER_LIMIT,
     ) -> List[Dict[str, Any]]:
-        # Zero-disk-I/O Tier 1 pre-filter narrowing RAM summaries down to top K candidates
+        # Zero-disk-I/O Tier 1 pre-filter over 'enabled' memories ('all_time' is always injected; 'disabled' is skipped)
         query_tokens: List[str] = _extract_query_tokens(query)
         with self._lock:
-            index_snapshot: List[Dict[str, Any]] = [dict(v) for v in self._index.values()]
+            index_snapshot: List[Dict[str, Any]] = [
+                dict(v)
+                for v in self._index.values()
+                if normalize_memory_status(v.get("status"), "enabled") == "enabled"
+            ]
 
         if not index_snapshot:
             return []
@@ -396,7 +473,7 @@ class MemoryEngine(QObject):
         scored.sort(key=lambda row: (row[0], row[1], row[2]), reverse=True)
         selected: List[Dict[str, Any]] = [row[3] for row in scored[: max(1, int(limit))]]
 
-        # Fallback: when total memory store is small and keyword filter had 0 hits, expose compact summaries to SLM
+        # Fallback: when enabled memory store is small and keyword filter had 0 hits, expose compact summaries to SLM
         if not selected and len(index_snapshot) <= limit:
             index_snapshot.sort(
                 key=lambda item: str(item.get("updated_at", "")),
@@ -406,20 +483,30 @@ class MemoryEngine(QObject):
 
         return selected
 
-    def search_memory(self, query: str, limit: int = 5) -> List[Dict[str, Any]]:
+    def search_memory(
+        self,
+        query: str,
+        limit: int = 5,
+        include_disabled: bool = False,
+    ) -> List[Dict[str, Any]]:
         # Deterministic two-tier weighted multi-word search across summary, tags, and content
         clean_query: str = str(query or "").strip()
         max_results: int = max(1, min(50, int(limit or 5)))
 
+        records: List[Dict[str, Any]] = self.list_all_memories()
+        if not include_disabled:
+            records = [
+                r for r in records if normalize_memory_status(r.get("status"), "enabled") != "disabled"
+            ]
+
         if not clean_query:
-            return self.list_all_memories()[:max_results]
+            return records[:max_results]
 
         query_tokens: List[str] = _extract_query_tokens(clean_query)
         if not query_tokens:
             return []
 
         min_coverage: float = 0.50 if len(query_tokens) >= 3 else 0.01
-        records: List[Dict[str, Any]] = self.list_all_memories()
         ranked: List[Tuple[bool, float, str, Dict[str, Any]]] = []
 
         for rec in records:
@@ -470,65 +557,61 @@ class MemoryEngine(QObject):
         prefilter_limit: int = DEFAULT_PREFILTER_LIMIT,
         max_inject: int = 5,
     ) -> List[Dict[str, Any]]:
-        # Two-tier recall pipeline: Tier 1 pre-filter -> fast SLM ID picker -> Tier 2 disk load
+        # Combines 'all_time' memories with two-tier recall over 'enabled' memories ('disabled' skipped)
         clean_msg: str = str(user_message or "").strip()
-        if not clean_msg:
-            return []
-
-        candidates: List[Dict[str, Any]] = self.prefilter_candidates(
-            clean_msg,
-            limit=prefilter_limit,
-        )
-        if not candidates:
-            return []
-
-        valid_ids: Set[str] = {str(c["id"]) for c in candidates}
-        compact_lines: List[str] = [
-            f"{c['id']}: {c['summary']}" for c in candidates
-        ]
-        sys_prompt: str = (
-            "You are a fast memory relevance selector. "
-            "Given a user message and a list of saved memory summaries (id: summary), "
-            "return ONLY a JSON array of the memory IDs that are genuinely helpful for answering this message. "
-            "Return [] if none are relevant. Never explain or add extra text."
-        )
-        usr_prompt: str = (
-            f"User message:\n{clean_msg}\n\n"
-            f"Candidate memories:\n" + "\n".join(compact_lines) + "\n\n"
-            "Return JSON array of relevant IDs:"
-        )
+        pinned_records: List[Dict[str, Any]] = self.get_all_time_memories()
+        pinned_ids: Set[str] = {str(r.get("id", "")) for r in pinned_records}
 
         selected_ids: List[str] = []
-        ok, raw_resp = _ollama_slm_json_call(sys_prompt, usr_prompt, timeout_sec=12, temperature=0.0)
-        if ok and raw_resp:
-            parsed: Any = _extract_json_block(raw_resp)
-            if isinstance(parsed, list):
-                for item in parsed:
-                    mid: str = str(item).strip()
-                    if mid in valid_ids and mid not in selected_ids:
-                        selected_ids.append(mid)
-            elif isinstance(parsed, dict):
-                maybe_list = parsed.get("ids") or parsed.get("memory_ids") or []
-                if isinstance(maybe_list, list):
-                    for item in maybe_list:
-                        mid = str(item).strip()
-                        if mid in valid_ids and mid not in selected_ids:
-                            selected_ids.append(mid)
-        else:
-            # Deterministic fallback if SLM is offline: inject only strong direct keyword hits
-            fallback_hits: List[Dict[str, Any]] = self.search_memory(clean_msg, limit=2)
-            for rec in fallback_hits:
-                if float(rec.get("_coverage", 0.0)) >= 0.75:
-                    selected_ids.append(str(rec["id"]))
+        if clean_msg:
+            candidates: List[Dict[str, Any]] = [
+                c
+                for c in self.prefilter_candidates(clean_msg, limit=prefilter_limit)
+                if str(c.get("id", "")) not in pinned_ids
+            ]
+            if candidates:
+                valid_ids: Set[str] = {str(c["id"]) for c in candidates}
+                compact_lines: List[str] = [
+                    f"{c['id']}: {c['summary']}" for c in candidates
+                ]
+                sys_prompt: str = (
+                    "You are a fast memory relevance selector. "
+                    "Given a user message and a list of saved memory summaries (id: summary), "
+                    "return ONLY a JSON array of the memory IDs that are genuinely helpful for answering this message. "
+                    "Return [] if none are relevant. Never explain or add extra text."
+                )
+                usr_prompt: str = (
+                    f"User message:\n{clean_msg}\n\n"
+                    f"Candidate memories:\n" + "\n".join(compact_lines) + "\n\n"
+                    "Return JSON array of relevant IDs:"
+                )
 
-        selected_ids = selected_ids[:max_inject]
-        if not selected_ids:
-            logger.debug(
-                f"[MemoryEngine] Tier-1 scanned {len(candidates)} summaries -> 0 selected (0 Tier-2 tokens injected)."
-            )
-            return []
+                ok, raw_resp = _ollama_slm_json_call(sys_prompt, usr_prompt, timeout_sec=12, temperature=0.0)
+                if ok and raw_resp:
+                    parsed: Any = _extract_json_block(raw_resp)
+                    if isinstance(parsed, list):
+                        for item in parsed:
+                            mid: str = str(item).strip()
+                            if mid in valid_ids and mid not in selected_ids:
+                                selected_ids.append(mid)
+                    elif isinstance(parsed, dict):
+                        maybe_list = parsed.get("ids") or parsed.get("memory_ids") or []
+                        if isinstance(maybe_list, list):
+                            for item in maybe_list:
+                                mid = str(item).strip()
+                                if mid in valid_ids and mid not in selected_ids:
+                                    selected_ids.append(mid)
+                else:
+                    fallback_hits: List[Dict[str, Any]] = self.search_memory(clean_msg, limit=2)
+                    for rec in fallback_hits:
+                        rid: str = str(rec["id"])
+                        if rid not in pinned_ids and float(rec.get("_coverage", 0.0)) >= 0.75:
+                            selected_ids.append(rid)
 
-        loaded: List[Dict[str, Any]] = []
+        remaining_slots: int = max(0, max_inject - len(pinned_records))
+        selected_ids = selected_ids[:remaining_slots]
+
+        loaded: List[Dict[str, Any]] = list(pinned_records)
         for mid in selected_ids:
             rec = self.get_memory(mid)
             if rec is not None:
@@ -539,7 +622,7 @@ class MemoryEngine(QObject):
             total_indexed: int = len(self._index)
             logger.info(
                 f"[MemoryEngine] Recall hit: injected {len(loaded)}/{total_indexed} memories "
-                f"(pre-filtered {len(candidates)} Tier-1 summaries)."
+                f"({len(pinned_records)} all_time + {len(selected_ids)} matched)."
             )
         return loaded
 
@@ -632,7 +715,6 @@ class MemoryEngine(QObject):
                 if len(cluster) < 2:
                     continue
 
-                # Sort newest first so the SLM sees freshest facts clearly
                 cluster.sort(key=lambda r: str(r.get("updated_at", "")), reverse=True)
                 cluster_ids: List[str] = [str(r["id"]) for r in cluster]
 
@@ -701,6 +783,7 @@ class MemoryEngine(QObject):
                                     "summary": _clean_summary(str(entry.get("summary", ""))),
                                     "content": str(entry.get("content", "")).strip(),
                                     "tags": _normalize_tags(entry.get("tags", [])),
+                                    "status": normalize_memory_status(entry.get("status"), "enabled"),
                                 }
                             )
                     if len(kept_fallback) < len(cluster):
@@ -715,11 +798,16 @@ class MemoryEngine(QObject):
                     for idx, new_item in enumerate(consolidated_items):
                         reuse_id: str = cluster_ids[idx]
                         orig: Dict[str, Any] = cluster[idx]
+                        item_status: str = normalize_memory_status(
+                            new_item.get("status", orig.get("status")),
+                            "enabled",
+                        )
                         new_rec: Dict[str, Any] = {
                             "id": reuse_id,
                             "summary": _clean_summary(str(new_item.get("summary", ""))),
                             "content": str(new_item.get("content", "")).strip(),
                             "tags": _normalize_tags(new_item.get("tags", [])),
+                            "status": item_status,
                             "created_at": str(orig.get("created_at", now_str)),
                             "updated_at": now_str,
                             "last_accessed": str(orig.get("last_accessed", now_str)),
@@ -730,6 +818,7 @@ class MemoryEngine(QObject):
                             "id": reuse_id,
                             "summary": new_rec["summary"],
                             "tags": new_rec["tags"],
+                            "status": item_status,
                             "created_at": new_rec["created_at"],
                             "updated_at": now_str,
                             "last_accessed": new_rec["last_accessed"],
@@ -782,6 +871,14 @@ class MemoryEngine(QObject):
 memory_engine: MemoryEngine = MemoryEngine()
 
 
+def _resolve_status_arg(args: Dict[str, Any]) -> Optional[str]:
+    # Extracts status/mode/state argument when provided by the caller or LLM
+    for key in ("status", "mode", "state"):
+        if key in args and args.get(key) is not None and str(args.get(key)).strip() != "":
+            return str(args.get(key)).strip()
+    return None
+
+
 def execute_memory_tool(tool_name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
     # Dispatches core LLM memory tools (save_memory, update_memory, delete_memory, search_memory)
     args: Dict[str, Any] = arguments or {}
@@ -790,6 +887,7 @@ def execute_memory_tool(tool_name: str, arguments: Dict[str, Any]) -> Dict[str, 
             summary=str(args.get("summary", "")),
             content=str(args.get("content", "")),
             tags=args.get("tags"),
+            status=_resolve_status_arg(args),
         )
     if tool_name == "update_memory":
         return memory_engine.update_memory(
@@ -797,6 +895,18 @@ def execute_memory_tool(tool_name: str, arguments: Dict[str, Any]) -> Dict[str, 
             summary=args.get("summary"),
             content=args.get("content"),
             tags=args.get("tags"),
+            status=_resolve_status_arg(args),
+        )
+    if tool_name == "set_memory_status":
+        raw_st: Optional[str] = _resolve_status_arg(args)
+        if not raw_st:
+            return {
+                "status": "error",
+                "message": "Missing 'status' argument. Expected 'disabled', 'enabled', or 'all_time'.",
+            }
+        return memory_engine.set_memory_status(
+            memory_id=str(args.get("memory_id", "")),
+            status=raw_st,
         )
     if tool_name == "delete_memory":
         return memory_engine.delete_memory(
@@ -805,7 +915,12 @@ def execute_memory_tool(tool_name: str, arguments: Dict[str, Any]) -> Dict[str, 
     if tool_name == "search_memory":
         query_str: str = str(args.get("query", "")).strip()
         limit_val: int = int(args.get("limit", 5) or 5)
-        hits: List[Dict[str, Any]] = memory_engine.search_memory(query_str, limit=limit_val)
+        include_disabled: bool = bool(args.get("include_disabled", False))
+        hits: List[Dict[str, Any]] = memory_engine.search_memory(
+            query_str,
+            limit=limit_val,
+            include_disabled=include_disabled,
+        )
         return {
             "status": "success",
             "query": query_str,
@@ -816,6 +931,7 @@ def execute_memory_tool(tool_name: str, arguments: Dict[str, Any]) -> Dict[str, 
                     "summary": item.get("summary", ""),
                     "content": item.get("content", ""),
                     "tags": item.get("tags", []),
+                    "status": normalize_memory_status(item.get("status"), "enabled"),
                     "updated_at": item.get("updated_at", ""),
                 }
                 for item in hits

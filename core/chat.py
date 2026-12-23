@@ -8,11 +8,15 @@ from core.llm.attachments import (
     _parse_pdf_page_spec,
     download_remote_image_to_attachments,
     extract_pdf_markdown,
+    infer_code_language,
+    read_code_attachment_text,
     resolve_ethorax_path,
+    save_chat_code_bytes,
     save_chat_image_bytes,
     save_chat_pdf_bytes,
     to_ethorax_relative_path,
 )
+from core.llm.mermaid_fixer import fix_mermaid_blocks
 from core.llm.ollama_workers import (
     DEFAULT_SYSTEM_BASE_PROMPT,
     OllamaChatWorker,
@@ -37,16 +41,25 @@ from core.llm.submodels import (
     generate_session_title_via_slm,
     run_vlm_image_analysis,
 )
+from core.llm.thinking_engine import (
+    THINKING_EFFORT_LEVELS,
+    ThinkingEffortWorker,
+)
 
 __all__ = [
     "BASE_DIR",
     "HISTORY_DIR",
     "ATTACHMENTS_DIR",
     "DEFAULT_SYSTEM_BASE_PROMPT",
+    "THINKING_EFFORT_LEVELS",
     "to_ethorax_relative_path",
     "resolve_ethorax_path",
     "save_chat_image_bytes",
     "save_chat_pdf_bytes",
+    "save_chat_code_bytes",
+    "read_code_attachment_text",
+    "infer_code_language",
+    "fix_mermaid_blocks",
     "download_remote_image_to_attachments",
     "_detect_image_ext",
     "_parse_pdf_page_spec",
@@ -65,6 +78,7 @@ __all__ = [
     "warm_up_both_models",
     "OllamaHealthCheckWorker",
     "OllamaChatWorker",
+    "ThinkingEffortWorker",
     "SessionRenameWorker",
     "ChatSessionManager",
     "chat_session_manager",

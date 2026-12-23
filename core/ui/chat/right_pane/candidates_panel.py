@@ -18,7 +18,8 @@ from core.memory import (
     get_all_memory_entries,
     match_memory_candidates,
 )
-from core.mesh import MeshRpcWorker, mesh_manager
+from core.mesh.workers import MeshRpcWorker
+from core.mesh.manager import mesh_manager
 from core.settings import (
     get_configured_slm_model,
     get_configured_tool_filter_model,
@@ -26,10 +27,10 @@ from core.settings import (
 )
 from core.theme import color_with_alpha, get_colors
 from core.toolextractor import SLMFilterWorker, tool_extractor
-from core.ui.widgets import clear_layout, style_combobox_popup
+from core.ui.widgets.controls import clear_layout, style_combobox_popup
 
 
-class RightPaneCandidatesMixin:
+class RightPaneCandidatesMixin():
     # Right Pane Tool Filtering & Memory Candidates preview panels and debounced routing
 
     def _format_routing_status_summary(self, settings: Optional[Dict[str, Any]] = None) -> str:

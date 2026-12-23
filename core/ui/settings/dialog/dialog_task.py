@@ -1,13 +1,14 @@
 from __future__ import annotations
 import json
 from typing import Any, Dict, List, Optional
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QTimer, Qt
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLayout,
     QLineEdit,
     QPushButton,
     QScrollArea,
@@ -16,13 +17,14 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from core.logger import logger
 from core.notification import (
     center_widget_on_cursor_screen,
     load_ethorax_icon,
     notification_manager,
 )
 from core.theme import build_base_qss, color_with_alpha, get_colors, theme_manager
-from core.ui.widgets import ModernToggleSwitch, style_combobox_popup
+from core.ui.widgets.controls import ModernToggleSwitch, style_combobox_popup
 
 
 class TaskEditorDialog(QDialog):
@@ -40,6 +42,7 @@ class TaskEditorDialog(QDialog):
         self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
         self._existing: Optional[Dict[str, Any]] = existing_task
         self.result_payload: Optional[Dict[str, Any]] = None
+        self._runtime_layout_diagnostic_scheduled: bool = False
 
         root: QVBoxLayout = QVBoxLayout(self)
         root.setContentsMargins(16, 16, 16, 16)
@@ -87,6 +90,7 @@ class TaskEditorDialog(QDialog):
         self.combo_sched_type.addItem("Interval (Every X Seconds/Minutes)", "interval")
         self.combo_sched_type.addItem("Calendar (Daily / Weekly / Monthly / Annually)", "calendar")
         self.combo_sched_type.addItem("Folder Watchdog (OS Event — Zero Idle CPU)", "watch")
+        self.combo_sched_type.addItem("Process Trigger (Process Starts / Existing Processes)", "process")
         self.combo_sched_type.currentIndexChanged.connect(self._sync_visibility)
         sched_lay.addWidget(self.combo_sched_type)
 
@@ -211,10 +215,49 @@ class TaskEditorDialog(QDialog):
         watch_hint.setWordWrap(True)
         w_lay.addWidget(watch_hint)
         sched_lay.addWidget(self.watch_box)
+
+        self.process_box: QWidget = QWidget()
+        self.process_box.setObjectName("taskSubContainer")
+        process_lay: QVBoxLayout = QVBoxLayout(self.process_box)
+        process_lay.setContentsMargins(0, 0, 0, 0)
+        process_lay.setSpacing(8)
+
+        process_row1: QHBoxLayout = QHBoxLayout()
+        process_row1.addWidget(QLabel("Process Name:"))
+        self.edit_process_name: QLineEdit = QLineEdit()
+        self.edit_process_name.setPlaceholderText("e.g., chrome.exe")
+        process_row1.addWidget(self.edit_process_name, 1)
+        process_lay.addLayout(process_row1)
+
+        process_row2: QHBoxLayout = QHBoxLayout()
+        process_row2.addWidget(QLabel("Executable Contains:"))
+        self.edit_process_exe: QLineEdit = QLineEdit()
+        self.edit_process_exe.setPlaceholderText("optional executable path filter")
+        process_row2.addWidget(self.edit_process_exe, 1)
+        process_row2.addWidget(QLabel("Folder Prefix:"))
+        self.edit_process_folder: QLineEdit = QLineEdit()
+        self.edit_process_folder.setPlaceholderText("optional process folder")
+        process_row2.addWidget(self.edit_process_folder, 1)
+        process_lay.addLayout(process_row2)
+
+        self.toggle_process_existing: ModernToggleSwitch = ModernToggleSwitch(
+            "Include processes already running when monitoring starts"
+        )
+        process_lay.addWidget(self.toggle_process_existing)
+
+        process_hint: QLabel = QLabel(
+            "At least one process filter is required. Event context: "
+            "{process.pid}, {process.create_time}, {process.name}, {process.exe}."
+        )
+        process_hint.setWordWrap(True)
+        process_lay.addWidget(process_hint)
+        sched_lay.addWidget(self.process_box)
+
         layout.addWidget(sched_frame)
 
         # Section 2: If (Optional Guard Condition & Fire Policy)
-        cond_frame: QFrame = QFrame()
+        self.cond_frame: QFrame = QFrame()
+        cond_frame: QFrame = self.cond_frame
         cond_frame.setObjectName("taskSectionFrame")
         cond_lay: QVBoxLayout = QVBoxLayout(cond_frame)
         cond_lay.setContentsMargins(12, 10, 12, 12)
@@ -228,6 +271,9 @@ class TaskEditorDialog(QDialog):
         cond_hdr_row.addStretch()
         self.toggle_use_condition: ModernToggleSwitch = ModernToggleSwitch("Enable Guard")
         self.toggle_use_condition.toggled.connect(self._sync_visibility)
+        self.toggle_use_condition.toggled.connect(
+            self._schedule_guard_layout_diagnostic
+        )
         cond_hdr_row.addWidget(self.toggle_use_condition)
         cond_lay.addLayout(cond_hdr_row)
 
@@ -236,31 +282,25 @@ class TaskEditorDialog(QDialog):
         cb_lay: QVBoxLayout = QVBoxLayout(self.cond_body)
         cb_lay.setContentsMargins(0, 0, 0, 0)
         cb_lay.setSpacing(8)
-        c_row1: QHBoxLayout = QHBoxLayout()
-        c_row1.addWidget(QLabel("Getter Tool:"))
-        self.edit_cond_tool: QLineEdit = QLineEdit()
-        self.edit_cond_tool.setPlaceholderText("e.g., get_current_weather or get_setting")
-        c_row1.addWidget(self.edit_cond_tool, 1)
-        c_row1.addWidget(QLabel("Extract Path:"))
-        self.edit_cond_path: QLineEdit = QLineEdit()
-        self.edit_cond_path.setPlaceholderText("optional e.g. current.temperature_c")
-        c_row1.addWidget(self.edit_cond_path, 1)
-        cb_lay.addLayout(c_row1)
 
-        c_row2: QHBoxLayout = QHBoxLayout()
-        c_row2.addWidget(QLabel("Operator:"))
-        self.combo_cond_op: QComboBox = QComboBox()
-        self.combo_cond_op.addItems(["==", "!=", ">", "<", ">=", "<=", "contains", "regex"])
-        c_row2.addWidget(self.combo_cond_op)
-        c_row2.addWidget(QLabel("Target Value:"))
-        self.edit_cond_target: QLineEdit = QLineEdit()
-        self.edit_cond_target.setPlaceholderText("e.g., 85 or done")
-        c_row2.addWidget(self.edit_cond_target, 1)
-        cb_lay.addLayout(c_row2)
+        condition_operator_row: QHBoxLayout = QHBoxLayout()
+        condition_operator_row.addWidget(QLabel("Combine conditions using:"))
+        self.combo_condition_operator: QComboBox = QComboBox()
+        self.combo_condition_operator.addItem("AND (all must match)", "AND")
+        self.combo_condition_operator.addItem("OR (any may match)", "OR")
+        condition_operator_row.addWidget(self.combo_condition_operator, 1)
 
-        cb_lay.addWidget(QLabel("Condition Tool Args (JSON object):"))
-        self.edit_cond_args: QLineEdit = QLineEdit("{}")
-        cb_lay.addWidget(self.edit_cond_args)
+        self.btn_add_condition: QPushButton = QPushButton("Add Condition")
+        self.btn_add_condition.clicked.connect(self._add_condition_row)
+        condition_operator_row.addWidget(self.btn_add_condition)
+        cb_lay.addLayout(condition_operator_row)
+
+        self.condition_rows_layout: QVBoxLayout = QVBoxLayout()
+        self.condition_rows_layout.setSpacing(6)
+        cb_lay.addLayout(self.condition_rows_layout)
+
+        self.condition_rows: List[Dict[str, Any]] = []
+        self._add_condition_row()
 
         fp_row: QHBoxLayout = QHBoxLayout()
         fp_row.addWidget(QLabel("Fire Policy:"))
@@ -270,18 +310,26 @@ class TaskEditorDialog(QDialog):
         self.combo_fire_policy.addItem("Cooldown (minimum seconds between fires)", "cooldown")
         self.combo_fire_policy.currentIndexChanged.connect(self._sync_visibility)
         fp_row.addWidget(self.combo_fire_policy, 1)
+        cb_lay.addLayout(fp_row)
+
+        self.cooldown_row: QWidget = QWidget()
+        cooldown_lay: QHBoxLayout = QHBoxLayout(self.cooldown_row)
+        cooldown_lay.setContentsMargins(0, 0, 0, 0)
         self.lbl_cooldown: QLabel = QLabel("Cooldown (s):")
         self.spin_cooldown: QSpinBox = QSpinBox()
         self.spin_cooldown.setRange(5, 86400)
         self.spin_cooldown.setValue(1800)
-        fp_row.addWidget(self.lbl_cooldown)
-        fp_row.addWidget(self.spin_cooldown)
-        cb_lay.addLayout(fp_row)
+        cooldown_lay.addWidget(self.lbl_cooldown)
+        cooldown_lay.addWidget(self.spin_cooldown)
+        cooldown_lay.addStretch()
+        cb_lay.addWidget(self.cooldown_row)
         cond_lay.addWidget(self.cond_body)
+
         layout.addWidget(cond_frame)
 
         # Section 3: Then (Action)
-        proc_frame: QFrame = QFrame()
+        self.proc_frame: QFrame = QFrame()
+        proc_frame: QFrame = self.proc_frame
         proc_frame.setObjectName("taskSectionFrame")
         proc_lay: QVBoxLayout = QVBoxLayout(proc_frame)
         proc_lay.setContentsMargins(12, 10, 12, 12)
@@ -466,14 +514,220 @@ QPushButton {{
             self.combo_interval_unit,
             self.combo_cal_freq,
             self.combo_dow,
-            self.combo_cond_op,
             self.combo_fire_policy,
             self.combo_proc_mode,
             self.combo_watch_mode,
+            self.combo_condition_operator,
         ):
             style_combobox_popup(combo)
         for sw in self.findChildren(ModernToggleSwitch):
             sw.update()
+
+    def _add_condition_row(
+        self,
+        initial: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        item: Dict[str, Any] = initial if isinstance(initial, dict) else {}
+
+        row_widget: QWidget = QWidget()
+        row_layout: QVBoxLayout = QVBoxLayout(row_widget)
+        row_layout.setContentsMargins(0, 4, 0, 4)
+        row_layout.setSpacing(4)
+
+        first_row: QHBoxLayout = QHBoxLayout()
+        type_combo: QComboBox = QComboBox()
+        type_combo.addItem("Tool Result", "tool")
+        type_combo.addItem("User Idle", "user_idle")
+        type_combo.addItem("Process CPU", "process_cpu")
+        type_combo.addItem("Process No Network", "process_no_network")
+
+        initial_type: str = str(item.get("type", "tool"))
+        type_index: int = type_combo.findData(initial_type)
+        type_combo.setCurrentIndex(type_index if type_index >= 0 else 0)
+        first_row.addWidget(type_combo)
+
+        tool_name: QLineEdit = QLineEdit(str(item.get("tool_name", "")))
+        tool_name.setPlaceholderText("Tool name")
+        first_row.addWidget(tool_name, 2)
+
+        extract_path: QLineEdit = QLineEdit(str(item.get("extract_path", "")))
+        extract_path.setPlaceholderText("Extract path (optional)")
+        first_row.addWidget(extract_path, 2)
+        row_layout.addLayout(first_row)
+
+        second_row: QHBoxLayout = QHBoxLayout()
+        tool_args: QLineEdit = QLineEdit(
+            json.dumps(item.get("tool_args", {}))
+            if isinstance(item.get("tool_args", {}), dict)
+            else "{}"
+        )
+        tool_args.setPlaceholderText("Tool arguments JSON")
+        second_row.addWidget(tool_args, 2)
+
+        operator_combo: QComboBox = QComboBox()
+        operator_combo.addItems(
+            ["==", "!=", ">", "<", ">=", "<=", "contains", "regex"]
+        )
+        operator_value: str = str(item.get("operator", ">="))
+        operator_index: int = operator_combo.findText(operator_value)
+        operator_combo.setCurrentIndex(
+            operator_index if operator_index >= 0 else 4
+        )
+        second_row.addWidget(operator_combo)
+
+        target_value: QLineEdit = QLineEdit(str(item.get("target_value", "")))
+        target_value.setPlaceholderText("Target value")
+        second_row.addWidget(target_value, 1)
+
+        sample_count: QSpinBox = QSpinBox()
+        sample_count.setRange(1, 10)
+        sample_count.setValue(
+            max(1, min(10, int(item.get("sample_count", 3) or 3)))
+        )
+        second_row.addWidget(sample_count)
+
+        remove_button: QPushButton = QPushButton("Remove")
+        second_row.addWidget(remove_button)
+        row_layout.addLayout(second_row)
+
+        row: Dict[str, Any] = {
+            "widget": row_widget,
+            "type": type_combo,
+            "tool_name": tool_name,
+            "extract_path": extract_path,
+            "tool_args": tool_args,
+            "operator": operator_combo,
+            "target_value": target_value,
+            "sample_count": sample_count,
+        }
+
+        self.condition_rows.append(row)
+        self.condition_rows_layout.addWidget(row_widget)
+
+        type_combo.currentIndexChanged.connect(
+            lambda _index, current_row=row:
+                self._sync_condition_row_visibility(current_row)
+        )
+        remove_button.clicked.connect(
+            lambda _checked=False, current_row=row:
+                self._remove_condition_row(current_row)
+        )
+
+        self._sync_condition_row_visibility(row)
+
+    def _remove_condition_row(self, row: Dict[str, Any]) -> None:
+        if row not in self.condition_rows:
+            return
+
+        self.condition_rows.remove(row)
+        widget = row.get("widget")
+        if isinstance(widget, QWidget):
+            self.condition_rows_layout.removeWidget(widget)
+            widget.hide()
+            widget.deleteLater()
+
+    def _clear_condition_rows(self) -> None:
+        for row in list(self.condition_rows):
+            self._remove_condition_row(row)
+
+    def _sync_condition_row_visibility(
+        self,
+        row: Dict[str, Any],
+    ) -> None:
+        type_combo = row.get("type")
+        if not isinstance(type_combo, QComboBox):
+            return
+
+        condition_type: str = str(type_combo.currentData() or "tool")
+        is_tool: bool = condition_type == "tool"
+        uses_samples: bool = condition_type in (
+            "process_cpu",
+            "process_no_network",
+        )
+
+        for key in ("tool_name", "extract_path", "tool_args"):
+            widget = row.get(key)
+            if isinstance(widget, QWidget):
+                widget.setVisible(is_tool)
+
+        sample_widget = row.get("sample_count")
+        if isinstance(sample_widget, QWidget):
+            sample_widget.setVisible(uses_samples)
+
+    def _serialize_condition_rows(
+        self,
+        sched_type: str,
+    ) -> Optional[Dict[str, Any]]:
+        if not self.toggle_use_condition.isChecked():
+            return None
+
+        if not self.condition_rows:
+            notification_manager.notify(
+                "Invalid Condition",
+                "Add at least one condition or disable the guard.",
+                level="warning",
+            )
+            return None
+
+        items: List[Dict[str, Any]] = []
+
+        for index, row in enumerate(self.condition_rows, start=1):
+            type_combo = row["type"]
+            operator_combo = row["operator"]
+            target_widget = row["target_value"]
+
+            condition_type: str = str(type_combo.currentData() or "tool")
+            operator: str = operator_combo.currentText().strip()
+            target: str = target_widget.text().strip()
+
+            item: Dict[str, Any] = {
+                "type": condition_type,
+                "enabled": True,
+                "operator": operator,
+                "target_value": target,
+            }
+
+            if condition_type == "tool":
+                tool_name: str = row["tool_name"].text().strip()
+                if not tool_name:
+                    notification_manager.notify(
+                        "Invalid Condition",
+                        f"Condition {index}: provide a tool name.",
+                        level="warning",
+                    )
+                    return None
+
+                try:
+                    parsed_args = json.loads(
+                        row["tool_args"].text().strip() or "{}"
+                    )
+                    if not isinstance(parsed_args, dict):
+                        raise ValueError("Tool arguments must be a JSON object.")
+                except Exception as exc:
+                    notification_manager.notify(
+                        "Invalid Condition JSON",
+                        f"Condition {index}: {exc}",
+                        level="error",
+                    )
+                    return None
+
+                item.update({
+                    "tool_name": tool_name,
+                    "tool_args": parsed_args,
+                    "extract_path": row["extract_path"].text().strip(),
+                })
+
+            if condition_type in ("process_cpu", "process_no_network"):
+                item["sample_count"] = row["sample_count"].value()
+
+            items.append(item)
+
+        return {
+            "operator": str(
+                self.combo_condition_operator.currentData() or "AND"
+            ),
+            "items": items,
+        }
 
     def _populate(self, task: Dict[str, Any]) -> None:
         self.edit_name.setText(str(task.get("name", "")))
@@ -525,16 +779,54 @@ QPushButton {{
         self.toggle_watch_recursive.setChecked(bool(watch_cfg.get("recursive", False)))
         self.spin_watch_debounce.setValue(max(100, min(30000, int(watch_cfg.get("debounce_ms", 600) or 600))))
 
+        raw_process_cfg = sched.get("process", {})
+        process_cfg: Dict[str, Any] = (
+            raw_process_cfg if isinstance(raw_process_cfg, dict) else {}
+        )
+
+        self.edit_process_name.setText(
+            str(process_cfg.get("process_name", ""))
+        )
+        self.edit_process_exe.setText(
+            str(process_cfg.get("exe_contains", ""))
+        )
+        self.edit_process_folder.setText(
+            str(process_cfg.get("folder_path", ""))
+        )
+        self.toggle_process_existing.setChecked(
+            bool(process_cfg.get("process_existing", False))
+        )
+
         cond = task.get("condition")
-        if isinstance(cond, dict) and str(cond.get("tool_name", "")).strip():
-            self.toggle_use_condition.setChecked(True)
-            self.edit_cond_tool.setText(str(cond.get("tool_name", "")))
-            self.edit_cond_path.setText(str(cond.get("extract_path", "")))
-            self.combo_cond_op.setCurrentText(str(cond.get("operator", "==")))
-            self.edit_cond_target.setText(str(cond.get("target_value", "")))
-            self.edit_cond_args.setText(json.dumps(cond.get("tool_args", {})))
+        condition_data: Dict[str, Any] = (
+            cond if isinstance(cond, dict) else {}
+        )
+
+        self._clear_condition_rows()
+        condition_items = condition_data.get("items")
+
+        if isinstance(condition_items, list):
+            self.toggle_use_condition.setChecked(bool(condition_items))
+
+            condition_operator: str = str(
+                condition_data.get("operator", "AND")
+            ).upper()
+            condition_operator_index: int = (
+                self.combo_condition_operator.findData(condition_operator)
+            )
+            self.combo_condition_operator.setCurrentIndex(
+                condition_operator_index
+                if condition_operator_index >= 0
+                else 0
+            )
+
+            for condition_item in condition_items:
+                if isinstance(condition_item, dict):
+                    self._add_condition_row(condition_item)
+
         else:
             self.toggle_use_condition.setChecked(False)
+            self._add_condition_row()
 
         fp: Dict[str, Any] = task.get("fire_policy", {}) or {}
         idx_fp: int = self.combo_fire_policy.findData(str(fp.get("mode", "always")).lower())
@@ -556,6 +848,10 @@ QPushButton {{
         self.interval_box.setVisible(st == "interval")
         self.calendar_box.setVisible(st == "calendar")
         self.watch_box.setVisible(st == "watch")
+        self.process_box.setVisible(st == "process")
+
+        self.cond_frame.setVisible(True)
+        self.proc_frame.setVisible(True)
 
         cf: str = str(self.combo_cal_freq.currentData() or "daily")
         self.lbl_dow.setVisible(cf == "weekly")
@@ -568,8 +864,7 @@ QPushButton {{
         use_cond: bool = self.toggle_use_condition.isChecked()
         self.cond_body.setVisible(use_cond)
         fp_mode: str = str(self.combo_fire_policy.currentData() or "always")
-        self.lbl_cooldown.setVisible(fp_mode == "cooldown")
-        self.spin_cooldown.setVisible(fp_mode == "cooldown")
+        self.cooldown_row.setVisible(fp_mode == "cooldown")
 
         pm: str = str(self.combo_proc_mode.currentData() or "direct")
         self.direct_box.setVisible(pm == "direct")
@@ -579,10 +874,17 @@ QPushButton {{
     def _on_accept(self) -> None:
         name: str = self.edit_name.text().strip()
         if not name:
-            notification_manager.notify("Invalid Task", "Please provide a task name.", level="warning")
+            notification_manager.notify(
+                "Invalid Task",
+                "Please provide a task name.",
+                level="warning",
+            )
             return
 
-        sched_type: str = str(self.combo_sched_type.currentData() or "once")
+        sched_type: str = str(
+            self.combo_sched_type.currentData() or "once"
+        )
+
         if sched_type == "watch" and not self.edit_watch_path.text().strip():
             notification_manager.notify(
                 "Invalid Watch Task",
@@ -590,13 +892,34 @@ QPushButton {{
                 level="warning",
             )
             return
+
+        process_name: str = self.edit_process_name.text().strip()
+        process_exe: str = self.edit_process_exe.text().strip()
+        process_folder: str = self.edit_process_folder.text().strip()
+
+        if sched_type == "process" and not any(
+            (process_name, process_exe, process_folder)
+        ):
+            notification_manager.notify(
+                "Invalid Process Trigger",
+                "Provide at least one process filter: name, executable "
+                "path, or folder prefix.",
+                level="warning",
+            )
+            return
+
         unit_mult: int = int(self.combo_interval_unit.currentData() or 1)
         schedule: Dict[str, Any] = {
             "type": sched_type,
             "run_at": self.edit_run_at.text().strip(),
-            "interval_sec": max(5, self.spin_interval_val.value() * unit_mult),
+            "interval_sec": max(
+                5,
+                self.spin_interval_val.value() * unit_mult,
+            ),
             "calendar": {
-                "frequency": str(self.combo_cal_freq.currentData() or "daily"),
+                "frequency": str(
+                    self.combo_cal_freq.currentData() or "daily"
+                ),
                 "time": self.edit_cal_time.text().strip() or "09:00",
                 "day_of_week": int(self.combo_dow.currentData() or 0),
                 "day_of_month": self.spin_dom.value(),
@@ -604,68 +927,95 @@ QPushButton {{
             },
             "watch": {
                 "path": self.edit_watch_path.text().strip(),
-                "extensions": [e.strip() for e in self.edit_watch_exts.text().split(",") if e.strip()],
+                "extensions": [
+                    extension.strip()
+                    for extension in self.edit_watch_exts.text().split(",")
+                    if extension.strip()
+                ],
                 "pattern": self.edit_watch_pattern.text().strip(),
                 "events": (
                     ["created", "modified"]
-                    if str(self.combo_watch_mode.currentData() or "new_only") in ("created_and_modified", "all")
+                    if str(
+                        self.combo_watch_mode.currentData() or "new_only"
+                    ) in ("created_and_modified", "all")
                     else ["created"]
                 ),
-                "new_only": str(self.combo_watch_mode.currentData() or "new_only") == "new_only",
+                "new_only": str(
+                    self.combo_watch_mode.currentData() or "new_only"
+                ) == "new_only",
                 "recursive": self.toggle_watch_recursive.isChecked(),
-                "process_existing": str(self.combo_watch_mode.currentData() or "new_only") in ("existing_and_new", "all"),
+                "process_existing": str(
+                    self.combo_watch_mode.currentData() or "new_only"
+                ) in ("existing_and_new", "all"),
                 "debounce_ms": self.spin_watch_debounce.value(),
                 "ignore_temp": True,
             },
         }
 
-        condition: Optional[Dict[str, Any]] = None
-        if self.toggle_use_condition.isChecked() and self.edit_cond_tool.text().strip():
-            try:
-                parsed_cargs = json.loads(self.edit_cond_args.text().strip() or "{}")
-                if not isinstance(parsed_cargs, dict):
-                    parsed_cargs = {}
-            except Exception as exc:
-                notification_manager.notify(
-                    "Invalid Condition JSON", f"Condition args must be valid JSON: {exc}", level="error"
-                )
-                return
-            condition = {
-                "tool_name": self.edit_cond_tool.text().strip(),
-                "tool_args": parsed_cargs,
-                "extract_path": self.edit_cond_path.text().strip(),
-                "operator": self.combo_cond_op.currentText().strip(),
-                "target_value": self.edit_cond_target.text().strip(),
+        if sched_type == "process":
+            schedule["process"] = {
+                "process_name": process_name,
+                "exe_contains": process_exe,
+                "folder_path": process_folder,
+                "process_existing": self.toggle_process_existing.isChecked(),
             }
 
+        condition: Optional[Dict[str, Any]] = None
+        if self.toggle_use_condition.isChecked():
+            condition = self._serialize_condition_rows(sched_type)
+            if condition is None:
+                return
+
         fire_policy: Dict[str, Any] = {
-            "mode": str(self.combo_fire_policy.currentData() or "always"),
+            "mode": str(
+                self.combo_fire_policy.currentData() or "always"
+            ),
             "cooldown_sec": self.spin_cooldown.value(),
         }
 
-        proc_mode: str = str(self.combo_proc_mode.currentData() or "direct")
+        proc_mode: str = str(
+            self.combo_proc_mode.currentData() or "direct"
+        )
         direct_actions: List[Dict[str, Any]] = []
         flow_steps: List[Dict[str, Any]] = []
+
         if proc_mode == "direct":
             try:
-                parsed_acts = json.loads(self.edit_direct_actions.toPlainText().strip() or "[]")
-                if not isinstance(parsed_acts, list):
+                parsed_actions = json.loads(
+                    self.edit_direct_actions.toPlainText().strip() or "[]"
+                )
+                if not isinstance(parsed_actions, list):
                     raise ValueError("Direct actions must be a JSON list.")
-                direct_actions = parsed_acts
+                direct_actions = parsed_actions
             except Exception as exc:
-                notification_manager.notify("Invalid Direct Actions JSON", str(exc), level="error")
+                notification_manager.notify(
+                    "Invalid Direct Actions JSON",
+                    str(exc),
+                    level="error",
+                )
                 return
+
         elif proc_mode == "flow":
             try:
-                parsed_steps = json.loads(self.edit_flow_steps.toPlainText().strip() or "[]")
+                parsed_steps = json.loads(
+                    self.edit_flow_steps.toPlainText().strip() or "[]"
+                )
                 if not isinstance(parsed_steps, list):
                     raise ValueError("Flow steps must be a JSON list.")
                 flow_steps = parsed_steps
             except Exception as exc:
-                notification_manager.notify("Invalid Flow Steps JSON", str(exc), level="error")
+                notification_manager.notify(
+                    "Invalid Flow Steps JSON",
+                    str(exc),
+                    level="error",
+                )
                 return
 
-        allowed_tools: List[str] = [t.strip() for t in self.edit_allowed_tools.text().split(",") if t.strip()]
+        allowed_tools: List[str] = [
+            tool.strip()
+            for tool in self.edit_allowed_tools.text().split(",")
+            if tool.strip()
+        ]
         process: Dict[str, Any] = {
             "mode": proc_mode,
             "direct_actions": direct_actions,
@@ -685,6 +1035,133 @@ QPushButton {{
         }
         self.accept()
 
+    def _schedule_guard_layout_diagnostic(
+        self, checked: bool
+    ) -> None:
+        """Capture the condition layout after a guard toggle."""
+        logger.info(
+            "[TaskEditorRuntimeUI] Guard toggle changed: "
+            f"checked={checked}; scheduling layout capture."
+        )
+        QTimer.singleShot(300, self._log_runtime_layout_diagnostic)
+
+    def _schedule_runtime_layout_diagnostic(self) -> None:
+        """Schedule one post-layout diagnostic for this dialog."""
+        if self._runtime_layout_diagnostic_scheduled:
+            return
+
+        self._runtime_layout_diagnostic_scheduled = True
+        QTimer.singleShot(150, self._log_runtime_layout_diagnostic)
+
+    def _log_runtime_layout_diagnostic(self) -> None:
+        """Log widget geometry without logging user-entered content."""
+        prefix = "[TaskEditorRuntimeUI]"
+
+        logger.info(
+            f"{prefix} ===== Task Editor widget diagnostic ====="
+        )
+        logger.info(
+            f"{prefix} Dialog geometry={self.geometry().getRect()}, "
+            f"size={self.width()}x{self.height()}"
+        )
+        logger.info(
+            f"{prefix} Guard state: "
+            f"checked={self.toggle_use_condition.isChecked()}, "
+            f"cond_body_visible={self.cond_body.isVisible()}, "
+            f"cond_body_visible_to_dialog="
+            f"{self.cond_body.isVisibleTo(self)}, "
+            f"cond_body_geometry={self.cond_body.geometry().getRect()}, "
+            f"cond_body_size={self.cond_body.width()}x"
+            f"{self.cond_body.height()}"
+        )
+
+        widgets: List[QWidget] = [self]
+        widgets.extend(self.findChildren(QWidget))
+
+        for index, widget in enumerate(widgets):
+            class_name = widget.metaObject().className()
+            object_name = widget.objectName() or "<unnamed>"
+            parent = widget.parentWidget()
+
+            if parent is None:
+                parent_name = "<none>"
+            else:
+                parent_name = (
+                    parent.objectName()
+                    or parent.metaObject().className()
+                )
+
+            details = ""
+
+            if isinstance(widget, QLabel):
+                details = f", label={widget.text()!r}"
+            elif isinstance(widget, QComboBox):
+                details = (
+                    f", current_index={widget.currentIndex()}, "
+                    f"current_text={widget.currentText()!r}, "
+                    f"items={widget.count()}"
+                )
+            elif isinstance(widget, QSpinBox):
+                details = (
+                    f", value={widget.value()}, "
+                    f"range={widget.minimum()}..{widget.maximum()}"
+                )
+            elif isinstance(widget, QPushButton):
+                details = f", button_text={widget.text()!r}"
+
+            hint = widget.sizeHint()
+
+            logger.info(
+                f"{prefix} WIDGET[{index}] "
+                f"class={class_name}, object={object_name!r}, "
+                f"parent={parent_name!r}, "
+                f"visible={widget.isVisible()}, "
+                f"geometry={widget.geometry().getRect()}, "
+                f"minimum_width={widget.minimumWidth()}, "
+                f"size_hint={hint.width()}x{hint.height()}"
+                f"{details}"
+            )
+
+        def log_layout_tree(layout: QLayout, depth: int = 0) -> None:
+            indent = "  " * depth
+
+            logger.info(
+                f"{prefix} {indent}LAYOUT "
+                f"class={layout.metaObject().className()}, "
+                f"items={layout.count()}, "
+                f"geometry={layout.geometry().getRect()}, "
+                f"spacing={layout.spacing()}"
+            )
+
+            for item_index in range(layout.count()):
+                item = layout.itemAt(item_index)
+                if item is None:
+                    continue
+
+                child_layout = item.layout()
+                child_widget = item.widget()
+
+                if child_layout is not None:
+                    log_layout_tree(child_layout, depth + 1)
+                elif child_widget is not None:
+                    logger.info(
+                        f"{prefix} {indent}ITEM[{item_index}] "
+                        f"class={child_widget.metaObject().className()}, "
+                        f"object={child_widget.objectName() or '<unnamed>'!r}, "
+                        f"geometry={child_widget.geometry().getRect()}, "
+                        f"visible={child_widget.isVisible()}"
+                    )
+
+        root_layout = self.layout()
+        if root_layout is not None:
+            logger.info(f"{prefix} ===== Root layout tree =====")
+            log_layout_tree(root_layout)
+
+        logger.info(
+            f"{prefix} ===== End Task Editor widget diagnostic ====="
+        )
+
     def showEvent(self, event: Any) -> None:
         super().showEvent(event)
         center_widget_on_cursor_screen(self)
+        self._schedule_runtime_layout_diagnostic()

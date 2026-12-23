@@ -30,6 +30,14 @@ SAVE_MEMORY_TOOL_SCHEMA: Dict[str, Any] = {
                     "items": {"type": "string"},
                     "description": "1 to 4 lowercase category tags (e.g. ['education', 'ai', 'ethorax']).",
                 },
+                "status": {
+                    "type": "string",
+                    "enum": ["disabled", "enabled", "all_time"],
+                    "description": (
+                        "Optional memory status: 'enabled' (default normal two-tier recall), "
+                        "'all_time' (always injected into every prompt), or 'disabled' (never recalled/injected)."
+                    ),
+                },
             },
             "required": ["summary", "content"],
         },
@@ -39,6 +47,25 @@ SAVE_MEMORY_TOOL_SCHEMA: Dict[str, Any] = {
 
 def is_hidden_always_active_tool(tool_name: str) -> bool:
     return str(tool_name or "").strip() in ALWAYS_ACTIVE_HIDDEN_TOOLS
+
+
+def is_hidden_tool_enabled(tool_name: str, settings: Dict[str, Any] | None = None) -> bool:
+    # Checks Settings to see whether an always-active hidden tool is turned ON by the user
+    clean_name: str = str(tool_name or "").strip()
+    if clean_name not in ALWAYS_ACTIVE_HIDDEN_TOOLS:
+        return True
+    active_settings: Dict[str, Any]
+    if isinstance(settings, dict):
+        active_settings = settings
+    else:
+        from core.ui.settings.config_store import load_settings
+
+        active_settings = load_settings()
+    if clean_name == "save_memory":
+        return bool(active_settings.get("hidden_tool_save_memory", True))
+    if clean_name == "ask_user_clarification":
+        return bool(active_settings.get("hidden_tool_ask_user_clarification", True))
+    return True
 
 
 def filter_visible_tool_names(tool_names: List[str]) -> List[str]:

@@ -1,2337 +1,2554 @@
 {
-    "application": {
-        "name": "Ethorax",
-        "version": "1.0.0",
-        "developer": "Zigatronz",
-        "description": "Low-overhead desktop productivity framework and AI command overlay launcher",
-        "motto": "At your service. Zero-overhead intelligence at the speed of thought."
-    },
-    "extension_categories": [
-        "entertainment",
-        "utility",
-        "productivity",
-        "system"
+  "application": {
+    "name": "Ethorax",
+    "version": "1.0.0",
+    "developer": "Zigatronz",
+    "description": "Low-overhead desktop productivity framework and AI command overlay launcher",
+    "motto": "At your service. Zero-overhead intelligence at the speed of thought."
+  },
+  "extension_categories": [
+    "entertainment",
+    "utility",
+    "productivity",
+    "system"
+  ],
+  "default_settings": {
+    "username": "",
+    "address": "",
+    "ollama_host": "127.0.0.1",
+    "ollama_port": 11434,
+    "main_model": "qwen3:8b",
+    "slm_model": "phi4-mini:latest",
+    "tool_filter_model": "",
+    "vlm_model": "moondream:latest",
+    "slm_debounce_ms": 150,
+    "tool_prune_interval": 3,
+    "global_hotkey": "Alt+Space",
+    "shortcut_new_session": "Ctrl+N",
+    "shortcut_next_session": "Ctrl+Tab",
+    "shortcut_prev_session": "Ctrl+Shift+Tab",
+    "start_with_os": false,
+    "log_level": "DEBUG",
+    "new_chat_on_open": false,
+    "theme": "ethorax",
+    "prompt_overlay_max_suggestions": 5,
+    "notification_style": "ethorax",
+    "notification_sound_enabled": true,
+    "startup_splash_duration_ms": 1000,
+    "chat_win_width": 1180,
+    "chat_win_height": 700,
+    "chat_win_offset_x": -1,
+    "chat_win_offset_y": -1,
+    "mesh_enabled": true,
+    "mesh_discovery_enabled": true,
+    "mesh_node_id": "",
+    "mesh_node_name": "",
+    "mesh_allowed_tools": [
+      "*"
     ],
-    "default_settings": {
-        "username": "",
-        "address": "",
-        "ollama_host": "127.0.0.1",
-        "ollama_port": 11434,
-        "main_model": "qwen3:8b",
-        "slm_model": "phi4-mini:latest",
-        "tool_filter_model": "",
-        "vlm_model": "moondream:latest",
-        "slm_debounce_ms": 150,
-        "tool_prune_interval": 3,
-        "global_hotkey": "Alt+Space",
-        "shortcut_new_session": "Ctrl+N",
-        "shortcut_next_session": "Ctrl+Tab",
-        "shortcut_prev_session": "Ctrl+Shift+Tab",
-        "start_with_os": false,
-        "log_level": "DEBUG",
-        "new_chat_on_open": false,
-        "theme": "ethorax",
-        "prompt_overlay_max_suggestions": 5,
-        "notification_style": "ethorax",
-        "notification_sound_enabled": true,
-        "startup_splash_duration_ms": 1000,
-        "chat_win_width": 1180,
-        "chat_win_height": 700,
-        "chat_win_offset_x": -1,
-        "chat_win_offset_y": -1,
-        "mesh_enabled": true,
-        "mesh_discovery_enabled": true,
-        "mesh_node_id": "",
-        "mesh_node_name": "",
-        "mesh_allowed_tools": [
-            "*"
-        ],
-        "searxng_enabled": false,
-        "searxng_url": "",
-        "searxng_approved_urls": [],
-        "searxng_denied_urls": [],
-        "deep_research_max_iterations": 3,
-        "deep_research_queries_per_round": 3,
-        "deep_research_search_results_per_query": 5,
-        "deep_research_urls_per_round": 3,
-        "deep_research_max_page_chars": 7500,
-        "deep_research_page_timeout_sec": 15,
-        "deep_research_num_ctx": 8192,
-        "deep_research_planner_temp": 0.1,
-        "deep_research_report_temp": 0.25,
-        "deep_research_model_mode": "main_llm",
-        "react_max_steps": 6
-    },
-    "core_tools": [
-        {
-            "type": "function",
-            "ui_bound": false,
-            "requires": [],
-            "keywords": [
-                "setting",
-                "settings",
-                "config",
-                "configuration",
-                "preference",
-                "preferences",
-                "option",
-                "options",
-                "hotkey",
-                "model",
-                "theme",
+    "searxng_enabled": false,
+    "searxng_url": "",
+    "searxng_approved_urls": [],
+    "searxng_denied_urls": [],
+    "deep_research_max_iterations": 3,
+    "deep_research_queries_per_round": 3,
+    "deep_research_search_results_per_query": 5,
+    "deep_research_urls_per_round": 3,
+    "deep_research_max_page_chars": 7500,
+    "deep_research_page_timeout_sec": 15,
+    "deep_research_num_ctx": 8192,
+    "deep_research_planner_temp": 0.1,
+    "deep_research_report_temp": 0.25,
+    "deep_research_model_mode": "main_llm",
+    "react_max_steps": 6,
+    "notification_sound_volume": 80,
+    "hidden_tool_save_memory": true,
+    "hidden_tool_ask_user_clarification": true,
+    "thinking_effort_default": "low",
+    "thinking_num_ctx": 4096,
+    "thinking_searxng_max_queries": 3,
+    "thinking_high_max_iterations": 4,
+    "thinking_xhigh_max_search_loops": 4,
+    "thinking_xhigh_max_cycles": 10,
+    "mesh_rpc_timeout_sec": 600,
+    "workspace_max_retries": 3,
+    "workspace_max_searxng_queries": 2
+  },
+  "core_tools": [
+    {
+      "type": "function",
+      "ui_bound": false,
+      "requires": [],
+      "keywords": [
+        "setting",
+        "settings",
+        "config",
+        "configuration",
+        "preference",
+        "preferences",
+        "option",
+        "options",
+        "hotkey",
+        "model",
+        "theme",
+        "username",
+        "address",
+        "host",
+        "port"
+      ],
+      "group": "settings",
+      "function": {
+        "name": "get_setting",
+        "description": "Reads a specific configuration setting or all current settings in Ethorax.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "key": {
+              "type": "string",
+              "description": "The setting key to inspect, or 'all' to return all settings.",
+              "enum": [
+                "all",
                 "username",
                 "address",
-                "host",
-                "port"
-            ],
-            "group": "settings",
-            "function": {
-                "name": "get_setting",
-                "description": "Reads a specific configuration setting or all current settings in Ethorax.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "key": {
-                            "type": "string",
-                            "description": "The setting key to inspect, or 'all' to return all settings.",
-                            "enum": [
-                                "all",
-                                "username",
-                                "address",
-                                "ollama_host",
-                                "ollama_port",
-                                "main_model",
-                                "slm_model",
-                                "tool_filter_model",
-                                "vlm_model",
-                                "slm_debounce_ms",
-                                "tool_prune_interval",
-                                "react_max_steps",
-                                "global_hotkey",
-                                "shortcut_new_session",
-                                "shortcut_next_session",
-                                "shortcut_prev_session",
-                                "start_with_os",
-                                "log_level",
-                                "new_chat_on_open",
-                                "theme",
-                                "prompt_overlay_max_suggestions",
-                                "notification_style",
-                                "notification_sound_enabled",
-                                "startup_splash_duration_ms",
-                                "chat_win_width",
-                                "chat_win_height",
-                                "chat_win_offset_x",
-                                "chat_win_offset_y",
-                                "searxng_enabled",
-                                "searxng_url",
-                                "deep_research_max_iterations",
-                                "deep_research_queries_per_round",
-                                "deep_research_search_results_per_query",
-                                "deep_research_urls_per_round",
-                                "deep_research_max_page_chars",
-                                "deep_research_page_timeout_sec",
-                                "deep_research_num_ctx",
-                                "deep_research_planner_temp",
-                                "deep_research_report_temp",
-                                "deep_research_model_mode",
-                                "enabled_extensions"
-                            ]
-                        }
-                    },
-                    "required": []
-                }
-            }
-        },
-        {
-            "type": "function",
-            "ui_bound": false,
-            "requires": [],
-            "keywords": [
-                "change",
-                "update",
-                "set",
-                "modify",
-                "switch",
-                "setting",
-                "settings",
-                "config",
+                "ollama_host",
+                "ollama_port",
+                "main_model",
+                "slm_model",
+                "tool_filter_model",
+                "vlm_model",
+                "slm_debounce_ms",
+                "tool_prune_interval",
+                "react_max_steps",
+                "global_hotkey",
+                "shortcut_new_session",
+                "shortcut_next_session",
+                "shortcut_prev_session",
+                "start_with_os",
+                "log_level",
+                "new_chat_on_open",
                 "theme",
-                "hotkey",
-                "model",
-                "username",
-                "address",
-                "log",
-                "notification",
-                "debounce"
-            ],
-            "group": "settings",
-            "function": {
-                "name": "change_setting",
-                "description": "Modifies a system or application configuration setting in Ethorax.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "key": {
-                            "type": "string",
-                            "description": "The exact setting key name to update.",
-                            "enum": [
-                                "username",
-                                "address",
-                                "ollama_host",
-                                "ollama_port",
-                                "main_model",
-                                "slm_model",
-                                "tool_filter_model",
-                                "vlm_model",
-                                "slm_debounce_ms",
-                                "tool_prune_interval",
-                                "react_max_steps",
-                                "global_hotkey",
-                                "shortcut_new_session",
-                                "shortcut_next_session",
-                                "shortcut_prev_session",
-                                "start_with_os",
-                                "log_level",
-                                "new_chat_on_open",
-                                "theme",
-                                "prompt_overlay_max_suggestions",
-                                "notification_style",
-                                "notification_sound_enabled",
-                                "startup_splash_duration_ms",
-                                "chat_win_width",
-                                "chat_win_height",
-                                "chat_win_offset_x",
-                                "chat_win_offset_y",
-                                "searxng_enabled",
-                                "searxng_url",
-                                "deep_research_max_iterations",
-                                "deep_research_queries_per_round",
-                                "deep_research_search_results_per_query",
-                                "deep_research_urls_per_round",
-                                "deep_research_max_page_chars",
-                                "deep_research_page_timeout_sec",
-                                "deep_research_num_ctx",
-                                "deep_research_planner_temp",
-                                "deep_research_report_temp",
-                                "deep_research_model_mode"
-                            ]
-                        },
-                        "value": {
-                            "type": "string",
-                            "description": "The new value to assign to the specified setting key."
-                        }
-                    },
-                    "required": [
-                        "key",
-                        "value"
-                    ]
-                }
+                "prompt_overlay_max_suggestions",
+                "notification_style",
+                "notification_sound_enabled",
+                "startup_splash_duration_ms",
+                "chat_win_width",
+                "chat_win_height",
+                "chat_win_offset_x",
+                "chat_win_offset_y",
+                "searxng_enabled",
+                "searxng_url",
+                "deep_research_max_iterations",
+                "deep_research_queries_per_round",
+                "deep_research_search_results_per_query",
+                "deep_research_urls_per_round",
+                "deep_research_max_page_chars",
+                "deep_research_page_timeout_sec",
+                "deep_research_num_ctx",
+                "deep_research_planner_temp",
+                "deep_research_report_temp",
+                "deep_research_model_mode",
+                "notification_sound_volume",
+                "hidden_tool_save_memory",
+                "hidden_tool_ask_user_clarification",
+                "thinking_effort_default",
+                "thinking_num_ctx",
+                "thinking_searxng_max_queries",
+                "thinking_high_max_iterations",
+                "thinking_xhigh_max_search_loops",
+                "thinking_xhigh_max_cycles",
+                "mesh_rpc_timeout_sec",
+                "workspace_max_retries",
+                "workspace_max_searxng_queries",
+                "enabled_extensions"
+              ]
             }
-        },
-        {
-            "type": "function",
-            "ui_bound": true,
-            "requires": [],
-            "keywords": [
-                "open",
-                "show",
-                "settings",
-                "preferences",
-                "config",
-                "configuration",
-                "dialog",
-                "window"
-            ],
-            "group": "settings",
-            "function": {
-                "name": "open_settings",
-                "description": "Opens the native Ethorax settings dialog window for configuration.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "focus_tab": {
-                            "type": "string",
-                            "description": "Optional tab to highlight in the settings dialog.",
-                            "enum": [
-                                "general",
-                                "models",
-                                "prompt_overlay",
-                                "extensions",
-                                "mesh",
-                                "tasks",
-                                "memory",
-                                "about"
-                            ]
-                        }
-                    },
-                    "required": []
-                }
-            }
-        },
-        {
-            "type": "function",
-            "ui_bound": true,
-            "requires": [],
-            "keywords": [
-                "create",
-                "new",
-                "scaffold",
-                "build",
-                "extension",
-                "plugin",
-                "addon",
-                "wizard"
-            ],
-            "group": "extensions",
-            "function": {
-                "name": "create_extension",
-                "description": "Launches the Ethorax Extension Creation Wizard or scaffolds a new extension from a template.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "ext_name": {
-                            "type": "string",
-                            "description": "Optional name for the new extension."
-                        },
-                        "category": {
-                            "type": "string",
-                            "description": "Optional category for the extension.",
-                            "enum": [
-                                "entertainment",
-                                "utility",
-                                "productivity",
-                                "system"
-                            ]
-                        },
-                        "template": {
-                            "type": "string",
-                            "description": "Optional template identifier to preselect.",
-                            "enum": [
-                                "default",
-                                "external_script",
-                                "simple_bmi",
-                                "cpu_ram_graph"
-                            ]
-                        }
-                    },
-                    "required": []
-                }
-            }
-        },
-        {
-            "type": "function",
-            "ui_bound": true,
-            "requires": [],
-            "keywords": [
-                "extension",
-                "extensions",
-                "plugin",
-                "plugins",
-                "enable",
-                "disable",
-                "toggle",
-                "turn",
-                "activate",
-                "deactivate",
-                "manage"
-            ],
-            "group": "extensions",
-            "function": {
-                "name": "manage_extension",
-                "description": "Enables or disables a single installed Ethorax extension, or bulk-enables / bulk-disables ALL installed extensions in one call.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "ext_id": {
-                            "type": "string",
-                            "description": "The extension ID (e.g., 'datetime', 'cookiejar', 'discord_bot', 'whatsapp_bot', 'whatsapp_assist', 'weather'), or 'all' when performing a bulk action. Optional if action is 'enable_all' or 'disable_all'."
-                        },
-                        "action": {
-                            "type": "string",
-                            "description": "Action to perform: 'enable' or 'disable' a specific extension, or 'enable_all' / 'disable_all' for all extensions at once.",
-                            "enum": [
-                                "enable",
-                                "disable",
-                                "enable_all",
-                                "disable_all"
-                            ]
-                        }
-                    },
-                    "required": [
-                        "action"
-                    ]
-                }
-            }
-        },
-        {
-            "type": "function",
-            "ui_bound": false,
-            "requires": [],
-            "keywords": [
-                "notify",
-                "notification",
-                "alert",
-                "toast",
-                "remind",
-                "popup",
-                "message"
-            ],
-            "group": "notifications",
-            "function": {
-                "name": "send_notification",
-                "description": "Dispatches a desktop notification using the configured Ethorax KDE Neon or OS style.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "title": {
-                            "type": "string",
-                            "description": "Notification title."
-                        },
-                        "message": {
-                            "type": "string",
-                            "description": "Notification body text."
-                        },
-                        "level": {
-                            "type": "string",
-                            "description": "Notification severity level.",
-                            "enum": [
-                                "notify",
-                                "warning",
-                                "error"
-                            ]
-                        }
-                    },
-                    "required": [
-                        "title",
-                        "message"
-                    ]
-                }
-            }
-        },
-        {
-            "type": "function",
-            "ui_bound": true,
-            "requires": [],
-            "keywords": [
-                "clear",
-                "reset",
-                "wipe",
-                "clean",
-                "chat",
-                "history",
-                "conversation",
-                "fresh"
-            ],
-            "group": "sessions",
-            "function": {
-                "name": "clear_chat_history",
-                "description": "Clears the active chat session context and starts a fresh conversation.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "confirm": {
-                            "type": "boolean",
-                            "description": "Optional confirmation flag indicating intent to clear current history."
-                        }
-                    },
-                    "required": []
-                }
-            }
-        },
-        {
-            "type": "function",
-            "ui_bound": true,
-            "requires": [],
-            "keywords": [
-                "reload",
-                "refresh",
-                "rescan",
-                "extension",
-                "extensions",
-                "plugin",
-                "plugins"
-            ],
-            "group": "extensions",
-            "function": {
-                "name": "reload_extensions",
-                "description": "Reloads all installed Ethorax extensions in-place without restarting the application.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {},
-                    "required": []
-                }
-            }
-        },
-        {
-            "type": "function",
-            "ui_bound": true,
-            "requires": [],
-            "keywords": [
-                "restart",
-                "reboot",
-                "relaunch",
-                "ethorax",
-                "app",
-                "application"
-            ],
-            "group": "app_control",
-            "function": {
-                "name": "restart_app",
-                "description": "Cleanly restarts the Ethorax desktop application.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {},
-                    "required": []
-                }
-            }
-        },
-        {
-            "type": "function",
-            "ui_bound": true,
-            "requires": [],
-            "keywords": [
-                "restart",
-                "admin",
-                "administrator",
-                "elevated",
-                "elevation",
-                "uac",
-                "relaunch",
-                "ethorax",
-                "app",
-                "application",
-                "windows"
-            ],
-            "group": "app_control",
-            "function": {
-                "name": "restart_app_with_admin",
-                "description": "Windows-exclusive: restarts the Ethorax desktop application elevated as Administrator via Windows ShellExecute 'runas' (UAC prompt).",
-                "parameters": {
-                    "type": "object",
-                    "properties": {},
-                    "required": []
-                }
-            }
-        },
-        {
-            "type": "function",
-            "ui_bound": false,
-            "requires": [],
-            "keywords": [
-                "mesh",
-                "peer",
-                "peers",
-                "machine",
-                "machines",
-                "device",
-                "devices",
-                "remote",
-                "paired",
-                "network",
-                "lan",
-                "tailscale"
-            ],
-            "group": "mesh",
-            "function": {
-                "name": "list_mesh_peers",
-                "description": "Lists all paired Peer-to-Peer Mesh Ethorax machines and their live online or offline status.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {},
-                    "required": []
-                }
-            }
-        },
-        {
-            "type": "function",
-            "ui_bound": false,
-            "requires": [],
-            "keywords": [
-                "remote",
-                "peer",
-                "mesh",
-                "machine",
-                "device",
-                "notify",
-                "notification",
-                "alert",
-                "send"
-            ],
-            "group": "mesh",
-            "function": {
-                "name": "send_remote_notification",
-                "description": "Sends an encrypted desktop toast notification to a paired remote Ethorax machine on the LAN or Tailscale mesh.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "target_peer": {
-                            "type": "string",
-                            "description": "Display name, hostname, or node ID of the paired target machine."
-                        },
-                        "title": {
-                            "type": "string",
-                            "description": "Notification title."
-                        },
-                        "message": {
-                            "type": "string",
-                            "description": "Notification message body."
-                        },
-                        "level": {
-                            "type": "string",
-                            "description": "Notification severity level.",
-                            "enum": [
-                                "notify",
-                                "warning",
-                                "error"
-                            ]
-                        }
-                    },
-                    "required": [
-                        "target_peer",
-                        "title",
-                        "message"
-                    ]
-                }
-            }
-        },
-        {
-            "type": "function",
-            "ui_bound": false,
-            "requires": [],
-            "keywords": [
-                "remote",
-                "peer",
-                "mesh",
-                "machine",
-                "device",
-                "run",
-                "execute",
-                "tool",
-                "rpc",
-                "server",
-                "laptop",
-                "desktop"
-            ],
-            "group": "mesh",
-            "function": {
-                "name": "run_remote_tool",
-                "description": "Executes an allowed tool on a paired remote Ethorax machine over AES-128-GCM encrypted RPC and returns its result.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "target_peer": {
-                            "type": "string",
-                            "description": "Display name, hostname, or node ID of the paired target machine."
-                        },
-                        "tool_name": {
-                            "type": "string",
-                            "description": "Exact tool name to run on the remote Ethorax machine."
-                        },
-                        "arguments": {
-                            "type": "object",
-                            "description": "JSON dictionary of arguments to pass to the remote tool."
-                        }
-                    },
-                    "required": [
-                        "target_peer",
-                        "tool_name"
-                    ]
-                }
-            }
-        },
-        {
-            "type": "function",
-            "ui_bound": false,
-            "requires": [
-                "searxng"
-            ],
-            "keywords": [
-                "search",
-                "google",
-                "online",
-                "web",
-                "internet",
-                "news",
-                "latest",
-                "current",
-                "lookup",
-                "find",
-                "price",
-                "stock",
-                "release",
-                "article",
-                "articles",
-                "headline",
-                "headlines",
-                "searxng",
-                "look",
-                "up",
-                "browse",
-                "check",
-                "verify",
-                "website",
-                "site"
-            ],
-            "group": "web",
-            "function": {
-                "name": "web_search",
-                "description": "Searches the web online via the connected SearXNG instance and returns ranked results with titles, URLs, and snippets. Always call web_search before fetch_webpage whenever you do not yet have a verified URL.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "query": {
-                            "type": "string",
-                            "description": "Search query string to look up online."
-                        },
-                        "categories": {
-                            "type": "string",
-                            "description": "Optional SearXNG category such as 'general', 'news', 'science', or 'it'."
-                        },
-                        "max_results": {
-                            "type": "integer",
-                            "description": "Maximum number of search results to return (default 6, max 12)."
-                        }
-                    },
-                    "required": [
-                        "query"
-                    ]
-                }
-            }
-        },
-        {
-            "type": "function",
-            "ui_bound": false,
-            "requires": [
-                "searxng"
-            ],
-            "keywords": [
-                "image",
-                "images",
-                "wallpaper",
-                "wallpapers",
-                "photo",
-                "photos",
-                "picture",
-                "pictures",
-                "pic",
-                "pics",
-                "gallery",
-                "pull",
-                "art",
-                "illustration",
-                "backdrop",
-                "background",
-                "meme",
-                "memes"
-            ],
-            "group": "web",
-            "function": {
-                "name": "search_web_images",
-                "description": "Searches the web for actual images via SearXNG, downloads verified images into Ethorax chat attachments, and displays them directly inside the chat UI.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "query": {
-                            "type": "string",
-                            "description": "Image search query (e.g., 'cyberpunk city wallpaper 4k', 'red panda photo')."
-                        },
-                        "max_results": {
-                            "type": "integer",
-                            "description": "Maximum number of images to download and display (default 4, max 6)."
-                        }
-                    },
-                    "required": [
-                        "query"
-                    ]
-                }
-            }
-        },
-        {
-            "type": "function",
-            "ui_bound": false,
-            "requires": [],
-            "keywords": [
-                "fetch",
-                "read",
-                "scrape",
-                "open",
-                "webpage",
-                "website",
-                "url",
-                "link",
-                "http",
-                "https",
-                "page",
-                "article",
-                "summarize"
-            ],
-            "group": "web",
-            "function": {
-                "name": "fetch_webpage",
-                "description": "Fetches a verified webpage URL (from web_search results or provided directly by the user) using curl_cffi and extracts clean readable Markdown using trafilatura.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "url": {
-                            "type": "string",
-                            "description": "Full HTTP or HTTPS webpage URL to fetch and extract."
-                        },
-                        "max_chars": {
-                            "type": "integer",
-                            "description": "Optional maximum output length in characters for extracted Markdown (default 4000, automatically capped to stay gentle on the active LLM context window)."
-                        },
-                        "max_length": {
-                            "type": "integer",
-                            "description": "Alias for max_chars: maximum output length in characters to return from the webpage."
-                        }
-                    },
-                    "required": [
-                        "url"
-                    ]
-                }
-            }
-        },
-        {
-            "type": "function",
-            "ui_bound": false,
-            "requires": [
-                "searxng"
-            ],
-            "keywords": [
-                "research",
-                "deep",
-                "investigate",
-                "report",
-                "comprehensive",
-                "in-depth",
-                "analyze",
-                "study",
-                "compare",
-                "comparison",
-                "survey"
-            ],
-            "group": "web",
-            "function": {
-                "name": "deep_research",
-                "description": "Runs iterative multi-step Deep Research using SearXNG, curl_cffi webpage retrieval, trafilatura Markdown extraction, and LLM synthesis to produce a cited Markdown report.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "topic": {
-                            "type": "string",
-                            "description": "Research question or topic to investigate thoroughly online."
-                        },
-                        "max_iterations": {
-                            "type": "integer",
-                            "description": "Maximum planner-search-read iterations (default 3, max 4)."
-                        }
-                    },
-                    "required": [
-                        "topic"
-                    ]
-                }
-            }
-        },
-        {
-            "type": "function",
-            "ui_bound": false,
-            "requires": [],
-            "keywords": [
-                "image",
-                "images",
-                "photo",
-                "picture",
-                "screenshot",
-                "attached",
-                "attachment",
-                "describe",
-                "ocr",
-                "vision",
-                "vlm",
-                "visual",
-                "inspect"
-            ],
-            "group": "vision",
-            "function": {
-                "name": "analyze_image",
-                "description": "Inspects an attached or local image using the configured Vision Language Model (VLM) tool and returns a detailed visual analysis answering the requested question.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "image_path": {
-                            "type": "string",
-                            "description": "Relative path to the attached image (e.g., 'userdata/history/attachments/img_....png')."
-                        },
-                        "question": {
-                            "type": "string",
-                            "description": "Specific visual question or instruction for the VLM (defaults to describing and analyzing the image)."
-                        }
-                    },
-                    "required": [
-                        "image_path"
-                    ]
-                }
-            }
-        },
-        {
-            "type": "function",
-            "ui_bound": false,
-            "requires": [],
-            "keywords": [
-                "session",
-                "sessions",
-                "chat",
-                "chats",
-                "history",
-                "conversation",
-                "conversations",
-                "list",
-                "previous",
-                "past"
-            ],
-            "group": "sessions",
-            "function": {
-                "name": "list_chat_sessions",
-                "description": "Lists saved Ethorax chat sessions with their IDs, titles, models, timestamps, and message counts.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "limit": {
-                            "type": "integer",
-                            "description": "Optional maximum number of recent sessions to return (default 20)."
-                        }
-                    },
-                    "required": []
-                }
-            }
-        },
-        {
-            "type": "function",
-            "ui_bound": false,
-            "requires": [],
-            "keywords": [
-                "session",
-                "info",
-                "details",
-                "metadata",
-                "current",
-                "active",
-                "stats",
-                "conversation"
-            ],
-            "group": "sessions",
-            "function": {
-                "name": "get_session_info",
-                "description": "Returns detailed metadata and summary info for a specific chat session (or the currently active session if session_id is omitted).",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "session_id": {
-                            "type": "string",
-                            "description": "Optional session ID (e.g., 'session_a1b2c3d4'). Omit to inspect the active session."
-                        }
-                    },
-                    "required": []
-                }
-            }
-        },
-        {
-            "type": "function",
-            "ui_bound": false,
-            "requires": [],
-            "keywords": [
-                "pdf",
-                "document",
-                "doc",
-                "file",
-                "attached",
-                "attachment",
-                "paper",
-                "report",
-                "page",
-                "pages",
-                "extract",
-                "read"
-            ],
-            "group": "documents",
-            "function": {
-                "name": "read_pdf",
-                "description": "Reads an attached or local PDF document and converts its content to clean Markdown using PyMuPDF4LLM.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "pdf_path": {
-                            "type": "string",
-                            "description": "Relative path to the attached PDF file (e.g., 'userdata/history/attachments/pdf_....pdf')."
-                        },
-                        "pages": {
-                            "type": "string",
-                            "description": "Optional 1-based page selection such as '1-3' or '1,4,5'. Omit to read the full document."
-                        },
-                        "max_chars": {
-                            "type": "integer",
-                            "description": "Optional character cap for extracted Markdown (default 16000)."
-                        }
-                    },
-                    "required": [
-                        "pdf_path"
-                    ]
-                }
-            }
-        },
-        {
-            "type": "function",
-            "ui_bound": false,
-            "requires": [],
-            "keywords": [
-                "list",
-                "dir",
-                "directory",
-                "folder",
-                "files",
-                "tree",
-                "ls",
-                "browse",
-                "contents",
-                "explore",
-                "subfolders"
-            ],
-            "group": "filesystem",
-            "function": {
-                "name": "list_dir",
-                "description": "Lists files and subdirectories inside a local directory path (defaults to the Ethorax workspace root if path is omitted).",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "path": {
-                            "type": "string",
-                            "description": "Directory path to list (relative to Ethorax root, '~', or an absolute filesystem path). Defaults to '.'."
-                        },
-                        "include_hidden": {
-                            "type": "boolean",
-                            "description": "Include dotfiles and hidden folders starting with '.' (default false)."
-                        },
-                        "max_entries": {
-                            "type": "integer",
-                            "description": "Maximum number of items to return (default 200, max 500)."
-                        }
-                    },
-                    "required": []
-                }
-            }
-        },
-        {
-            "type": "function",
-            "ui_bound": false,
-            "requires": [],
-            "keywords": [
-                "read",
-                "file",
-                "open",
-                "view",
-                "cat",
-                "inspect",
-                "text",
-                "json",
-                "log",
-                "script",
-                "source"
-            ],
-            "group": "filesystem",
-            "function": {
-                "name": "read_file",
-                "description": "Reads the UTF-8 text content of a local file, with optional line range slicing and character limit.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "path": {
-                            "type": "string",
-                            "description": "Path to the file to read (relative to Ethorax root, '~', or an absolute path)."
-                        },
-                        "start_line": {
-                            "type": "integer",
-                            "description": "Optional 1-based starting line number."
-                        },
-                        "end_line": {
-                            "type": "integer",
-                            "description": "Optional 1-based inclusive ending line number."
-                        },
-                        "max_chars": {
-                            "type": "integer",
-                            "description": "Maximum characters to return (default 24000, max 100000)."
-                        }
-                    },
-                    "required": [
-                        "path"
-                    ]
-                }
-            }
-        },
-        {
-            "type": "function",
-            "ui_bound": false,
-            "requires": [],
-            "keywords": [
-                "write",
-                "file",
-                "save",
-                "create",
-                "append",
-                "edit",
-                "output",
-                "export",
-                "text",
-                "json"
-            ],
-            "group": "filesystem",
-            "function": {
-                "name": "write_file",
-                "description": "Writes or appends UTF-8 text content to a local file on disk, creating parent directories if needed.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "path": {
-                            "type": "string",
-                            "description": "Target file path (relative to Ethorax root, '~', or an absolute path)."
-                        },
-                        "content": {
-                            "type": "string",
-                            "description": "Text content to write into the file."
-                        },
-                        "mode": {
-                            "type": "string",
-                            "description": "Write mode: 'overwrite' replaces the file (default), 'append' adds to the end.",
-                            "enum": [
-                                "overwrite",
-                                "append"
-                            ]
-                        },
-                        "create_dirs": {
-                            "type": "boolean",
-                            "description": "Automatically create missing parent directories (default true)."
-                        }
-                    },
-                    "required": [
-                        "path",
-                        "content"
-                    ]
-                }
-            }
-        },
-        {
-            "type": "function",
-            "ui_bound": false,
-            "requires": [],
-            "keywords": [
-                "move",
-                "rename",
-                "relocate",
-                "transfer",
-                "mv",
-                "file",
-                "folder",
-                "directory",
-                "path",
-                "organize",
-                "sort"
-            ],
-            "group": "filesystem",
-            "function": {
-                "name": "move_path",
-                "description": "Moves or renames a local file or folder. If destination is an existing directory (or ends with a path separator / into_directory=true), moves source inside that directory; otherwise moves or renames source to destination.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "source": {
-                            "type": "string",
-                            "description": "Existing file or folder path to move or rename (relative to Ethorax root, '~', or an absolute path)."
-                        },
-                        "destination": {
-                            "type": "string",
-                            "description": "Target file/folder path or target directory to move source into."
-                        },
-                        "conflict_policy": {
-                            "type": "string",
-                            "description": "How to handle an existing file/folder at the target path: 'error' (default), 'rename' (auto-suffix like 'file (1).ext'), or 'overwrite' (moves old target to Trash before replacing).",
-                            "enum": [
-                                "error",
-                                "rename",
-                                "overwrite"
-                            ]
-                        },
-                        "create_dirs": {
-                            "type": "boolean",
-                            "description": "Automatically create missing parent/destination directories (default true)."
-                        },
-                        "into_directory": {
-                            "type": "boolean",
-                            "description": "If true, treat destination as a target directory even if it does not exist yet and place source inside it (default false)."
-                        }
-                    },
-                    "required": [
-                        "source",
-                        "destination"
-                    ]
-                }
-            }
-        },
-        {
-            "type": "function",
-            "ui_bound": false,
-            "requires": [],
-            "keywords": [
-                "delete",
-                "remove",
-                "trash",
-                "recycle",
-                "bin",
-                "discard",
-                "rm",
-                "file",
-                "folder",
-                "directory",
-                "path"
-            ],
-            "group": "filesystem",
-            "function": {
-                "name": "delete_path",
-                "description": "Non-destructively deletes a local file or folder by moving it to the operating system Trash / Recycle Bin.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "path": {
-                            "type": "string",
-                            "description": "Path to the file or folder to move to the system Trash / Recycle Bin (relative to Ethorax root, '~', or an absolute path)."
-                        }
-                    },
-                    "required": [
-                        "path"
-                    ]
-                }
-            }
-        },
-        {
-            "type": "function",
-            "ui_bound": false,
-            "requires": [],
-            "keywords": [
-                "task",
-                "tasks",
-                "schedule",
-                "remind",
-                "reminder",
-                "alarm",
-                "timer",
-                "cron",
-                "recurring",
-                "daily",
-                "weekly",
-                "monthly",
-                "automate",
-                "automation",
-                "monitor",
-                "alert",
-                "every",
-                "watch",
-                "watchdog",
-                "watcher",
-                "folder",
-                "directory",
-                "extension",
-                "whenever",
-                "arrives",
-                "appears",
-                "dropped",
-                "organize",
-                "click",
-                "prompt",
-                "ask",
-                "confirm",
-                "if",
-                "logic",
-                "branch",
-                "flow",
-                "workflow",
-                "interactive",
-                "new file",
-                "new files",
-                "only new",
-                "create task",
-                "new task",
-                "prompt overlay",
-                "notify me",
-                "click on"
-            ],
-            "group": "tasks",
-            "function": {
-                "name": "create_task",
-                "description": "Creates a scheduled automated task (once, interval, or calendar), condition-guarded monitor, or custom multi-step workflow in Ethorax's Task Engine. For folder watching tasks, prefer 'create_folder_watch_task' because its flat parameters are simpler and more reliable.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "name": {
-                            "type": "string",
-                            "description": "Human-readable name for the task (e.g., Daily Standup Reminder)."
-                        },
-                        "schedule": {
-                            "type": "object",
-                            "description": "Schedule JSON object. Time-based types: once (with run_at ISO timestamp), interval (with interval_sec), or calendar (with calendar.frequency daily/weekly/monthly/annually and calendar.time HH:MM). Use forward slashes '/' in Windows paths."
-                        },
-                        "process": {
-                            "type": "object",
-                            "description": "Action JSON object. Use mode 'direct' with direct_actions=[{\"tool_name\": \"...\", \"tool_args\": {...}}], mode 'flow' with steps=[...] (notify, prompt, tool, if, switch, set_var), or mode 'slm' with slm_prompt and allowed_tools."
-                        },
-                        "condition": {
-                            "type": "object",
-                            "description": "Optional guard condition object with tool_name, tool_args, extract_path, operator (==, !=, >, <, >=, <=, contains, regex), and target_value."
-                        },
-                        "fire_policy": {
-                            "type": "object",
-                            "description": "Optional fire policy object with mode (always, on_change, or cooldown) and cooldown_sec."
-                        },
-                        "auto_disable_on_fire": {
-                            "type": "boolean",
-                            "description": "If true, disables the task automatically after it fires once."
-                        }
-                    },
-                    "required": [
-                        "name",
-                        "schedule",
-                        "process"
-                    ]
-                }
-            }
-        },
-        {
-            "type": "function",
-            "ui_bound": false,
-            "requires": [],
-            "keywords": [
-                "task",
-                "tasks",
-                "create task",
-                "new task",
-                "watch",
-                "watchdog",
-                "watcher",
-                "folder",
-                "directory",
-                "extension",
-                "new file",
-                "new files",
-                "only new",
-                "notify",
-                "notify me",
-                "notification",
-                "click",
-                "click on",
-                "tap",
-                "prompt",
-                "prompt overlay",
-                "ask",
-                "confirm",
-                "move",
-                "open",
-                "launch",
-                "app launcher"
-            ],
-            "group": "tasks",
-            "function": {
-                "name": "create_folder_watch_task",
-                "description": "PREFERRED tool for creating a lightweight OS-event (0% idle CPU) folder watchdog task with flat parameters. Supports watching for new files by extension, showing a clickable notification, opening a Prompt Overlay confirmation/custom dialog, and launching an app (app_launch), moving files (move_path), or running any core/extension tool.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "name": {
-                            "type": "string",
-                            "description": "Short task name (e.g., Open New STL in OrcaSlicer)."
-                        },
-                        "watch_path": {
-                            "type": "string",
-                            "description": "Folder path to watch. Prefer forward slashes for Windows paths, e.g. D:/Users/Zigatronz/DIY Projects/STL"
-                        },
-                        "extensions": {
-                            "type": "array",
-                            "items": {
-                                "type": "string"
-                            },
-                            "description": "File extensions to match, e.g. [\".stl\"] or [\".pdf\", \".docx\"]. Omit or pass [] to match any file."
-                        },
-                        "pattern": {
-                            "type": "string",
-                            "description": "Optional filename glob filter such as invoice_*."
-                        },
-                        "new_only": {
-                            "type": "boolean",
-                            "description": "True (default) to trigger strictly on newly created/added files while ignoring existing files and edits."
-                        },
-                        "recursive": {
-                            "type": "boolean",
-                            "description": "Watch subfolders recursively (default false)."
-                        },
-                        "process_existing": {
-                            "type": "boolean",
-                            "description": "Also process files already in the folder on start (default false)."
-                        },
-                        "notify_title": {
-                            "type": "string",
-                            "description": "Optional notification title when a matching file arrives."
-                        },
-                        "notify_message": {
-                            "type": "string",
-                            "description": "Optional clickable notification text. Supports placeholders {file_name}, {file_path}, {file_stem}, {file_ext}, {watch_dir}. Clicking the notification triggers prompt_question or the action."
-                        },
-                        "notify_click_required": {
-                            "type": "boolean",
-                            "description": "If true (default when notify_message is paired with prompt/action), wait for user to click the notification before prompting or running the action."
-                        },
-                        "prompt_question": {
-                            "type": "string",
-                            "description": "Optional Prompt Overlay confirmation/input question (e.g., Do you want to open Orca for {file_name}?)."
-                        },
-                        "prompt_options": {
-                            "type": "array",
-                            "items": {
-                                "type": "string"
-                            },
-                            "description": "Preset choices for Prompt Overlay (default [\"yes\", \"no\"])."
-                        },
-                        "on_blank": {
-                            "type": "string",
-                            "description": "Optional action when user hits Enter on a blank Prompt Overlay (e.g. yes or no)."
-                        },
-                        "launch_app": {
-                            "type": "string",
-                            "description": "Shorthand app/executable name to launch via app_launch (e.g., OrcaSlicer-WaveOverhangs or explorer.exe)."
-                        },
-                        "launch_args": {
-                            "type": "string",
-                            "description": "Arguments passed to launch_app (defaults to {file_path})."
-                        },
-                        "move_to": {
-                            "type": "string",
-                            "description": "Shorthand destination folder path to move matching files into (use forward slashes for Windows paths)."
-                        },
-                        "action_tool": {
-                            "type": "string",
-                            "description": "Optional explicit tool name to run (on match, on click, or on yes), e.g. app_launch, move_path, delete_path, send_notification."
-                        },
-                        "action_args": {
-                            "type": "object",
-                            "description": "Optional arguments object for action_tool. Supports placeholders {file_path}, {file_name}, {watch_dir}, {custom_var}."
-                        },
-                        "on_no_tool": {
-                            "type": "string",
-                            "description": "Optional tool name to run if user answers no (omit to do nothing)."
-                        },
-                        "on_no_args": {
-                            "type": "object",
-                            "description": "Optional arguments object for on_no_tool."
-                        },
-                        "on_custom_tool": {
-                            "type": "string",
-                            "description": "Optional tool name to run if user enters custom text in Prompt Overlay (captured in {custom_var})."
-                        },
-                        "on_custom_args": {
-                            "type": "object",
-                            "description": "Optional arguments object for on_custom_tool (may use {custom_var})."
-                        }
-                    },
-                    "required": [
-                        "name",
-                        "watch_path"
-                    ]
-                }
-            }
-        },
-        {
-            "type": "function",
-            "ui_bound": false,
-            "requires": [],
-            "keywords": [
-                "task",
-                "tasks",
-                "schedule",
-                "scheduled",
-                "reminders",
-                "alarms",
-                "automations",
-                "jobs",
-                "list",
-                "show"
-            ],
-            "group": "tasks",
-            "function": {
-                "name": "list_tasks",
-                "description": "Lists scheduled Ethorax automation tasks with their IDs, names, schedules, guard conditions, next_run timestamps, and enabled states.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "filter_enabled": {
-                            "type": "boolean",
-                            "description": "Optional filter: true for only enabled tasks, false for only disabled tasks, omit for all tasks."
-                        }
-                    },
-                    "required": []
-                }
-            }
-        },
-        {
-            "type": "function",
-            "ui_bound": false,
-            "requires": [],
-            "keywords": [
-                "task",
-                "tasks",
-                "inspect",
-                "details",
-                "info",
-                "config",
-                "configuration",
-                "view",
-                "show",
-                "watch",
-                "watchdog",
-                "schedule"
-            ],
-            "group": "tasks",
-            "function": {
-                "name": "get_task",
-                "description": "Retrieves the full configuration (schedule, watch folder/extensions, guard condition, fire_policy, and direct/SLM process actions) of a single Ethorax task by task_id or task_name. Call this before modifying a task when you need to inspect its exact current settings.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "task_id": {
-                            "type": "string",
-                            "description": "Task ID (e.g., 'task_a1b2c3d4') or exact/unique task name to inspect."
-                        }
-                    },
-                    "required": [
-                        "task_id"
-                    ]
-                }
-            }
-        },
-        {
-            "type": "function",
-            "ui_bound": false,
-            "requires": [],
-            "keywords": [
-                "task",
-                "tasks",
-                "update",
-                "edit",
-                "modify",
-                "reschedule",
-                "change",
-                "rename",
-                "adjust",
-                "configure",
-                "reconfigure",
-                "reminder",
-                "watch",
-                "watchdog",
-                "watcher",
-                "folder",
-                "extension",
-                "destination",
-                "notify",
-                "notification",
-                "click",
-                "prompt",
-                "prompt overlay",
-                "confirm"
-            ],
-            "group": "tasks",
-            "function": {
-                "name": "modify_task",
-                "description": "Modifies an existing Ethorax task by task_id or task_name. PREFERRED way to add/change clickable notifications, Prompt Overlay yes/no/custom confirmations, app launches, or file moves: pass the flat parameters (notify_title, notify_message, notify_click_required, prompt_question, prompt_options, move_to, launch_app, launch_args, action_tool, action_args, on_no_tool, on_custom_tool, on_blank) directly — Ethorax automatically builds the properly nested on_click -> prompt -> yes/no flow and preserves existing actions when omitted.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "task_id": {
-                            "type": "string",
-                            "description": "The task ID (from list_tasks) or exact/unique task name to modify."
-                        },
-                        "new_name": {
-                            "type": "string",
-                            "description": "Optional new display name for the task."
-                        },
-                        "enabled": {
-                            "type": "boolean",
-                            "description": "Optional boolean to enable or disable the task."
-                        },
-                        "auto_disable_on_fire": {
-                            "type": "boolean",
-                            "description": "Optional boolean to auto-disable the task after firing once."
-                        },
-                        "watch_path": {
-                            "type": "string",
-                            "description": "Optional updated folder path to watch (use forward slashes '/' for Windows paths)."
-                        },
-                        "extensions": {
-                            "type": "array",
-                            "items": {
-                                "type": "string"
-                            },
-                            "description": "Optional updated file extensions list, e.g. [\".gcode\", \".stl\"]."
-                        },
-                        "new_only": {
-                            "type": "boolean",
-                            "description": "Optional boolean: true to trigger strictly on newly created files."
-                        },
-                        "notify_title": {
-                            "type": "string",
-                            "description": "Optional notification title to show when triggered."
-                        },
-                        "notify_message": {
-                            "type": "string",
-                            "description": "Optional clickable notification body text (supports {file_name}, {file_path}, {watch_dir}). Clicking the notification opens prompt_question or runs the action."
-                        },
-                        "notify_click_required": {
-                            "type": "boolean",
-                            "description": "If true (default when paired with prompt_question or an action), wait until the user clicks the notification before running prompt_question / action."
-                        },
-                        "prompt_question": {
-                            "type": "string",
-                            "description": "Optional Prompt Overlay confirmation/input question (e.g., Move {file_name}?)."
-                        },
-                        "prompt_options": {
-                            "type": "array",
-                            "items": {
-                                "type": "string"
-                            },
-                            "description": "Preset choices for Prompt Overlay (default [\"yes\", \"no\"])."
-                        },
-                        "on_blank": {
-                            "type": "string",
-                            "description": "Optional action when user presses Enter on a blank Prompt Overlay (e.g. yes or no)."
-                        },
-                        "move_to": {
-                            "type": "string",
-                            "description": "Optional destination folder path for moving matched files (omit to keep existing task's move_path/action when wrapping in notify/prompt)."
-                        },
-                        "launch_app": {
-                            "type": "string",
-                            "description": "Optional app or executable name to launch via app_launch."
-                        },
-                        "launch_args": {
-                            "type": "string",
-                            "description": "Optional arguments for launch_app (defaults to {file_path})."
-                        },
-                        "action_tool": {
-                            "type": "string",
-                            "description": "Optional explicit tool name to run (on click or on yes), e.g. move_path, app_launch, delete_path."
-                        },
-                        "action_args": {
-                            "type": "object",
-                            "description": "Optional arguments object for action_tool."
-                        },
-                        "on_no_tool": {
-                            "type": "string",
-                            "description": "Optional tool name to run when user answers no (omit to do nothing)."
-                        },
-                        "on_no_args": {
-                            "type": "object",
-                            "description": "Optional arguments object for on_no_tool."
-                        },
-                        "on_custom_tool": {
-                            "type": "string",
-                            "description": "Optional tool name to run when user types custom text (captured in {custom_var})."
-                        },
-                        "on_custom_args": {
-                            "type": "object",
-                            "description": "Optional arguments object for on_custom_tool."
-                        },
-                        "schedule": {
-                            "type": "object",
-                            "description": "Optional partial or full schedule update for time-based schedules (once, interval, calendar, or watch)."
-                        },
-                        "watch": {
-                            "type": "object",
-                            "description": "Optional partial update for schedule.watch."
-                        },
-                        "process": {
-                            "type": "object",
-                            "description": "Advanced full process override (only use if flat notify/prompt/action parameters cannot express the logic)."
-                        },
-                        "condition": {
-                            "type": "object",
-                            "description": "Optional partial or full guard condition update."
-                        },
-                        "clear_condition": {
-                            "type": "boolean",
-                            "description": "Set to true to remove any existing guard condition."
-                        },
-                        "fire_policy": {
-                            "type": "object",
-                            "description": "Optional fire policy update (always, on_change, cooldown)."
-                        },
-                        "updates": {
-                            "type": "object",
-                            "description": "Optional dictionary wrapper of any fields above."
-                        }
-                    },
-                    "required": [
-                        "task_id"
-                    ]
-                }
-            }
-        },
-        {
-            "type": "function",
-            "ui_bound": false,
-            "requires": [],
-            "keywords": [
-                "task",
-                "tasks",
-                "delete",
-                "remove",
-                "cancel",
-                "clear",
-                "reminder",
-                "alarm"
-            ],
-            "group": "tasks",
-            "function": {
-                "name": "delete_task",
-                "description": "Deletes a scheduled task permanently from Ethorax's Task Engine.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "task_id": {
-                            "type": "string",
-                            "description": "The unique task ID to delete."
-                        }
-                    },
-                    "required": [
-                        "task_id"
-                    ]
-                }
-            }
-        },
-        {
-            "type": "function",
-            "ui_bound": false,
-            "requires": [],
-            "keywords": [
-                "task",
-                "tasks",
-                "enable",
-                "disable",
-                "pause",
-                "resume",
-                "toggle",
-                "turn",
-                "reminder"
-            ],
-            "group": "tasks",
-            "function": {
-                "name": "toggle_task",
-                "description": "Enables or disables a scheduled task by task_id and recalculates its next run time.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "task_id": {
-                            "type": "string",
-                            "description": "The unique task ID to enable or disable."
-                        },
-                        "enabled": {
-                            "type": "boolean",
-                            "description": "Set to true to enable the task or false to disable it."
-                        }
-                    },
-                    "required": [
-                        "task_id",
-                        "enabled"
-                    ]
-                }
-            }
-        },
-        {
-            "type": "function",
-            "ui_bound": false,
-            "requires": [],
-            "keywords": [
-                "open",
-                "ethorax",
-                "folder",
-                "directory",
-                "root",
-                "workspace",
-                "explorer",
-                "files",
-                "show"
-            ],
-            "group": "workspace_folders",
-            "function": {
-                "name": "open_ethorax_folder",
-                "description": "Opens the Ethorax root application folder in the system file manager (Windows Explorer or Linux file manager).",
-                "parameters": {
-                    "type": "object",
-                    "properties": {},
-                    "required": []
-                }
-            }
-        },
-        {
-            "type": "function",
-            "ui_bound": false,
-            "requires": [],
-            "keywords": [
-                "open",
-                "extension",
-                "extensions",
-                "plugin",
-                "plugins",
-                "folder",
-                "directory",
-                "explorer",
-                "show"
-            ],
-            "group": "workspace_folders",
-            "function": {
-                "name": "open_extension_folder",
-                "description": "Opens the Ethorax extensions directory (or a specific extension's folder if ext_id is provided) in the system file manager.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "ext_id": {
-                            "type": "string",
-                            "description": "Optional extension ID or folder name to open directly (omit to open the main extensions/ folder)."
-                        }
-                    },
-                    "required": []
-                }
-            }
-        },
-        {
-            "type": "function",
-            "ui_bound": false,
-            "requires": [],
-            "keywords": [
-                "open",
-                "userdata",
-                "user",
-                "data",
-                "folder",
-                "directory",
-                "profile",
-                "storage",
-                "explorer",
-                "show"
-            ],
-            "group": "workspace_folders",
-            "function": {
-                "name": "open_userdata_folder",
-                "description": "Opens the Ethorax userdata directory (or an isolated extension userdata folder / subfolder) in the system file manager.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "ext_id": {
-                            "type": "string",
-                            "description": "Optional extension ID to open its isolated userdata/extensions/<ext_id> folder."
-                        },
-                        "subfolder": {
-                            "type": "string",
-                            "description": "Optional relative subfolder inside userdata (e.g., 'history', 'extensions', 'logs')."
-                        }
-                    },
-                    "required": []
-                }
-            }
-        },
-        {
-            "type": "function",
-            "ui_bound": true,
-            "requires": [],
-            "keywords": [
-                "exit",
-                "quit",
-                "close",
-                "shutdown",
-                "terminate",
-                "stop",
-                "ethorax",
-                "app"
-            ],
-            "group": "app_control",
-            "function": {
-                "name": "exit_app",
-                "description": "Gracefully terminates the Ethorax application and triggers extension deactivation.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "reason": {
-                            "type": "string",
-                            "description": "Reason or message for application shutdown."
-                        }
-                    },
-                    "required": []
-                }
-            }
-        },
-        {
-            "type": "function",
-            "group": "calculator",
-            "targets": [
-                "llm"
-            ],
-            "llm_tool": true,
-            "prompt_overlay_tool": false,
-            "ui_bound": false,
-            "notify_on_complete": false,
-            "keywords": [
-                "calculate",
-                "calculator",
-                "compute",
-                "math",
-                "formula",
-                "equation",
-                "algebra",
-                "sqrt",
-                "square root",
-                "hypotenuse",
-                "hypot",
-                "logarithm",
-                "factorial",
-                "trigonometry",
-                "percentage",
-                "compound interest",
-                "exponent",
-                "power",
-                "radians",
-                "degrees"
-            ],
-            "function": {
-                "name": "calculator",
-                "description": "Deterministic step-by-step math and algebra evaluator for the LLM. Provide ordered calculation 'steps' (each with a 'name' and 'expr', or 'var = expr' strings) and/or a single 'expression' with optional initial 'vars'. Later steps can reference earlier step names. Always align units/periods in separate steps first (e.g., monthly_hours = weekly_hours * 4 before dividing monthly_salary / monthly_hours) and use explicit parentheses for BODMAS/PEMDAS (e.g., a / (b * c), never a / b * c). Supports +, -, *, /, //, %, ** (or ^), parentheses, constants (pi, e, tau, inf), and functions: pow, sqrt, cbrt, exp, exp2, log, log10, log2, hypot, sin, cos, tan, asin, acos, atan, atan2, degrees, radians, abs, round, floor, ceil, trunc, copysign, gcd, lcm, factorial, comb, perm, min, max, sum. Returns every intermediate step value, its expanded_expr, and the final result.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "vars": {
-                            "type": "object",
-                            "description": "Optional initial numeric variables (e.g. {'a': 3, 'b': 4})."
-                        },
-                        "steps": {
-                            "type": "array",
-                            "description": "Ordered list of calculation steps. Each item can be an object {'name': 'c', 'expr': 'hypot(a, b)'} or a string like 'c = hypot(a, b)' or '2 + 2'. Later steps can use earlier step names.",
-                            "items": {
-                                "type": "object",
-                                "properties": {
-                                    "name": {
-                                        "type": "string",
-                                        "description": "Variable name to store this step's output (e.g. 'discriminant', 'x1')."
-                                    },
-                                    "expr": {
-                                        "type": "string",
-                                        "description": "Mathematical expression to evaluate using numbers, vars, earlier step names, and allowed functions."
-                                    }
-                                },
-                                "required": [
-                                    "expr"
-                                ]
-                            }
-                        },
-                        "expression": {
-                            "type": "string",
-                            "description": "Optional single mathematical expression to evaluate when only one step is needed."
-                        }
-                    }
-                }
-            }
-        },
-        {
-            "type": "function",
-            "group": "filesystem",
-            "ui_bound": false,
-            "keywords": [
-                "search file",
-                "find file",
-                "locate file",
-                "glob",
-                "extension"
-            ],
-            "function": {
-                "name": "search_file",
-                "description": "Search for files by name substring/glob and optional extension list with low-token relative paths and limit. Prefer this over list_dir when looking for specific files.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "path": {
-                            "type": "string",
-                            "description": "Root directory to search in (default: '.')."
-                        },
-                        "query": {
-                            "type": "string",
-                            "description": "Case-insensitive filename substring or glob pattern (e.g. 'anticheat', '*.exe')."
-                        },
-                        "extensions": {
-                            "type": "array",
-                            "items": {
-                                "type": "string"
-                            },
-                            "description": "Optional list of file extensions to match (e.g. ['.exe', '.dll'])."
-                        },
-                        "recursive": {
-                            "type": "boolean",
-                            "description": "Search subdirectories recursively (default: true)."
-                        },
-                        "max_depth": {
-                            "type": "integer",
-                            "description": "Maximum recursion depth (default: 6, max: 12)."
-                        },
-                        "limit": {
-                            "type": "integer",
-                            "description": "Maximum number of file matches to return (default: 25, max: 100)."
-                        },
-                        "include_hidden": {
-                            "type": "boolean",
-                            "description": "Include hidden files and build/vcs folders (default: false)."
-                        }
-                    },
-                    "required": []
-                }
-            }
-        },
-        {
-            "type": "function",
-            "group": "filesystem",
-            "ui_bound": false,
-            "keywords": [
-                "search folder",
-                "find folder",
-                "find directory",
-                "locate folder"
-            ],
-            "function": {
-                "name": "search_folder",
-                "description": "Search for folders/directories by name substring or glob pattern with low-token relative paths and limit.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "path": {
-                            "type": "string",
-                            "description": "Root directory to search in (default: '.')."
-                        },
-                        "query": {
-                            "type": "string",
-                            "description": "Case-insensitive folder name substring or glob pattern."
-                        },
-                        "recursive": {
-                            "type": "boolean",
-                            "description": "Search subdirectories recursively (default: true)."
-                        },
-                        "max_depth": {
-                            "type": "integer",
-                            "description": "Maximum recursion depth (default: 6, max: 12)."
-                        },
-                        "limit": {
-                            "type": "integer",
-                            "description": "Maximum number of folder matches to return (default: 25, max: 100)."
-                        },
-                        "include_hidden": {
-                            "type": "boolean",
-                            "description": "Include hidden/vcs directories (default: false)."
-                        }
-                    },
-                    "required": []
-                }
-            }
-        },
-        {
-            "type": "function",
-            "group": "processes",
-            "ui_bound": false,
-            "keywords": [
-                "active apps",
-                "running apps",
-                "foreground process",
-                "open games",
-                "task manager"
-            ],
-            "function": {
-                "name": "list_active_apps",
-                "description": "List currently running non-OS foreground/visible-window applications (games, browsers, desktop apps) with customizable output fields and sorting before limit.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "name_contains": {
-                            "type": "string",
-                            "description": "Case-insensitive substring filter for process names (e.g. 'fileu', 'game')."
-                        },
-                        "fields": {
-                            "type": "array",
-                            "items": {
-                                "type": "string",
-                                "enum": [
-                                    "pid",
-                                    "name",
-                                    "cpu_pct",
-                                    "mem_mb",
-                                    "gpu_pct",
-                                    "net_active",
-                                    "disk_rate",
-                                    "exe",
-                                    "cmdline",
-                                    "description",
-                                    "status"
-                                ]
-                            },
-                            "description": "Exact output fields to include to minimize token usage. Default: ['pid', 'name', 'net_active']."
-                        },
-                        "sort_by": {
-                            "type": "string",
-                            "enum": [
-                                "cpu",
-                                "ram",
-                                "gpu",
-                                "net",
-                                "disk",
-                                "name",
-                                "pid"
-                            ],
-                            "description": "Metric to sort by BEFORE applying limit (default: 'cpu')."
-                        },
-                        "sort_order": {
-                            "type": "string",
-                            "enum": [
-                                "desc",
-                                "asc"
-                            ],
-                            "description": "Sort direction (default: 'desc')."
-                        },
-                        "limit": {
-                            "type": "integer",
-                            "description": "Maximum number of processes to return after sorting (default: 15, max: 100)."
-                        },
-                        "min_cpu_pct": {
-                            "type": "number",
-                            "description": "Optional minimum CPU usage percentage filter."
-                        },
-                        "min_mem_mb": {
-                            "type": "number",
-                            "description": "Optional minimum RAM usage in MB filter."
-                        },
-                        "has_network": {
-                            "type": "boolean",
-                            "description": "Optional filter for processes with (true) or without (false) active non-loopback network connections."
-                        },
-                        "collapse_by_name": {
-                            "type": "boolean",
-                            "description": "When true, aggregate multiple instances of the same process name into one row (default: false)."
-                        }
-                    },
-                    "required": []
-                }
-            }
-        },
-        {
-            "type": "function",
-            "group": "processes",
-            "ui_bound": false,
-            "keywords": [
-                "background process",
-                "background apps",
-                "fileu",
-                "cpu hog",
-                "running process"
-            ],
-            "function": {
-                "name": "list_background_processes",
-                "description": "List currently running non-OS background processes (download managers like fileu.exe, launchers, helpers) with customizable output fields and sorting before limit.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "name_contains": {
-                            "type": "string",
-                            "description": "Case-insensitive substring filter for process names (e.g. 'fileu', 'game')."
-                        },
-                        "fields": {
-                            "type": "array",
-                            "items": {
-                                "type": "string",
-                                "enum": [
-                                    "pid",
-                                    "name",
-                                    "cpu_pct",
-                                    "mem_mb",
-                                    "gpu_pct",
-                                    "net_active",
-                                    "disk_rate",
-                                    "exe",
-                                    "cmdline",
-                                    "description",
-                                    "status"
-                                ]
-                            },
-                            "description": "Exact output fields to include to minimize token usage. Default: ['pid', 'name', 'net_active']."
-                        },
-                        "sort_by": {
-                            "type": "string",
-                            "enum": [
-                                "cpu",
-                                "ram",
-                                "gpu",
-                                "net",
-                                "disk",
-                                "name",
-                                "pid"
-                            ],
-                            "description": "Metric to sort by BEFORE applying limit (default: 'cpu')."
-                        },
-                        "sort_order": {
-                            "type": "string",
-                            "enum": [
-                                "desc",
-                                "asc"
-                            ],
-                            "description": "Sort direction (default: 'desc')."
-                        },
-                        "limit": {
-                            "type": "integer",
-                            "description": "Maximum number of processes to return after sorting (default: 15, max: 100)."
-                        },
-                        "min_cpu_pct": {
-                            "type": "number",
-                            "description": "Optional minimum CPU usage percentage filter."
-                        },
-                        "min_mem_mb": {
-                            "type": "number",
-                            "description": "Optional minimum RAM usage in MB filter."
-                        },
-                        "has_network": {
-                            "type": "boolean",
-                            "description": "Optional filter for processes with (true) or without (false) active non-loopback network connections."
-                        },
-                        "collapse_by_name": {
-                            "type": "boolean",
-                            "description": "When true, aggregate multiple instances of the same process name into one row (default: false)."
-                        }
-                    },
-                    "required": []
-                }
-            }
-        },
-        {
-            "type": "function",
-            "group": "processes",
-            "ui_bound": false,
-            "keywords": [
-                "system processes",
-                "os services",
-                "windows services",
-                "system daemons"
-            ],
-            "function": {
-                "name": "list_system_services",
-                "description": "List OS-level system processes and services with customizable output fields and sorting before limit.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "name_contains": {
-                            "type": "string",
-                            "description": "Case-insensitive substring filter for process names (e.g. 'fileu', 'game')."
-                        },
-                        "fields": {
-                            "type": "array",
-                            "items": {
-                                "type": "string",
-                                "enum": [
-                                    "pid",
-                                    "name",
-                                    "cpu_pct",
-                                    "mem_mb",
-                                    "gpu_pct",
-                                    "net_active",
-                                    "disk_rate",
-                                    "exe",
-                                    "cmdline",
-                                    "description",
-                                    "status"
-                                ]
-                            },
-                            "description": "Exact output fields to include to minimize token usage. Default: ['pid', 'name', 'net_active']."
-                        },
-                        "sort_by": {
-                            "type": "string",
-                            "enum": [
-                                "cpu",
-                                "ram",
-                                "gpu",
-                                "net",
-                                "disk",
-                                "name",
-                                "pid"
-                            ],
-                            "description": "Metric to sort by BEFORE applying limit (default: 'cpu')."
-                        },
-                        "sort_order": {
-                            "type": "string",
-                            "enum": [
-                                "desc",
-                                "asc"
-                            ],
-                            "description": "Sort direction (default: 'desc')."
-                        },
-                        "limit": {
-                            "type": "integer",
-                            "description": "Maximum number of processes to return after sorting (default: 15, max: 100)."
-                        },
-                        "min_cpu_pct": {
-                            "type": "number",
-                            "description": "Optional minimum CPU usage percentage filter."
-                        },
-                        "min_mem_mb": {
-                            "type": "number",
-                            "description": "Optional minimum RAM usage in MB filter."
-                        },
-                        "has_network": {
-                            "type": "boolean",
-                            "description": "Optional filter for processes with (true) or without (false) active non-loopback network connections."
-                        },
-                        "collapse_by_name": {
-                            "type": "boolean",
-                            "description": "When true, aggregate multiple instances of the same process name into one row (default: false)."
-                        }
-                    },
-                    "required": []
-                }
-            }
-        },
-        {
-            "type": "function",
-            "group": "processes",
-            "ui_bound": false,
-            "keywords": [
-                "is process exist",
-                "process exists",
-                "is running",
-                "check process",
-                "process running",
-                "app running"
-            ],
-            "function": {
-                "name": "is_process_exist",
-                "description": "Checks whether a process matching the given name is currently running and returns a boolean 'exists' result.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "name": {
-                            "type": "string",
-                            "description": "Process name to check (case-insensitive, e.g. 'fileu.exe', 'discord', 'chrome')."
-                        },
-                        "exact_match": {
-                            "type": "boolean",
-                            "description": "If true, matches the exact process name or stem (without .exe); if false (default), matches substring."
-                        }
-                    },
-                    "required": [
-                        "name"
-                    ]
-                }
-            }
+          },
+          "required": []
         }
-    ]
+      }
+    },
+    {
+      "type": "function",
+      "ui_bound": false,
+      "requires": [],
+      "keywords": [
+        "change",
+        "update",
+        "set",
+        "modify",
+        "switch",
+        "setting",
+        "settings",
+        "config",
+        "theme",
+        "hotkey",
+        "model",
+        "username",
+        "address",
+        "log",
+        "notification",
+        "debounce"
+      ],
+      "group": "settings",
+      "function": {
+        "name": "change_setting",
+        "description": "Modifies a system or application configuration setting in Ethorax.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "key": {
+              "type": "string",
+              "description": "The exact setting key name to update.",
+              "enum": [
+                "username",
+                "address",
+                "ollama_host",
+                "ollama_port",
+                "main_model",
+                "slm_model",
+                "tool_filter_model",
+                "vlm_model",
+                "slm_debounce_ms",
+                "tool_prune_interval",
+                "react_max_steps",
+                "global_hotkey",
+                "shortcut_new_session",
+                "shortcut_next_session",
+                "shortcut_prev_session",
+                "start_with_os",
+                "log_level",
+                "new_chat_on_open",
+                "theme",
+                "prompt_overlay_max_suggestions",
+                "notification_style",
+                "notification_sound_enabled",
+                "startup_splash_duration_ms",
+                "chat_win_width",
+                "chat_win_height",
+                "chat_win_offset_x",
+                "chat_win_offset_y",
+                "searxng_enabled",
+                "searxng_url",
+                "deep_research_max_iterations",
+                "deep_research_queries_per_round",
+                "deep_research_search_results_per_query",
+                "deep_research_urls_per_round",
+                "deep_research_max_page_chars",
+                "deep_research_page_timeout_sec",
+                "deep_research_num_ctx",
+                "deep_research_planner_temp",
+                "deep_research_report_temp",
+                "deep_research_model_mode",
+                "notification_sound_volume",
+                "hidden_tool_save_memory",
+                "hidden_tool_ask_user_clarification",
+                "thinking_effort_default",
+                "thinking_num_ctx",
+                "thinking_searxng_max_queries",
+                "thinking_high_max_iterations",
+                "thinking_xhigh_max_search_loops",
+                "thinking_xhigh_max_cycles",
+                "mesh_rpc_timeout_sec",
+                "workspace_max_retries",
+                "workspace_max_searxng_queries"
+              ]
+            },
+            "value": {
+              "type": "string",
+              "description": "The new value to assign to the specified setting key."
+            }
+          },
+          "required": [
+            "key",
+            "value"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "ui_bound": true,
+      "requires": [],
+      "keywords": [
+        "open",
+        "show",
+        "settings",
+        "preferences",
+        "config",
+        "configuration",
+        "dialog",
+        "window"
+      ],
+      "group": "settings",
+      "function": {
+        "name": "open_settings",
+        "description": "Opens the native Ethorax settings dialog window for configuration.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "focus_tab": {
+              "type": "string",
+              "description": "Optional tab to highlight in the settings dialog.",
+              "enum": [
+                "general",
+                "models",
+                "prompt_overlay",
+                "extensions",
+                "mesh",
+                "tasks",
+                "memory",
+                "about"
+              ]
+            }
+          },
+          "required": []
+        }
+      }
+    },
+    {
+      "type": "function",
+      "ui_bound": true,
+      "requires": [],
+      "keywords": [
+        "create",
+        "new",
+        "scaffold",
+        "build",
+        "extension",
+        "plugin",
+        "addon",
+        "wizard"
+      ],
+      "group": "extensions",
+      "function": {
+        "name": "create_extension",
+        "description": "Launches the Ethorax Extension Creation Wizard or scaffolds a new extension from a template.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "ext_name": {
+              "type": "string",
+              "description": "Optional name for the new extension."
+            },
+            "category": {
+              "type": "string",
+              "description": "Optional category for the extension.",
+              "enum": [
+                "entertainment",
+                "utility",
+                "productivity",
+                "system"
+              ]
+            },
+            "template": {
+              "type": "string",
+              "description": "Optional template identifier to preselect.",
+              "enum": [
+                "default",
+                "external_script",
+                "simple_bmi",
+                "cpu_ram_graph"
+              ]
+            }
+          },
+          "required": []
+        }
+      }
+    },
+    {
+      "type": "function",
+      "ui_bound": true,
+      "requires": [],
+      "keywords": [
+        "extension",
+        "extensions",
+        "plugin",
+        "plugins",
+        "enable",
+        "disable",
+        "toggle",
+        "turn",
+        "activate",
+        "deactivate",
+        "manage"
+      ],
+      "group": "extensions",
+      "function": {
+        "name": "manage_extension",
+        "description": "Enables or disables a single installed Ethorax extension, or bulk-enables / bulk-disables ALL installed extensions in one call.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "ext_id": {
+              "type": "string",
+              "description": "The extension ID (e.g., 'datetime', 'cookiejar', 'discord_bot', 'whatsapp_bot', 'whatsapp_assist', 'weather'), or 'all' when performing a bulk action. Optional if action is 'enable_all' or 'disable_all'."
+            },
+            "action": {
+              "type": "string",
+              "description": "Action to perform: 'enable' or 'disable' a specific extension, or 'enable_all' / 'disable_all' for all extensions at once.",
+              "enum": [
+                "enable",
+                "disable",
+                "enable_all",
+                "disable_all"
+              ]
+            }
+          },
+          "required": [
+            "action"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "ui_bound": false,
+      "requires": [],
+      "keywords": [
+        "notify",
+        "notification",
+        "alert",
+        "toast",
+        "remind",
+        "popup",
+        "message"
+      ],
+      "group": "notifications",
+      "function": {
+        "name": "send_notification",
+        "description": "Dispatches a desktop notification using the configured Ethorax KDE Neon or OS style.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "title": {
+              "type": "string",
+              "description": "Notification title."
+            },
+            "message": {
+              "type": "string",
+              "description": "Notification body text."
+            },
+            "level": {
+              "type": "string",
+              "description": "Notification severity level.",
+              "enum": [
+                "notify",
+                "warning",
+                "error"
+              ]
+            }
+          },
+          "required": [
+            "title",
+            "message"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "ui_bound": true,
+      "requires": [],
+      "keywords": [
+        "clear",
+        "reset",
+        "wipe",
+        "clean",
+        "chat",
+        "history",
+        "conversation",
+        "fresh"
+      ],
+      "group": "sessions",
+      "function": {
+        "name": "clear_chat_history",
+        "description": "Clears the active chat session context and starts a fresh conversation.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "confirm": {
+              "type": "boolean",
+              "description": "Optional confirmation flag indicating intent to clear current history."
+            }
+          },
+          "required": []
+        }
+      }
+    },
+    {
+      "type": "function",
+      "ui_bound": true,
+      "requires": [],
+      "keywords": [
+        "reload",
+        "refresh",
+        "rescan",
+        "extension",
+        "extensions",
+        "plugin",
+        "plugins"
+      ],
+      "group": "extensions",
+      "function": {
+        "name": "reload_extensions",
+        "description": "Reloads all installed Ethorax extensions in-place without restarting the application.",
+        "parameters": {
+          "type": "object",
+          "properties": {},
+          "required": []
+        }
+      }
+    },
+    {
+      "type": "function",
+      "ui_bound": true,
+      "requires": [],
+      "keywords": [
+        "restart",
+        "reboot",
+        "relaunch",
+        "ethorax",
+        "app",
+        "application"
+      ],
+      "group": "app_control",
+      "function": {
+        "name": "restart_app",
+        "description": "Cleanly restarts the Ethorax desktop application.",
+        "parameters": {
+          "type": "object",
+          "properties": {},
+          "required": []
+        }
+      }
+    },
+    {
+      "type": "function",
+      "ui_bound": true,
+      "requires": [],
+      "keywords": [
+        "restart",
+        "admin",
+        "administrator",
+        "elevated",
+        "elevation",
+        "uac",
+        "relaunch",
+        "ethorax",
+        "app",
+        "application",
+        "windows"
+      ],
+      "group": "app_control",
+      "function": {
+        "name": "restart_app_with_admin",
+        "description": "Windows-exclusive: restarts the Ethorax desktop application elevated as Administrator via Windows ShellExecute 'runas' (UAC prompt).",
+        "parameters": {
+          "type": "object",
+          "properties": {},
+          "required": []
+        }
+      }
+    },
+    {
+      "type": "function",
+      "ui_bound": false,
+      "requires": [],
+      "keywords": [
+        "mesh",
+        "peer",
+        "peers",
+        "machine",
+        "machines",
+        "device",
+        "devices",
+        "remote",
+        "paired",
+        "network",
+        "lan",
+        "tailscale"
+      ],
+      "group": "mesh",
+      "function": {
+        "name": "list_mesh_peers",
+        "description": "Lists all paired Peer-to-Peer Mesh Ethorax machines and their live online or offline status.",
+        "parameters": {
+          "type": "object",
+          "properties": {},
+          "required": []
+        }
+      }
+    },
+    {
+      "type": "function",
+      "ui_bound": false,
+      "requires": [],
+      "keywords": [
+        "remote",
+        "peer",
+        "mesh",
+        "machine",
+        "device",
+        "notify",
+        "notification",
+        "alert",
+        "send"
+      ],
+      "group": "mesh",
+      "function": {
+        "name": "send_remote_notification",
+        "description": "Sends an encrypted desktop toast notification to a paired remote Ethorax machine on the LAN or Tailscale mesh.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "target_peer": {
+              "type": "string",
+              "description": "Display name, hostname, or node ID of the paired target machine."
+            },
+            "title": {
+              "type": "string",
+              "description": "Notification title."
+            },
+            "message": {
+              "type": "string",
+              "description": "Notification message body."
+            },
+            "level": {
+              "type": "string",
+              "description": "Notification severity level.",
+              "enum": [
+                "notify",
+                "warning",
+                "error"
+              ]
+            }
+          },
+          "required": [
+            "target_peer",
+            "title",
+            "message"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "ui_bound": false,
+      "requires": [],
+      "keywords": [
+        "remote",
+        "peer",
+        "mesh",
+        "machine",
+        "device",
+        "run",
+        "execute",
+        "tool",
+        "rpc",
+        "server",
+        "laptop",
+        "desktop"
+      ],
+      "group": "mesh",
+      "function": {
+        "name": "run_remote_tool",
+        "description": "Executes an allowed tool on a paired remote Ethorax machine over AES-128-GCM encrypted RPC and returns its result.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "target_peer": {
+              "type": "string",
+              "description": "Display name, hostname, or node ID of the paired target machine."
+            },
+            "tool_name": {
+              "type": "string",
+              "description": "Exact tool name to run on the remote Ethorax machine."
+            },
+            "arguments": {
+              "type": "object",
+              "description": "JSON dictionary of arguments to pass to the remote tool."
+            }
+          },
+          "required": [
+            "target_peer",
+            "tool_name"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "ui_bound": false,
+      "requires": [
+        "searxng"
+      ],
+      "keywords": [
+        "search",
+        "google",
+        "online",
+        "web",
+        "internet",
+        "news",
+        "latest",
+        "current",
+        "lookup",
+        "find",
+        "price",
+        "stock",
+        "release",
+        "article",
+        "articles",
+        "headline",
+        "headlines",
+        "searxng",
+        "look",
+        "up",
+        "browse",
+        "check",
+        "verify",
+        "website",
+        "site"
+      ],
+      "group": "web",
+      "function": {
+        "name": "web_search",
+        "description": "Searches the web online via the connected SearXNG instance and returns ranked results with titles, URLs, and snippets. Always call web_search before fetch_webpage whenever you do not yet have a verified URL.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "query": {
+              "type": "string",
+              "description": "Search query string to look up online."
+            },
+            "categories": {
+              "type": "string",
+              "description": "Optional SearXNG category such as 'general', 'news', 'science', or 'it'."
+            },
+            "max_results": {
+              "type": "integer",
+              "description": "Maximum number of search results to return (default 6, max 12)."
+            }
+          },
+          "required": [
+            "query"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "ui_bound": false,
+      "requires": [
+        "searxng"
+      ],
+      "keywords": [
+        "image",
+        "images",
+        "wallpaper",
+        "wallpapers",
+        "photo",
+        "photos",
+        "picture",
+        "pictures",
+        "pic",
+        "pics",
+        "gallery",
+        "pull",
+        "art",
+        "illustration",
+        "backdrop",
+        "background",
+        "meme",
+        "memes"
+      ],
+      "group": "web",
+      "function": {
+        "name": "search_web_images",
+        "description": "Searches the web for actual images via SearXNG, downloads verified images into Ethorax chat attachments, and displays them directly inside the chat UI.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "query": {
+              "type": "string",
+              "description": "Image search query (e.g., 'cyberpunk city wallpaper 4k', 'red panda photo')."
+            },
+            "max_results": {
+              "type": "integer",
+              "description": "Maximum number of images to download and display (default 4, max 6)."
+            }
+          },
+          "required": [
+            "query"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "ui_bound": false,
+      "requires": [],
+      "keywords": [
+        "fetch",
+        "read",
+        "scrape",
+        "open",
+        "webpage",
+        "website",
+        "url",
+        "link",
+        "http",
+        "https",
+        "page",
+        "article",
+        "summarize"
+      ],
+      "group": "web",
+      "function": {
+        "name": "fetch_webpage",
+        "description": "Fetches a verified webpage URL (from web_search results or provided directly by the user) using curl_cffi and extracts clean readable Markdown using trafilatura.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "url": {
+              "type": "string",
+              "description": "Full HTTP or HTTPS webpage URL to fetch and extract."
+            },
+            "max_chars": {
+              "type": "integer",
+              "description": "Optional maximum output length in characters for extracted Markdown (default 4000, automatically capped to stay gentle on the active LLM context window)."
+            },
+            "max_length": {
+              "type": "integer",
+              "description": "Alias for max_chars: maximum output length in characters to return from the webpage."
+            }
+          },
+          "required": [
+            "url"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "ui_bound": false,
+      "requires": [
+        "searxng"
+      ],
+      "keywords": [
+        "research",
+        "deep",
+        "investigate",
+        "report",
+        "comprehensive",
+        "in-depth",
+        "analyze",
+        "study",
+        "compare",
+        "comparison",
+        "survey"
+      ],
+      "group": "web",
+      "function": {
+        "name": "deep_research",
+        "description": "Runs iterative multi-step Deep Research using SearXNG, curl_cffi webpage retrieval, trafilatura Markdown extraction, and LLM synthesis to produce a cited Markdown report.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "topic": {
+              "type": "string",
+              "description": "Research question or topic to investigate thoroughly online."
+            },
+            "max_iterations": {
+              "type": "integer",
+              "description": "Maximum planner-search-read iterations (default 3, max 4)."
+            }
+          },
+          "required": [
+            "topic"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "ui_bound": false,
+      "requires": [],
+      "keywords": [
+        "image",
+        "images",
+        "photo",
+        "picture",
+        "screenshot",
+        "attached",
+        "attachment",
+        "describe",
+        "ocr",
+        "vision",
+        "vlm",
+        "visual",
+        "inspect"
+      ],
+      "group": "vision",
+      "function": {
+        "name": "analyze_image",
+        "description": "Inspects an attached or local image using the configured Vision Language Model (VLM) tool and returns a detailed visual analysis answering the requested question.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "image_path": {
+              "type": "string",
+              "description": "Relative path to the attached image (e.g., 'userdata/history/attachments/img_....png')."
+            },
+            "question": {
+              "type": "string",
+              "description": "Specific visual question or instruction for the VLM (defaults to describing and analyzing the image)."
+            }
+          },
+          "required": [
+            "image_path"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "ui_bound": false,
+      "requires": [],
+      "keywords": [
+        "session",
+        "sessions",
+        "chat",
+        "chats",
+        "history",
+        "conversation",
+        "conversations",
+        "list",
+        "previous",
+        "past"
+      ],
+      "group": "sessions",
+      "function": {
+        "name": "list_chat_sessions",
+        "description": "Lists saved Ethorax chat sessions with their IDs, titles, models, timestamps, and message counts.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "limit": {
+              "type": "integer",
+              "description": "Optional maximum number of recent sessions to return (default 20)."
+            }
+          },
+          "required": []
+        }
+      }
+    },
+    {
+      "type": "function",
+      "ui_bound": false,
+      "requires": [],
+      "keywords": [
+        "session",
+        "info",
+        "details",
+        "metadata",
+        "current",
+        "active",
+        "stats",
+        "conversation"
+      ],
+      "group": "sessions",
+      "function": {
+        "name": "get_session_info",
+        "description": "Returns detailed metadata and summary info for a specific chat session (or the currently active session if session_id is omitted).",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "session_id": {
+              "type": "string",
+              "description": "Optional session ID (e.g., 'session_a1b2c3d4'). Omit to inspect the active session."
+            }
+          },
+          "required": []
+        }
+      }
+    },
+    {
+      "type": "function",
+      "ui_bound": false,
+      "requires": [],
+      "keywords": [
+        "pdf",
+        "document",
+        "doc",
+        "file",
+        "attached",
+        "attachment",
+        "paper",
+        "report",
+        "page",
+        "pages",
+        "extract",
+        "read"
+      ],
+      "group": "documents",
+      "function": {
+        "name": "read_pdf",
+        "description": "Reads an attached or local PDF document and converts its content to clean Markdown using PyMuPDF4LLM.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "pdf_path": {
+              "type": "string",
+              "description": "Relative path to the attached PDF file (e.g., 'userdata/history/attachments/pdf_....pdf')."
+            },
+            "pages": {
+              "type": "string",
+              "description": "Optional 1-based page selection such as '1-3' or '1,4,5'. Omit to read the full document."
+            },
+            "max_chars": {
+              "type": "integer",
+              "description": "Optional character cap for extracted Markdown (default 16000)."
+            }
+          },
+          "required": [
+            "pdf_path"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "ui_bound": false,
+      "requires": [],
+      "keywords": [
+        "list",
+        "dir",
+        "directory",
+        "folder",
+        "files",
+        "tree",
+        "ls",
+        "browse",
+        "contents",
+        "explore",
+        "subfolders"
+      ],
+      "group": "filesystem",
+      "function": {
+        "name": "list_dir",
+        "description": "Lists files and subdirectories inside a local directory path (defaults to the Ethorax workspace root if path is omitted).",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "description": "Directory path to list (relative to Ethorax root, '~', or an absolute filesystem path). Defaults to '.'."
+            },
+            "include_hidden": {
+              "type": "boolean",
+              "description": "Include dotfiles and hidden folders starting with '.' (default false)."
+            },
+            "max_entries": {
+              "type": "integer",
+              "description": "Maximum number of items to return (default 200, max 500)."
+            }
+          },
+          "required": []
+        }
+      }
+    },
+    {
+      "type": "function",
+      "ui_bound": false,
+      "requires": [],
+      "keywords": [
+        "read",
+        "file",
+        "open",
+        "view",
+        "cat",
+        "inspect",
+        "text",
+        "json",
+        "log",
+        "script",
+        "source"
+      ],
+      "group": "filesystem",
+      "function": {
+        "name": "read_file",
+        "description": "Reads the UTF-8 text content of a local file, with optional line range slicing and character limit.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "description": "Path to the file to read (relative to Ethorax root, '~', or an absolute path)."
+            },
+            "start_line": {
+              "type": "integer",
+              "description": "Optional 1-based starting line number."
+            },
+            "end_line": {
+              "type": "integer",
+              "description": "Optional 1-based inclusive ending line number."
+            },
+            "max_chars": {
+              "type": "integer",
+              "description": "Maximum characters to return (default 24000, max 100000)."
+            }
+          },
+          "required": [
+            "path"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "ui_bound": false,
+      "requires": [],
+      "keywords": [
+        "write",
+        "file",
+        "save",
+        "create",
+        "append",
+        "edit",
+        "output",
+        "export",
+        "text",
+        "json"
+      ],
+      "group": "filesystem",
+      "function": {
+        "name": "write_file",
+        "description": "Writes or appends UTF-8 text content to a local file on disk, creating parent directories if needed.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "description": "Target file path (relative to Ethorax root, '~', or an absolute path)."
+            },
+            "content": {
+              "type": "string",
+              "description": "Text content to write into the file."
+            },
+            "mode": {
+              "type": "string",
+              "description": "Write mode: 'overwrite' replaces the file (default), 'append' adds to the end.",
+              "enum": [
+                "overwrite",
+                "append"
+              ]
+            },
+            "create_dirs": {
+              "type": "boolean",
+              "description": "Automatically create missing parent directories (default true)."
+            }
+          },
+          "required": [
+            "path",
+            "content"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "ui_bound": false,
+      "requires": [],
+      "keywords": [
+        "move",
+        "rename",
+        "relocate",
+        "transfer",
+        "mv",
+        "file",
+        "folder",
+        "directory",
+        "path",
+        "organize",
+        "sort"
+      ],
+      "group": "filesystem",
+      "function": {
+        "name": "move_path",
+        "description": "Moves or renames a local file or folder. If destination is an existing directory (or ends with a path separator / into_directory=true), moves source inside that directory; otherwise moves or renames source to destination.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "source": {
+              "type": "string",
+              "description": "Existing file or folder path to move or rename (relative to Ethorax root, '~', or an absolute path)."
+            },
+            "destination": {
+              "type": "string",
+              "description": "Target file/folder path or target directory to move source into."
+            },
+            "conflict_policy": {
+              "type": "string",
+              "description": "How to handle an existing file/folder at the target path: 'error' (default), 'rename' (auto-suffix like 'file (1).ext'), or 'overwrite' (moves old target to Trash before replacing).",
+              "enum": [
+                "error",
+                "rename",
+                "overwrite"
+              ]
+            },
+            "create_dirs": {
+              "type": "boolean",
+              "description": "Automatically create missing parent/destination directories (default true)."
+            },
+            "into_directory": {
+              "type": "boolean",
+              "description": "If true, treat destination as a target directory even if it does not exist yet and place source inside it (default false)."
+            }
+          },
+          "required": [
+            "source",
+            "destination"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "ui_bound": false,
+      "requires": [],
+      "keywords": [
+        "delete",
+        "remove",
+        "trash",
+        "recycle",
+        "bin",
+        "discard",
+        "rm",
+        "file",
+        "folder",
+        "directory",
+        "path"
+      ],
+      "group": "filesystem",
+      "function": {
+        "name": "delete_path",
+        "description": "Non-destructively deletes a local file or folder by moving it to the operating system Trash / Recycle Bin.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "description": "Path to the file or folder to move to the system Trash / Recycle Bin (relative to Ethorax root, '~', or an absolute path)."
+            }
+          },
+          "required": [
+            "path"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "ui_bound": false,
+      "requires": [],
+      "keywords": [
+        "task",
+        "tasks",
+        "schedule",
+        "remind",
+        "reminder",
+        "alarm",
+        "timer",
+        "cron",
+        "recurring",
+        "daily",
+        "weekly",
+        "monthly",
+        "automate",
+        "automation",
+        "monitor",
+        "alert",
+        "every",
+        "watch",
+        "watchdog",
+        "watcher",
+        "folder",
+        "directory",
+        "extension",
+        "whenever",
+        "arrives",
+        "appears",
+        "dropped",
+        "organize",
+        "click",
+        "prompt",
+        "ask",
+        "confirm",
+        "if",
+        "logic",
+        "branch",
+        "flow",
+        "workflow",
+        "interactive",
+        "new file",
+        "new files",
+        "only new",
+        "create task",
+        "new task",
+        "prompt overlay",
+        "notify me",
+        "click on"
+      ],
+      "group": "tasks",
+      "function": {
+        "name": "create_task",
+        "description": "Creates a scheduled automated task (once, interval, or calendar), condition-guarded monitor, or custom multi-step workflow in Ethorax's Task Engine. For folder watching tasks, prefer 'create_folder_watch_task' because its flat parameters are simpler and more reliable.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string",
+              "description": "Human-readable name for the task (e.g., Daily Standup Reminder)."
+            },
+            "schedule": {
+              "type": "object",
+              "description": "Schedule JSON object. Time-based types: once (with run_at ISO timestamp), interval (with interval_sec), or calendar (with calendar.frequency daily/weekly/monthly/annually and calendar.time HH:MM). Use forward slashes '/' in Windows paths."
+            },
+            "process": {
+              "type": "object",
+              "description": "Action JSON object. Use mode 'direct' with direct_actions=[{\"tool_name\": \"...\", \"tool_args\": {...}}], mode 'flow' with steps=[...] (notify, prompt, tool, if, switch, set_var), or mode 'slm' with slm_prompt and allowed_tools."
+            },
+            "condition": {
+              "type": "object",
+              "description": "Optional guard condition object with tool_name, tool_args, extract_path, operator (==, !=, >, <, >=, <=, contains, regex), and target_value."
+            },
+            "fire_policy": {
+              "type": "object",
+              "description": "Optional fire policy object with mode (always, on_change, or cooldown) and cooldown_sec."
+            },
+            "auto_disable_on_fire": {
+              "type": "boolean",
+              "description": "If true, disables the task automatically after it fires once."
+            }
+          },
+          "required": [
+            "name",
+            "schedule",
+            "process"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "ui_bound": false,
+      "requires": [],
+      "keywords": [
+        "task",
+        "tasks",
+        "create task",
+        "new task",
+        "watch",
+        "watchdog",
+        "watcher",
+        "folder",
+        "directory",
+        "extension",
+        "new file",
+        "new files",
+        "only new",
+        "notify",
+        "notify me",
+        "notification",
+        "click",
+        "click on",
+        "tap",
+        "prompt",
+        "prompt overlay",
+        "ask",
+        "confirm",
+        "move",
+        "open",
+        "launch",
+        "app launcher"
+      ],
+      "group": "tasks",
+      "function": {
+        "name": "create_folder_watch_task",
+        "description": "PREFERRED tool for creating a lightweight OS-event (0% idle CPU) folder watchdog task with flat parameters. Supports watching for new files by extension, showing a clickable notification, opening a Prompt Overlay confirmation/custom dialog, and launching an app (app_launch), moving files (move_path), or running any core/extension tool.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string",
+              "description": "Short task name (e.g., Open New STL in OrcaSlicer)."
+            },
+            "watch_path": {
+              "type": "string",
+              "description": "Folder path to watch. Prefer forward slashes for Windows paths, e.g. D:/Users/Zigatronz/DIY Projects/STL"
+            },
+            "extensions": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "File extensions to match, e.g. [\".stl\"] or [\".pdf\", \".docx\"]. Omit or pass [] to match any file."
+            },
+            "pattern": {
+              "type": "string",
+              "description": "Optional filename glob filter such as invoice_*."
+            },
+            "new_only": {
+              "type": "boolean",
+              "description": "True (default) to trigger strictly on newly created/added files while ignoring existing files and edits."
+            },
+            "recursive": {
+              "type": "boolean",
+              "description": "Watch subfolders recursively (default false)."
+            },
+            "process_existing": {
+              "type": "boolean",
+              "description": "Also process files already in the folder on start (default false)."
+            },
+            "notify_title": {
+              "type": "string",
+              "description": "Optional notification title when a matching file arrives."
+            },
+            "notify_message": {
+              "type": "string",
+              "description": "Optional clickable notification text. Supports placeholders {file_name}, {file_path}, {file_stem}, {file_ext}, {watch_dir}. Clicking the notification triggers prompt_question or the action."
+            },
+            "notify_click_required": {
+              "type": "boolean",
+              "description": "If true (default when notify_message is paired with prompt/action), wait for user to click the notification before prompting or running the action."
+            },
+            "prompt_question": {
+              "type": "string",
+              "description": "Optional Prompt Overlay confirmation/input question (e.g., Do you want to open Orca for {file_name}?)."
+            },
+            "prompt_options": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Preset choices for Prompt Overlay (default [\"yes\", \"no\"])."
+            },
+            "on_blank": {
+              "type": "string",
+              "description": "Optional action when user hits Enter on a blank Prompt Overlay (e.g. yes or no)."
+            },
+            "launch_app": {
+              "type": "string",
+              "description": "Shorthand app/executable name to launch via app_launch (e.g., OrcaSlicer-WaveOverhangs or explorer.exe)."
+            },
+            "launch_args": {
+              "type": "string",
+              "description": "Arguments passed to launch_app (defaults to {file_path})."
+            },
+            "move_to": {
+              "type": "string",
+              "description": "Shorthand destination folder path to move matching files into (use forward slashes for Windows paths)."
+            },
+            "action_tool": {
+              "type": "string",
+              "description": "Optional explicit tool name to run (on match, on click, or on yes), e.g. app_launch, move_path, delete_path, send_notification."
+            },
+            "action_args": {
+              "type": "object",
+              "description": "Optional arguments object for action_tool. Supports placeholders {file_path}, {file_name}, {watch_dir}, {custom_var}."
+            },
+            "on_no_tool": {
+              "type": "string",
+              "description": "Optional tool name to run if user answers no (omit to do nothing)."
+            },
+            "on_no_args": {
+              "type": "object",
+              "description": "Optional arguments object for on_no_tool."
+            },
+            "on_custom_tool": {
+              "type": "string",
+              "description": "Optional tool name to run if user enters custom text in Prompt Overlay (captured in {custom_var})."
+            },
+            "on_custom_args": {
+              "type": "object",
+              "description": "Optional arguments object for on_custom_tool (may use {custom_var})."
+            }
+          },
+          "required": [
+            "name",
+            "watch_path"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "ui_bound": false,
+      "requires": [],
+      "keywords": [
+        "task",
+        "tasks",
+        "schedule",
+        "scheduled",
+        "reminders",
+        "alarms",
+        "automations",
+        "jobs",
+        "list",
+        "show"
+      ],
+      "group": "tasks",
+      "function": {
+        "name": "list_tasks",
+        "description": "Lists scheduled Ethorax automation tasks with their IDs, names, schedules, guard conditions, next_run timestamps, and enabled states.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "filter_enabled": {
+              "type": "boolean",
+              "description": "Optional filter: true for only enabled tasks, false for only disabled tasks, omit for all tasks."
+            }
+          },
+          "required": []
+        }
+      }
+    },
+    {
+      "type": "function",
+      "ui_bound": false,
+      "requires": [],
+      "keywords": [
+        "task",
+        "tasks",
+        "inspect",
+        "details",
+        "info",
+        "config",
+        "configuration",
+        "view",
+        "show",
+        "watch",
+        "watchdog",
+        "schedule"
+      ],
+      "group": "tasks",
+      "function": {
+        "name": "get_task",
+        "description": "Retrieves the full configuration (schedule, watch folder/extensions, guard condition, fire_policy, and direct/SLM process actions) of a single Ethorax task by task_id or task_name. Call this before modifying a task when you need to inspect its exact current settings.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "task_id": {
+              "type": "string",
+              "description": "Task ID (e.g., 'task_a1b2c3d4') or exact/unique task name to inspect."
+            }
+          },
+          "required": [
+            "task_id"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "ui_bound": false,
+      "requires": [],
+      "keywords": [
+        "task",
+        "tasks",
+        "update",
+        "edit",
+        "modify",
+        "reschedule",
+        "change",
+        "rename",
+        "adjust",
+        "configure",
+        "reconfigure",
+        "reminder",
+        "watch",
+        "watchdog",
+        "watcher",
+        "folder",
+        "extension",
+        "destination",
+        "notify",
+        "notification",
+        "click",
+        "prompt",
+        "prompt overlay",
+        "confirm"
+      ],
+      "group": "tasks",
+      "function": {
+        "name": "modify_task",
+        "description": "Modifies an existing Ethorax task by task_id or task_name. PREFERRED way to add/change clickable notifications, Prompt Overlay yes/no/custom confirmations, app launches, or file moves: pass the flat parameters (notify_title, notify_message, notify_click_required, prompt_question, prompt_options, move_to, launch_app, launch_args, action_tool, action_args, on_no_tool, on_custom_tool, on_blank) directly — Ethorax automatically builds the properly nested on_click -> prompt -> yes/no flow and preserves existing actions when omitted.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "task_id": {
+              "type": "string",
+              "description": "The task ID (from list_tasks) or exact/unique task name to modify."
+            },
+            "new_name": {
+              "type": "string",
+              "description": "Optional new display name for the task."
+            },
+            "enabled": {
+              "type": "boolean",
+              "description": "Optional boolean to enable or disable the task."
+            },
+            "auto_disable_on_fire": {
+              "type": "boolean",
+              "description": "Optional boolean to auto-disable the task after firing once."
+            },
+            "watch_path": {
+              "type": "string",
+              "description": "Optional updated folder path to watch (use forward slashes '/' for Windows paths)."
+            },
+            "extensions": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Optional updated file extensions list, e.g. [\".gcode\", \".stl\"]."
+            },
+            "new_only": {
+              "type": "boolean",
+              "description": "Optional boolean: true to trigger strictly on newly created files."
+            },
+            "notify_title": {
+              "type": "string",
+              "description": "Optional notification title to show when triggered."
+            },
+            "notify_message": {
+              "type": "string",
+              "description": "Optional clickable notification body text (supports {file_name}, {file_path}, {watch_dir}). Clicking the notification opens prompt_question or runs the action."
+            },
+            "notify_click_required": {
+              "type": "boolean",
+              "description": "If true (default when paired with prompt_question or an action), wait until the user clicks the notification before running prompt_question / action."
+            },
+            "prompt_question": {
+              "type": "string",
+              "description": "Optional Prompt Overlay confirmation/input question (e.g., Move {file_name}?)."
+            },
+            "prompt_options": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Preset choices for Prompt Overlay (default [\"yes\", \"no\"])."
+            },
+            "on_blank": {
+              "type": "string",
+              "description": "Optional action when user presses Enter on a blank Prompt Overlay (e.g. yes or no)."
+            },
+            "move_to": {
+              "type": "string",
+              "description": "Optional destination folder path for moving matched files (omit to keep existing task's move_path/action when wrapping in notify/prompt)."
+            },
+            "launch_app": {
+              "type": "string",
+              "description": "Optional app or executable name to launch via app_launch."
+            },
+            "launch_args": {
+              "type": "string",
+              "description": "Optional arguments for launch_app (defaults to {file_path})."
+            },
+            "action_tool": {
+              "type": "string",
+              "description": "Optional explicit tool name to run (on click or on yes), e.g. move_path, app_launch, delete_path."
+            },
+            "action_args": {
+              "type": "object",
+              "description": "Optional arguments object for action_tool."
+            },
+            "on_no_tool": {
+              "type": "string",
+              "description": "Optional tool name to run when user answers no (omit to do nothing)."
+            },
+            "on_no_args": {
+              "type": "object",
+              "description": "Optional arguments object for on_no_tool."
+            },
+            "on_custom_tool": {
+              "type": "string",
+              "description": "Optional tool name to run when user types custom text (captured in {custom_var})."
+            },
+            "on_custom_args": {
+              "type": "object",
+              "description": "Optional arguments object for on_custom_tool."
+            },
+            "schedule": {
+              "type": "object",
+              "description": "Optional partial or full schedule update for time-based schedules (once, interval, calendar, or watch)."
+            },
+            "watch": {
+              "type": "object",
+              "description": "Optional partial update for schedule.watch."
+            },
+            "process": {
+              "type": "object",
+              "description": "Advanced full process override (only use if flat notify/prompt/action parameters cannot express the logic)."
+            },
+            "condition": {
+              "type": "object",
+              "description": "Optional partial or full guard condition update."
+            },
+            "clear_condition": {
+              "type": "boolean",
+              "description": "Set to true to remove any existing guard condition."
+            },
+            "fire_policy": {
+              "type": "object",
+              "description": "Optional fire policy update (always, on_change, cooldown)."
+            },
+            "updates": {
+              "type": "object",
+              "description": "Optional dictionary wrapper of any fields above."
+            }
+          },
+          "required": [
+            "task_id"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "ui_bound": false,
+      "requires": [],
+      "keywords": [
+        "task",
+        "tasks",
+        "delete",
+        "remove",
+        "cancel",
+        "clear",
+        "reminder",
+        "alarm"
+      ],
+      "group": "tasks",
+      "function": {
+        "name": "delete_task",
+        "description": "Deletes a scheduled task permanently from Ethorax's Task Engine.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "task_id": {
+              "type": "string",
+              "description": "The unique task ID to delete."
+            }
+          },
+          "required": [
+            "task_id"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "ui_bound": false,
+      "requires": [],
+      "keywords": [
+        "task",
+        "tasks",
+        "enable",
+        "disable",
+        "pause",
+        "resume",
+        "toggle",
+        "turn",
+        "reminder"
+      ],
+      "group": "tasks",
+      "function": {
+        "name": "toggle_task",
+        "description": "Enables or disables a scheduled task by task_id and recalculates its next run time.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "task_id": {
+              "type": "string",
+              "description": "The unique task ID to enable or disable."
+            },
+            "enabled": {
+              "type": "boolean",
+              "description": "Set to true to enable the task or false to disable it."
+            }
+          },
+          "required": [
+            "task_id",
+            "enabled"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "ui_bound": false,
+      "requires": [],
+      "keywords": [
+        "open",
+        "ethorax",
+        "folder",
+        "directory",
+        "root",
+        "workspace",
+        "explorer",
+        "files",
+        "show"
+      ],
+      "group": "workspace_folders",
+      "function": {
+        "name": "open_ethorax_folder",
+        "description": "Opens the Ethorax root application folder in the system file manager (Windows Explorer or Linux file manager).",
+        "parameters": {
+          "type": "object",
+          "properties": {},
+          "required": []
+        }
+      }
+    },
+    {
+      "type": "function",
+      "ui_bound": false,
+      "requires": [],
+      "keywords": [
+        "open",
+        "extension",
+        "extensions",
+        "plugin",
+        "plugins",
+        "folder",
+        "directory",
+        "explorer",
+        "show"
+      ],
+      "group": "workspace_folders",
+      "function": {
+        "name": "open_extension_folder",
+        "description": "Opens the Ethorax extensions directory (or a specific extension's folder if ext_id is provided) in the system file manager.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "ext_id": {
+              "type": "string",
+              "description": "Optional extension ID or folder name to open directly (omit to open the main extensions/ folder)."
+            }
+          },
+          "required": []
+        }
+      }
+    },
+    {
+      "type": "function",
+      "ui_bound": false,
+      "requires": [],
+      "keywords": [
+        "open",
+        "userdata",
+        "user",
+        "data",
+        "folder",
+        "directory",
+        "profile",
+        "storage",
+        "explorer",
+        "show"
+      ],
+      "group": "workspace_folders",
+      "function": {
+        "name": "open_userdata_folder",
+        "description": "Opens the Ethorax userdata directory (or an isolated extension userdata folder / subfolder) in the system file manager.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "ext_id": {
+              "type": "string",
+              "description": "Optional extension ID to open its isolated userdata/extensions/<ext_id> folder."
+            },
+            "subfolder": {
+              "type": "string",
+              "description": "Optional relative subfolder inside userdata (e.g., 'history', 'extensions', 'logs')."
+            }
+          },
+          "required": []
+        }
+      }
+    },
+    {
+      "type": "function",
+      "ui_bound": true,
+      "requires": [],
+      "keywords": [
+        "exit",
+        "quit",
+        "close",
+        "shutdown",
+        "terminate",
+        "stop",
+        "ethorax",
+        "app"
+      ],
+      "group": "app_control",
+      "function": {
+        "name": "exit_app",
+        "description": "Gracefully terminates the Ethorax application and triggers extension deactivation.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "reason": {
+              "type": "string",
+              "description": "Reason or message for application shutdown."
+            }
+          },
+          "required": []
+        }
+      }
+    },
+    {
+      "type": "function",
+      "group": "calculator",
+      "targets": [
+        "llm"
+      ],
+      "llm_tool": true,
+      "prompt_overlay_tool": false,
+      "ui_bound": false,
+      "notify_on_complete": false,
+      "keywords": [
+        "calculate",
+        "calculator",
+        "compute",
+        "math",
+        "formula",
+        "equation",
+        "algebra",
+        "sqrt",
+        "square root",
+        "hypotenuse",
+        "hypot",
+        "logarithm",
+        "factorial",
+        "trigonometry",
+        "percentage",
+        "compound interest",
+        "exponent",
+        "power",
+        "radians",
+        "degrees"
+      ],
+      "function": {
+        "name": "calculator",
+        "description": "Deterministic step-by-step math and algebra evaluator for the LLM. Provide ordered calculation 'steps' (each with a 'name' and 'expr', or 'var = expr' strings) and/or a single 'expression' with optional initial 'vars'. Later steps can reference earlier step names. Always align units/periods in separate steps first (e.g., monthly_hours = weekly_hours * 4 before dividing monthly_salary / monthly_hours) and use explicit parentheses for BODMAS/PEMDAS (e.g., a / (b * c), never a / b * c). Supports +, -, *, /, //, %, ** (or ^), parentheses, constants (pi, e, tau, inf), and functions: pow, sqrt, cbrt, exp, exp2, log, log10, log2, hypot, sin, cos, tan, asin, acos, atan, atan2, degrees, radians, abs, round, floor, ceil, trunc, copysign, gcd, lcm, factorial, comb, perm, min, max, sum. Returns every intermediate step value, its expanded_expr, and the final result.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "vars": {
+              "type": "object",
+              "description": "Optional initial numeric variables (e.g. {'a': 3, 'b': 4})."
+            },
+            "steps": {
+              "type": "array",
+              "description": "Ordered list of calculation steps. Each item can be an object {'name': 'c', 'expr': 'hypot(a, b)'} or a string like 'c = hypot(a, b)' or '2 + 2'. Later steps can use earlier step names.",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "description": "Variable name to store this step's output (e.g. 'discriminant', 'x1')."
+                  },
+                  "expr": {
+                    "type": "string",
+                    "description": "Mathematical expression to evaluate using numbers, vars, earlier step names, and allowed functions."
+                  }
+                },
+                "required": [
+                  "expr"
+                ]
+              }
+            },
+            "expression": {
+              "type": "string",
+              "description": "Optional single mathematical expression to evaluate when only one step is needed."
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "function",
+      "group": "filesystem",
+      "ui_bound": false,
+      "keywords": [
+        "search file",
+        "find file",
+        "locate file",
+        "glob",
+        "extension"
+      ],
+      "function": {
+        "name": "search_file",
+        "description": "Search for files by name substring/glob and optional extension list with low-token relative paths and limit. Prefer this over list_dir when looking for specific files.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "description": "Root directory to search in (default: '.')."
+            },
+            "query": {
+              "type": "string",
+              "description": "Case-insensitive filename substring or glob pattern (e.g. 'anticheat', '*.exe')."
+            },
+            "extensions": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Optional list of file extensions to match (e.g. ['.exe', '.dll'])."
+            },
+            "recursive": {
+              "type": "boolean",
+              "description": "Search subdirectories recursively (default: true)."
+            },
+            "max_depth": {
+              "type": "integer",
+              "description": "Maximum recursion depth (default: 6, max: 12)."
+            },
+            "limit": {
+              "type": "integer",
+              "description": "Maximum number of file matches to return (default: 25, max: 100)."
+            },
+            "include_hidden": {
+              "type": "boolean",
+              "description": "Include hidden files and build/vcs folders (default: false)."
+            }
+          },
+          "required": []
+        }
+      }
+    },
+    {
+      "type": "function",
+      "group": "filesystem",
+      "ui_bound": false,
+      "keywords": [
+        "search folder",
+        "find folder",
+        "find directory",
+        "locate folder"
+      ],
+      "function": {
+        "name": "search_folder",
+        "description": "Search for folders/directories by name substring or glob pattern with low-token relative paths and limit.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "description": "Root directory to search in (default: '.')."
+            },
+            "query": {
+              "type": "string",
+              "description": "Case-insensitive folder name substring or glob pattern."
+            },
+            "recursive": {
+              "type": "boolean",
+              "description": "Search subdirectories recursively (default: true)."
+            },
+            "max_depth": {
+              "type": "integer",
+              "description": "Maximum recursion depth (default: 6, max: 12)."
+            },
+            "limit": {
+              "type": "integer",
+              "description": "Maximum number of folder matches to return (default: 25, max: 100)."
+            },
+            "include_hidden": {
+              "type": "boolean",
+              "description": "Include hidden/vcs directories (default: false)."
+            }
+          },
+          "required": []
+        }
+      }
+    },
+    {
+      "type": "function",
+      "group": "processes",
+      "ui_bound": false,
+      "keywords": [
+        "active apps",
+        "running apps",
+        "foreground process",
+        "open games",
+        "task manager"
+      ],
+      "function": {
+        "name": "list_active_apps",
+        "description": "List currently running non-OS foreground/visible-window applications (games, browsers, desktop apps) with customizable output fields and sorting before limit.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "name_contains": {
+              "type": "string",
+              "description": "Case-insensitive substring filter for process names (e.g. 'fileu', 'game')."
+            },
+            "fields": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "pid",
+                  "name",
+                  "cpu_pct",
+                  "mem_mb",
+                  "gpu_pct",
+                  "net_active",
+                  "disk_rate",
+                  "exe",
+                  "cmdline",
+                  "description",
+                  "status"
+                ]
+              },
+              "description": "Exact output fields to include to minimize token usage. Default: ['pid', 'name', 'net_active']."
+            },
+            "sort_by": {
+              "type": "string",
+              "enum": [
+                "cpu",
+                "ram",
+                "gpu",
+                "net",
+                "disk",
+                "name",
+                "pid"
+              ],
+              "description": "Metric to sort by BEFORE applying limit (default: 'cpu')."
+            },
+            "sort_order": {
+              "type": "string",
+              "enum": [
+                "desc",
+                "asc"
+              ],
+              "description": "Sort direction (default: 'desc')."
+            },
+            "limit": {
+              "type": "integer",
+              "description": "Maximum number of processes to return after sorting (default: 15, max: 100)."
+            },
+            "min_cpu_pct": {
+              "type": "number",
+              "description": "Optional minimum CPU usage percentage filter."
+            },
+            "min_mem_mb": {
+              "type": "number",
+              "description": "Optional minimum RAM usage in MB filter."
+            },
+            "has_network": {
+              "type": "boolean",
+              "description": "Optional filter for processes with (true) or without (false) active non-loopback network connections."
+            },
+            "collapse_by_name": {
+              "type": "boolean",
+              "description": "When true, aggregate multiple instances of the same process name into one row (default: false)."
+            }
+          },
+          "required": []
+        }
+      }
+    },
+    {
+      "type": "function",
+      "group": "processes",
+      "ui_bound": false,
+      "keywords": [
+        "background process",
+        "background apps",
+        "fileu",
+        "cpu hog",
+        "running process"
+      ],
+      "function": {
+        "name": "list_background_processes",
+        "description": "List currently running non-OS background processes (download managers like fileu.exe, launchers, helpers) with customizable output fields and sorting before limit.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "name_contains": {
+              "type": "string",
+              "description": "Case-insensitive substring filter for process names (e.g. 'fileu', 'game')."
+            },
+            "fields": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "pid",
+                  "name",
+                  "cpu_pct",
+                  "mem_mb",
+                  "gpu_pct",
+                  "net_active",
+                  "disk_rate",
+                  "exe",
+                  "cmdline",
+                  "description",
+                  "status"
+                ]
+              },
+              "description": "Exact output fields to include to minimize token usage. Default: ['pid', 'name', 'net_active']."
+            },
+            "sort_by": {
+              "type": "string",
+              "enum": [
+                "cpu",
+                "ram",
+                "gpu",
+                "net",
+                "disk",
+                "name",
+                "pid"
+              ],
+              "description": "Metric to sort by BEFORE applying limit (default: 'cpu')."
+            },
+            "sort_order": {
+              "type": "string",
+              "enum": [
+                "desc",
+                "asc"
+              ],
+              "description": "Sort direction (default: 'desc')."
+            },
+            "limit": {
+              "type": "integer",
+              "description": "Maximum number of processes to return after sorting (default: 15, max: 100)."
+            },
+            "min_cpu_pct": {
+              "type": "number",
+              "description": "Optional minimum CPU usage percentage filter."
+            },
+            "min_mem_mb": {
+              "type": "number",
+              "description": "Optional minimum RAM usage in MB filter."
+            },
+            "has_network": {
+              "type": "boolean",
+              "description": "Optional filter for processes with (true) or without (false) active non-loopback network connections."
+            },
+            "collapse_by_name": {
+              "type": "boolean",
+              "description": "When true, aggregate multiple instances of the same process name into one row (default: false)."
+            }
+          },
+          "required": []
+        }
+      }
+    },
+    {
+      "type": "function",
+      "group": "processes",
+      "ui_bound": false,
+      "keywords": [
+        "system processes",
+        "os services",
+        "windows services",
+        "system daemons"
+      ],
+      "function": {
+        "name": "list_system_services",
+        "description": "List OS-level system processes and services with customizable output fields and sorting before limit.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "name_contains": {
+              "type": "string",
+              "description": "Case-insensitive substring filter for process names (e.g. 'fileu', 'game')."
+            },
+            "fields": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "pid",
+                  "name",
+                  "cpu_pct",
+                  "mem_mb",
+                  "gpu_pct",
+                  "net_active",
+                  "disk_rate",
+                  "exe",
+                  "cmdline",
+                  "description",
+                  "status"
+                ]
+              },
+              "description": "Exact output fields to include to minimize token usage. Default: ['pid', 'name', 'net_active']."
+            },
+            "sort_by": {
+              "type": "string",
+              "enum": [
+                "cpu",
+                "ram",
+                "gpu",
+                "net",
+                "disk",
+                "name",
+                "pid"
+              ],
+              "description": "Metric to sort by BEFORE applying limit (default: 'cpu')."
+            },
+            "sort_order": {
+              "type": "string",
+              "enum": [
+                "desc",
+                "asc"
+              ],
+              "description": "Sort direction (default: 'desc')."
+            },
+            "limit": {
+              "type": "integer",
+              "description": "Maximum number of processes to return after sorting (default: 15, max: 100)."
+            },
+            "min_cpu_pct": {
+              "type": "number",
+              "description": "Optional minimum CPU usage percentage filter."
+            },
+            "min_mem_mb": {
+              "type": "number",
+              "description": "Optional minimum RAM usage in MB filter."
+            },
+            "has_network": {
+              "type": "boolean",
+              "description": "Optional filter for processes with (true) or without (false) active non-loopback network connections."
+            },
+            "collapse_by_name": {
+              "type": "boolean",
+              "description": "When true, aggregate multiple instances of the same process name into one row (default: false)."
+            }
+          },
+          "required": []
+        }
+      }
+    },
+    {
+      "type": "function",
+      "group": "processes",
+      "ui_bound": false,
+      "keywords": [
+        "is process exist",
+        "process exists",
+        "is running",
+        "check process",
+        "process running",
+        "app running"
+      ],
+      "function": {
+        "name": "is_process_exist",
+        "description": "Checks whether a process matching the given name is currently running and returns a boolean 'exists' result.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string",
+              "description": "Process name to check (case-insensitive, e.g. 'fileu.exe', 'discord', 'chrome')."
+            },
+            "exact_match": {
+              "type": "boolean",
+              "description": "If true, matches the exact process name or stem (without .exe); if false (default), matches substring."
+            }
+          },
+          "required": [
+            "name"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "group": "processes",
+      "ui_bound": false,
+      "keywords": [
+        "find processes",
+        "search processes",
+        "find running applications",
+        "process name",
+        "executable path",
+        "process folder"
+      ],
+      "function": {
+        "name": "find_processes",
+        "description": "Finds running processes using read-only filters. Supports process name substring, executable path substring, and executable folder matching. Returns PID and process metadata.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "process_name": {
+              "type": "string",
+              "description": "Optional case-insensitive process name substring."
+            },
+            "exe_contains": {
+              "type": "string",
+              "description": "Optional case-insensitive executable path substring."
+            },
+            "folder_path": {
+              "type": "string",
+              "description": "Optional folder path. Matches executables located inside this folder or its subfolders."
+            },
+            "limit": {
+              "type": "integer",
+              "description": "Maximum returned processes (1-100, default 50).",
+              "default": 50
+            }
+          },
+          "required": []
+        }
+      }
+    },
+    {
+      "type": "function",
+      "group": "processes",
+      "ui_bound": false,
+      "keywords": [
+        "suspend process",
+        "pause process",
+        "freeze process",
+        "suspend app",
+        "pause app"
+      ],
+      "function": {
+        "name": "suspend_process",
+        "description": "Suspends (pauses) running OS process(es) by name or PID while tracking them for optional auto-resume or manual resume.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string",
+              "description": "Process name to suspend (e.g. 'notepad.exe' or 'chrome')."
+            },
+            "pid": {
+              "type": "integer",
+              "description": "Specific process ID (PID) to suspend."
+            },
+            "reason": {
+              "type": "string",
+              "description": "Optional reason for suspending the process."
+            },
+            "auto_resume": {
+              "type": "boolean",
+              "description": "When true, allows automatic recovery when the user becomes active. Defaults to false.",
+              "default": false
+            },
+            "create_time": {
+              "type": "number",
+              "description": "Expected process creation time. Used with PID to verify process identity."
+            }
+          },
+          "required": []
+        }
+      }
+    },
+    {
+      "type": "function",
+      "group": "processes",
+      "ui_bound": false,
+      "keywords": [
+        "resume process",
+        "unpause process",
+        "unfreeze process",
+        "resume suspended",
+        "continue process"
+      ],
+      "function": {
+        "name": "resume_process",
+        "description": "Resumes previously suspended OS process(es) by name, PID, or all tracked suspended processes when both name and pid are omitted.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string",
+              "description": "Optional process name to resume."
+            },
+            "pid": {
+              "type": "integer",
+              "description": "Optional specific process ID (PID) to resume."
+            }
+          },
+          "required": []
+        }
+      }
+    },
+    {
+      "type": "function",
+      "group": "processes",
+      "ui_bound": false,
+      "keywords": [
+        "close process",
+        "close app",
+        "graceful close",
+        "soft close",
+        "stop app"
+      ],
+      "function": {
+        "name": "close_process",
+        "description": "Gracefully closes a running process by name or PID with optional kill escalation after grace_seconds.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string",
+              "description": "Process name to close gracefully."
+            },
+            "pid": {
+              "type": "integer",
+              "description": "Specific PID to close gracefully."
+            },
+            "grace_seconds": {
+              "type": "integer",
+              "description": "Seconds to wait before force-killing unresponsive windows (default: 10, 0 = soft terminate only)."
+            },
+            "create_time": {
+              "type": "number",
+              "description": "Expected process creation time. Used with PID to verify process identity."
+            }
+          },
+          "required": []
+        }
+      }
+    },
+    {
+      "type": "function",
+      "group": "processes",
+      "ui_bound": false,
+      "keywords": [
+        "kill process",
+        "force kill",
+        "terminate process",
+        "end task",
+        "force close"
+      ],
+      "function": {
+        "name": "kill_process",
+        "description": "Immediately force-kills non-protected OS process(es) matching the specified name or PID.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string",
+              "description": "Process name to force-kill."
+            },
+            "pid": {
+              "type": "integer",
+              "description": "Specific PID to force-kill."
+            }
+          },
+          "required": []
+        }
+      }
+    }
+  ]
 }

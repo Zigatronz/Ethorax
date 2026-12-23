@@ -80,7 +80,22 @@ class SLMFilterWorker(QThread):
             self.filter_completed.emit(self.prompt, keyword_expanded)
             return
 
-        grouped_all: List[Dict[str, Any]] = tool_registry.get_all_grouped_summaries()
+        clean_prompt_low: str = self.prompt.lower()
+        has_img: bool = (
+            "[attached image" in clean_prompt_low
+            or "userdata/history/attachments/img_" in clean_prompt_low
+        )
+        has_pdf: bool = (
+            "[attached pdf" in clean_prompt_low
+            or "userdata/history/attachments/pdf_" in clean_prompt_low
+        )
+        excluded: set[str] = set()
+        if not has_img:
+            excluded.add("analyze_image")
+        if not has_pdf:
+            excluded.add("read_pdf")
+
+        grouped_all: List[Dict[str, Any]] = tool_registry.get_all_grouped_summaries(exclude_tools=excluded)
         if not grouped_all:
             self.filter_completed.emit(self.prompt, keyword_expanded)
             return

@@ -36,6 +36,7 @@ except ImportError as pyside_exc:
     sys.exit(1)
 
 from core.logger import logger
+import core.tools.builtin_handlers as _builtin_handlers  # noqa: F401
 from core.dependencies import check_and_notify_startup_dependencies
 from core.settings import (
     load_settings,
@@ -48,7 +49,7 @@ from core.settings import (
 from core.messagebox import show_error_dialog, show_warning_dialog
 from core.tray import SystemTrayManager
 from core.hotkey import GlobalHotkeyEngine
-from core.ui.chat import ChatOverlayWindow
+from core.ui.chat.overlay_window import ChatOverlayWindow
 from core.chat import OllamaHealthCheckWorker, warm_up_both_models
 from core.extension_manager import extension_manager, extension_watcher
 from core.startup import SingleInstanceGuard, StartupSplashScreen, ExitingOverlayWindow
@@ -56,7 +57,7 @@ from core.prompt_overlay import prompt_overlay
 from core.toolextractor import tool_extractor
 from core.notification import notification_manager, theme_manager, load_ethorax_icon
 from core.create_extension import CreateExtensionDialog
-from core.mesh import mesh_manager
+from core.mesh.manager import mesh_manager
 from core.searxng import searxng_manager
 from core.memory import memory_engine
 from core.tasks import task_engine
@@ -935,8 +936,13 @@ class EthoraxApplication:
                 if prompt_overlay.is_visible():
                     logger.debug("[RestartDiag] Hiding prompt_overlay...")
                     prompt_overlay.hide_current()
-                logger.debug("[RestartDiag] Hiding tray_manager & overlay...")
+                logger.debug("[RestartDiag] Hiding tray_manager & stopping overlay workers...")
                 self.tray_manager.hide()
+                if hasattr(self.overlay, "stop_all_running_workers"):
+                    try:
+                        self.overlay.stop_all_running_workers(timeout_ms=2000)
+                    except Exception as w_exc:
+                        logger.warning(f"[RestartDiag] stop_all_running_workers warning: {w_exc}")
                 self.overlay.hide()
                 self.overlay.deleteLater()
 

@@ -103,6 +103,7 @@ def _run_slm_agentic_process(
     slm_prompt: str,
     allowed_tools: List[str],
     max_rounds: int = 4,
+    event_ctx: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     # Runs a restricted mini-ReAct SLM agent loop using only allowed_tools via core/toolextractor.py
     slm_model: str = get_configured_slm_model()
@@ -120,17 +121,32 @@ def _run_slm_agentic_process(
     ]
 
     today_str: str = datetime.now().strftime("%A, %d/%m/%Y")
+    context_text: str = json.dumps(event_ctx or {}, ensure_ascii=False, default=str)
     messages: List[Dict[str, Any]] = [
         {
             "role": "system",
             "content": (
                 f"You are Ethorax's Autonomous Task Agent. Current date: {today_str}. "
-                "Execute the assigned automation objective concisely using only the provided tools."
+                "Execute the assigned automation objective concisely using only the provided tools. "
+                "When event context is supplied, use it as factual input. "
+                "It describes the event that triggered this task. "
+                "Common fields: task_id, task_name, event_type. "
+                "For process_started events, process may contain: pid, create_time, "
+                "name, exe, folder, username. "
+                "For folder_watch events, available file fields include: file_path, "
+                "filepath, path, file_name, filename, file_stem, file_ext, ext, "
+                "watch_dir, folder. "
+                "Use the exact keys and values present in the Event context JSON. "
+                "Some fields may be absent depending on the event type. "
+                "Do not invent missing values or assume unavailable fields exist."
             ),
         },
         {
             "role": "user",
-            "content": f"[{datetime.now().strftime('%d/%m/%Y %H:%M')}] {slm_prompt}",
+            "content": (
+                f"[{datetime.now().strftime('%d/%m/%Y %H:%M')}] {slm_prompt}\n\n"
+                f"Event context (JSON): {context_text}"
+            ),
         },
     ]
 
@@ -230,14 +246,23 @@ class _TaskExecutionRunnable(QRunnable):
         engine: "TaskEngine",
         task_id: str,
         bypass_condition: bool = False,
+        event_ctx: Optional[Dict[str, Any]] = None,
+        process_event: bool = False,
     ) -> None:
         super().__init__()
         self._engine = engine
         self._task_id = task_id
         self._bypass_condition = bypass_condition
+        self._event_ctx = dict(event_ctx or {})
+        self._process_event = process_event
 
     def run(self) -> None:
-        self._engine._run_task_worker(self._task_id, bypass_condition=self._bypass_condition)
+        self._engine._run_task_worker(
+            self._task_id,
+            bypass_condition=self._bypass_condition,
+            event_ctx=self._event_ctx,
+            process_event=self._process_event,
+        )
 
 
 class _WatchTaskRunnable(QRunnable):

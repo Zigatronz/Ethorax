@@ -117,6 +117,18 @@ def get_default_settings() -> Dict[str, Any]:
         "deep_research_planner_temp": 0.1,
         "deep_research_report_temp": 0.25,
         "deep_research_model_mode": "main_llm",
+        "notification_sound_volume": 80,
+        "hidden_tool_save_memory": True,
+        "hidden_tool_ask_user_clarification": True,
+        "thinking_effort_default": "low",
+        "thinking_num_ctx": 4096,
+        "thinking_searxng_max_queries": 3,
+        "thinking_high_max_iterations": 4,
+        "thinking_xhigh_max_search_loops": 4,
+        "thinking_xhigh_max_cycles": 10,
+        "mesh_rpc_timeout_sec": 600,
+        "workspace_max_retries": 3,
+        "workspace_max_searxng_queries": 2,
     }
     if not CONSTANTS_PATH.is_file():
         return fallback
@@ -415,6 +427,18 @@ def update_setting(key: str, value: Any) -> Tuple[bool, str]:
         "deep_research_planner_temp",
         "deep_research_report_temp",
         "deep_research_model_mode",
+        "notification_sound_volume",
+        "hidden_tool_save_memory",
+        "hidden_tool_ask_user_clarification",
+        "thinking_effort_default",
+        "thinking_num_ctx",
+        "thinking_searxng_max_queries",
+        "thinking_high_max_iterations",
+        "thinking_xhigh_max_search_loops",
+        "thinking_xhigh_max_cycles",
+        "mesh_rpc_timeout_sec",
+        "workspace_max_retries",
+        "workspace_max_searxng_queries",
     }
 
     if clean_key not in valid_keys and clean_key not in settings:
@@ -443,6 +467,15 @@ def update_setting(key: str, value: Any) -> Tuple[bool, str]:
             "deep_research_max_page_chars",
             "deep_research_page_timeout_sec",
             "deep_research_num_ctx",
+            "notification_sound_volume",
+            "thinking_num_ctx",
+            "thinking_searxng_max_queries",
+            "thinking_high_max_iterations",
+            "thinking_xhigh_max_search_loops",
+            "thinking_xhigh_max_cycles",
+            "mesh_rpc_timeout_sec",
+            "workspace_max_retries",
+            "workspace_max_searxng_queries",
         ):
             int_val: int = max(0, int(value))
             if clean_key == "tool_prune_interval":
@@ -465,8 +498,22 @@ def update_setting(key: str, value: Any) -> Tuple[bool, str]:
                 int_val = max(1000, min(25000, int_val))
             elif clean_key == "deep_research_page_timeout_sec":
                 int_val = max(5, min(60, int_val))
-            elif clean_key == "deep_research_num_ctx":
+            elif clean_key in ("deep_research_num_ctx", "thinking_num_ctx"):
                 int_val = max(2048, min(32768, int_val))
+            elif clean_key == "notification_sound_volume":
+                int_val = max(0, min(100, int_val))
+            elif clean_key == "thinking_searxng_max_queries":
+                int_val = max(1, min(6, int_val))
+            elif clean_key in ("thinking_high_max_iterations", "thinking_xhigh_max_search_loops"):
+                int_val = max(1, min(8, int_val))
+            elif clean_key == "thinking_xhigh_max_cycles":
+                int_val = max(4, min(15, int_val))
+            elif clean_key == "mesh_rpc_timeout_sec":
+                int_val = max(30, min(1800, int_val))
+            elif clean_key == "workspace_max_retries":
+                int_val = max(1, min(8, int_val))
+            elif clean_key == "workspace_max_searxng_queries":
+                int_val = max(0, min(5, int_val))
             normalized_val = int_val
         elif clean_key in ("chat_win_offset_x", "chat_win_offset_y"):
             normalized_val = int(value)
@@ -482,6 +529,11 @@ def update_setting(key: str, value: Any) -> Tuple[bool, str]:
             if mode_str not in ("main_llm", "slm_for_summary", "slm_only"):
                 return False, "deep_research_model_mode must be 'main_llm', 'slm_for_summary', or 'slm_only'."
             normalized_val = mode_str
+        elif clean_key == "thinking_effort_default":
+            eff_str: str = str(value).strip().lower()
+            if eff_str not in ("off", "low", "medium", "high", "xhigh"):
+                return False, "thinking_effort_default must be 'off', 'low', 'medium', 'high', or 'xhigh'."
+            normalized_val = eff_str
         elif clean_key in (
             "new_chat_on_open",
             "notification_sound_enabled",
@@ -489,6 +541,8 @@ def update_setting(key: str, value: Any) -> Tuple[bool, str]:
             "mesh_discovery_enabled",
             "searxng_enabled",
             "start_with_os",
+            "hidden_tool_save_memory",
+            "hidden_tool_ask_user_clarification",
         ):
             if isinstance(value, bool):
                 normalized_val = value
@@ -534,7 +588,7 @@ def update_setting(key: str, value: Any) -> Tuple[bool, str]:
 
     # Invalidate cached Mesh node identity if node name or ID was updated
     if clean_key in ("mesh_node_name", "mesh_node_id"):
-        from core.mesh import mesh_manager
+        from core.mesh.manager import mesh_manager
 
         mesh_manager.invalidate_identity_cache()
 

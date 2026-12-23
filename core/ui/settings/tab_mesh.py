@@ -11,12 +11,12 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from core.ui.widgets import ModernToggleSwitch
+from core.ui.widgets.controls import ModernToggleSwitch
 
 
 def build_mesh_tab(dlg: Any) -> QWidget:
     # Builds the Peer-to-Peer Mesh & Peers management tab with comfortable scrollbar margins
-    from core.mesh import mesh_manager
+    from core.mesh.manager import mesh_manager
 
     widget: QWidget = QWidget()
     widget.setObjectName("settingsTabPage")

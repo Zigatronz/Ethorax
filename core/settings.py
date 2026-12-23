@@ -30,7 +30,7 @@ from core.ui.settings.dialogs import (
     TaskEditorDialog,
 )
 from core.ui.settings.settings_dialog import SettingsDialog
-from core.ui.widgets import ModernToggleSwitch
+from core.ui.widgets.controls import ModernToggleSwitch
 
 __all__ = [
     "BASE_DIR",

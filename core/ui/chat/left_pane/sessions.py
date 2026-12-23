@@ -16,13 +16,14 @@ from core.chat import (
     chat_session_manager,
 )
 from core.logger import logger
-from core.mesh import MeshRpcWorker, mesh_manager
+from core.mesh.workers import MeshRpcWorker
+from core.mesh.manager import mesh_manager
 from core.notification import notification_manager
 from core.prompt_overlay import prompt_overlay
 from core.theme import color_with_alpha, get_colors
 from core.toolextractor import tool_extractor
 from core.ui.chat.left_pane.footer import build_left_pane_footer
-from core.ui.widgets import clear_layout
+from core.ui.widgets.controls import clear_layout
 
 
 class LeftPaneSessionsMixin:

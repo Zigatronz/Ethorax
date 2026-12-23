@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from core.ui.widgets import style_combobox_popup
+from core.ui.widgets.controls import style_combobox_popup
 
 
 class ExtensionBannerLabel(QLabel):

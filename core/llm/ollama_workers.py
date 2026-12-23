@@ -6,7 +6,8 @@ import urllib.error
 import urllib.request
 from typing import Any, Dict, List, Optional, Set
 from PySide6.QtCore import QObject, QThread, Signal
-from core.llm.attachments import to_ethorax_relative_path
+from core.llm.attachments import read_code_attachment_text, to_ethorax_relative_path
+from core.llm.mermaid_fixer import fix_mermaid_blocks
 from core.llm.context_and_health import (
     DEFAULT_SYSTEM_BASE_PROMPT,
     OllamaHealthCheckWorker,
@@ -203,17 +204,37 @@ class OllamaChatWorker(QThread):
         strict_tools_only: bool = False,
         web_search_grounded: bool = False,
         enable_ask_user: bool = False,
+        enable_save_memory: Optional[bool] = None,
+        think_mode: bool = False,
+        num_ctx_override: Optional[int] = None,
         parent: Optional[QObject] = None,
     ) -> None:
         super().__init__(parent)
-        from core.tool_registry import ensure_ask_user_schema, ensure_save_memory_schema
+        from core.tool_registry import (
+            ensure_ask_user_schema,
+            ensure_save_memory_schema,
+            is_hidden_tool_enabled,
+        )
+
+        settings_snapshot: Dict[str, Any] = load_settings()
+        allow_save_mem: bool = (
+            bool(enable_save_memory)
+            if enable_save_memory is not None
+            else is_hidden_tool_enabled("save_memory", settings_snapshot)
+        )
+        allow_ask_user: bool = bool(enable_ask_user) and is_hidden_tool_enabled(
+            "ask_user_clarification",
+            settings_snapshot,
+        )
 
         self.messages: List[Dict[str, Any]] = messages
         raw_tools_list: List[Dict[str, Any]] = list(tools) if tools else []
         prepared_tools: List[Dict[str, Any]] = (
-            raw_tools_list if strict_tools_only else ensure_save_memory_schema(raw_tools_list)
+            ensure_save_memory_schema(raw_tools_list)
+            if (not strict_tools_only and allow_save_mem)
+            else raw_tools_list
         )
-        if enable_ask_user and not strict_tools_only:
+        if allow_ask_user and not strict_tools_only:
             prepared_tools = ensure_ask_user_schema(prepared_tools)
         self.tools: List[Dict[str, Any]] = prepared_tools
         self.host: str = host
@@ -221,6 +242,8 @@ class OllamaChatWorker(QThread):
         self.model_name: str = model_name
         self.keep_alive: str = keep_alive
         self.web_search_grounded: bool = bool(web_search_grounded)
+        self.think_mode: bool = bool(think_mode)
+        self.num_ctx_override: Optional[int] = num_ctx_override
         self._is_aborted: bool = False
         self._active_http_response: Any = None
         self.extra_tool_calls: List[Dict[str, Any]] = []
@@ -234,10 +257,15 @@ class OllamaChatWorker(QThread):
         if resp_ref is not None:
             try:
                 resp_ref.close()
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug(f"Ignored HTTP response close error during abort: {exc}")
 
-    def _consume_stream_or_json(self, response: Any, stream_mode: bool) -> Dict[str, Any]:
+    def _consume_stream_or_json(
+        self,
+        response: Any,
+        stream_mode: bool,
+        emit_thinking_throttled: bool = True,
+    ) -> Dict[str, Any]:
         if not stream_mode:
             resp_bytes: bytes = response.read()
             return dict(json.loads(resp_bytes.decode("utf-8")))
@@ -272,6 +300,12 @@ class OllamaChatWorker(QThread):
             delta_thinking: str = str(msg_part.get("thinking", ""))
             if delta_thinking:
                 assembled_thinking.append(delta_thinking)
+                if (
+                    emit_thinking_throttled
+                    and not self._is_aborted
+                    and len("".join(assembled_thinking)) % 120 < len(delta_thinking)
+                ):
+                    self.thinking_extracted.emit("".join(assembled_thinking))
 
             part_tcs: Any = msg_part.get("tool_calls")
             if isinstance(part_tcs, list) and part_tcs:
@@ -291,7 +325,13 @@ class OllamaChatWorker(QThread):
         last_meta["message"] = merged_msg
         return last_meta
 
-    def _send_chat_request(self, endpoint: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+    def _send_chat_request(
+        self,
+        endpoint: str,
+        payload: Dict[str, Any],
+        timeout: float = 240.0,
+        emit_thinking_throttled: bool = True,
+    ) -> Dict[str, Any]:
         # Sends HTTP POST to Ollama /api/chat with streaming support and fallback if 'think' is unsupported
         stream_mode: bool = bool(payload.get("stream", False))
         raw_data: bytes = json.dumps(payload).encode("utf-8")
@@ -302,10 +342,14 @@ class OllamaChatWorker(QThread):
             method="POST",
         )
         try:
-            with urllib.request.urlopen(req, timeout=120.0) as response:
+            with urllib.request.urlopen(req, timeout=timeout) as response:
                 self._active_http_response = response
                 try:
-                    return self._consume_stream_or_json(response, stream_mode=stream_mode)
+                    return self._consume_stream_or_json(
+                        response,
+                        stream_mode=stream_mode,
+                        emit_thinking_throttled=emit_thinking_throttled,
+                    )
                 finally:
                     self._active_http_response = None
         except urllib.error.HTTPError as http_err:
@@ -319,13 +363,18 @@ class OllamaChatWorker(QThread):
                     headers={"Content-Type": "application/json"},
                     method="POST",
                 )
-                with urllib.request.urlopen(retry_req, timeout=120.0) as retry_resp:
+                with urllib.request.urlopen(retry_req, timeout=timeout) as retry_resp:
                     self._active_http_response = retry_resp
                     try:
-                        return self._consume_stream_or_json(retry_resp, stream_mode=stream_mode)
+                        return self._consume_stream_or_json(
+                            retry_resp,
+                            stream_mode=stream_mode,
+                            emit_thinking_throttled=emit_thinking_throttled,
+                        )
                     finally:
                         self._active_http_response = None
             raise
+
 
     def run(self) -> None:
         # Executes non-blocking API chat call to Ollama with keep_alive="10m" and think=False for low latency
@@ -387,6 +436,22 @@ class OllamaChatWorker(QThread):
                             f"{content_str}\n\n"
                             f"[Attached PDF(s): {pdfs_note} — use the 'read_pdf' tool to extract and read them]"
                         ).strip()
+            raw_codes = msg.get("code_paths")
+            if isinstance(raw_codes, list) and raw_codes and role == "user":
+                code_blocks: List[str] = []
+                for c_item in raw_codes:
+                    c_rel: str = to_ethorax_relative_path(c_item)
+                    if not c_rel or c_rel in content_str:
+                        continue
+                    c_info: Dict[str, Any] = read_code_attachment_text(c_rel, max_chars=18000)
+                    if c_info.get("status") == "success":
+                        fname: str = str(c_info.get("filename", c_rel))
+                        lang: str = str(c_info.get("language", "text"))
+                        c_body: str = str(c_info.get("content", ""))
+                        code_blocks.append(f"[Attached File: {fname} ({c_rel})]\n```{lang}\n{c_body}\n```")
+                if code_blocks:
+                    content_str = f"{content_str}\n\n" + "\n\n".join(code_blocks)
+                    content_str = content_str.strip()
             entry: Dict[str, Any] = {
                 "role": role,
                 "content": content_str,
@@ -445,10 +510,14 @@ class OllamaChatWorker(QThread):
                 remainder: str = (sys_txt[:rule_start] + sys_txt[rule_end + 1 :]).strip()
                 clean_messages[0]["content"] = f"{remainder}\n\n{extracted_rule}"
 
-        resolved_num_ctx: int = resolve_vram_aware_num_ctx(
-            host=self.host,
-            port=self.port,
-            model_name=self.model_name,
+        resolved_num_ctx: int = (
+            int(self.num_ctx_override)
+            if self.num_ctx_override and int(self.num_ctx_override) >= 1024
+            else resolve_vram_aware_num_ctx(
+                host=self.host,
+                port=self.port,
+                model_name=self.model_name,
+            )
         )
         clean_messages, est_prompt_tokens = trim_messages_to_context_budget(
             clean_messages,
@@ -462,11 +531,12 @@ class OllamaChatWorker(QThread):
             "model": self.model_name,
             "messages": clean_messages,
             "stream": True,
-            "think": False,
+            "think": self.think_mode,
             "keep_alive": self.keep_alive,
             "options": {
                 "temperature": 0.2,
                 "num_ctx": resolved_num_ctx,
+                "num_predict": 4096,
             },
         }
 
@@ -499,18 +569,22 @@ class OllamaChatWorker(QThread):
 
             if not raw_tool_calls and not content and not self._is_aborted:
                 done_reason_1: str = str(resp_json.get("done_reason", "") or "unknown")
+                retry_think: bool = bool(self.think_mode or self.tools)
                 logger.warning(
                     f"Model '{self.model_name}' returned empty response in stream mode "
                     f"(done_reason={done_reason_1!r}, eval_count={eval_cnt}, msg_keys={sorted(message_obj.keys())}, "
-                    f"thinking_len={len(native_thinking)}); retrying with stream=False, think={bool(self.tools)}..."
+                    f"thinking_len={len(native_thinking)}); retrying with stream=False, think={retry_think}..."
                 )
                 retry_payload: Dict[str, Any] = dict(payload)
                 retry_payload["stream"] = False
-                retry_payload["think"] = bool(self.tools)
+                retry_payload["think"] = retry_think
                 retry_opts: Dict[str, Any] = dict(retry_payload.get("options") or {})
                 retry_opts["num_predict"] = max(2048, int(retry_opts.get("num_predict", 2048) or 2048))
                 retry_payload["options"] = retry_opts
                 resp_json = self._send_chat_request(endpoint, retry_payload)
+                if self._is_aborted:
+                    logger.debug("Chat request was aborted during empty-response retry.")
+                    return
                 message_obj = resp_json.get("message", {})
                 raw_tool_calls = list(message_obj.get("tool_calls", []) or [])
                 content = str(message_obj.get("content", "")).strip()
@@ -579,6 +653,7 @@ class OllamaChatWorker(QThread):
                 if "<think>" in content and "</think>" in content:
                     think_end: int = content.rfind("</think>")
                     content = content[think_end + len("</think>"):].strip()
+                content = fix_mermaid_blocks(content)
                 if not self._is_aborted:
                     logger.debug(f"LLM generated textual response ({len(content)} chars): {content[:80]}...")
                     self.response_ready.emit(content)
@@ -591,3 +666,84 @@ class OllamaChatWorker(QThread):
             logger.error(f"Ollama chat execution exception: {exc}")
             if not self._is_aborted:
                 self.request_failed.emit(f"Chat request failed: {str(exc)}")
+def send_ollama_chat_request(
+    host: str,
+    port: int,
+    payload: Dict[str, Any],
+    timeout: float = 180.0,
+    on_token: Optional[Any] = None,
+    on_thinking: Optional[Any] = None,
+    is_aborted: Optional[Any] = None,
+    set_active_response: Optional[Any] = None,
+) -> Dict[str, Any]:
+    # Shared Ollama /api/chat transport helper so thinking_engine.py does not duplicate HTTP/Ollama protocol logic
+    endpoint: str = f"http://{host}:{port}/api/chat"
+    stream_mode: bool = bool(payload.get("stream", False))
+
+    def _aborted() -> bool:
+        return bool(is_aborted()) if callable(is_aborted) else False
+
+    def _consume(resp: Any) -> Dict[str, Any]:
+        if not stream_mode:
+            return dict(json.loads(resp.read().decode("utf-8")))
+        chunks: List[str] = []
+        think_chunks: List[str] = []
+        last_meta: Dict[str, Any] = {}
+        while not _aborted():
+            raw_line: bytes = resp.readline()
+            if not raw_line:
+                break
+            line_str: str = raw_line.decode("utf-8", errors="replace").strip()
+            if not line_str:
+                continue
+            try:
+                chunk_obj: Dict[str, Any] = dict(json.loads(line_str))
+            except Exception:
+                continue
+            last_meta = chunk_obj
+            msg_part: Dict[str, Any] = dict(chunk_obj.get("message") or {})
+            delta_c: str = str(msg_part.get("content", ""))
+            if delta_c:
+                chunks.append(delta_c)
+                if not _aborted() and callable(on_token):
+                    on_token(delta_c)
+            delta_t: str = str(msg_part.get("thinking", ""))
+            if delta_t:
+                think_chunks.append(delta_t)
+                if not _aborted() and callable(on_thinking) and len("".join(think_chunks)) % 120 < len(delta_t):
+                    on_thinking("".join(think_chunks))
+            if bool(chunk_obj.get("done", False)):
+                break
+        merged_msg: Dict[str, Any] = dict(last_meta.get("message") or {})
+        merged_msg["content"] = "".join(chunks)
+        if think_chunks:
+            merged_msg["thinking"] = "".join(think_chunks)
+        last_meta["message"] = merged_msg
+        return last_meta
+
+    def _post(req_payload: Dict[str, Any]) -> Dict[str, Any]:
+        raw_bytes: bytes = json.dumps(req_payload).encode("utf-8")
+        req: urllib.request.Request = urllib.request.Request(
+            endpoint,
+            data=raw_bytes,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            if callable(set_active_response):
+                set_active_response(resp)
+            try:
+                return _consume(resp)
+            finally:
+                if callable(set_active_response):
+                    set_active_response(None)
+
+    try:
+        return _post(payload)
+    except urllib.error.HTTPError as http_err:
+        if http_err.code == 400 and "think" in payload:
+            fallback_payload: Dict[str, Any] = dict(payload)
+            fallback_payload.pop("think", None)
+            return _post(fallback_payload)
+        raise
+

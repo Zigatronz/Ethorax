@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 from core.theme import color_with_alpha, get_colors
-from core.ui.widgets import style_combobox_popup
+from core.ui.widgets.controls import style_combobox_popup
 
 
 SUPPORTED_FIELD_TYPES = ("text", "choice", "multi_select", "path", "url", "date", "time")

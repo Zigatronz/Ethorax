@@ -5,9 +5,10 @@ import os
 import re
 import threading
 import time
+import math
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 from PySide6.QtCore import (
     QFileSystemWatcher,
     QObject,
@@ -32,6 +33,7 @@ from core.task.schema import (
     MAX_QTIMER_MS,
     MISSED_GRACE_WINDOW_SEC,
     TASKS_DIR,
+    _WATCH_SCHEDULE_ALIASES,
     _atomic_write_json,
     _coerce_bool,
     _format_dt,
@@ -46,6 +48,14 @@ from core.task.schema import (
     evaluate_operator,
     extract_value_by_path,
 )
+from core.task.process_trigger import ProcessTriggerProvider
+from core.tools.process_tools import (
+    TERMINATING_LOCK,
+    TERMINATING_PIDS,
+    _import_psutil,
+    _is_protected_process,
+)
+from core.services.suspended_process_service import load_process_guard_state
 from core.task.watch import (
     _ATOMIC_SAVE_GRACE_SEC,
     _extract_task_move_destinations,
@@ -55,6 +65,42 @@ from core.task.watch import (
     _resolve_watch_path,
     _scan_watch_dir_snapshot,
 )
+
+
+
+def _validate_task_schedule(schedule: Any) -> Optional[str]:
+    """Reject malformed or unsupported task schedule definitions."""
+    if not isinstance(schedule, dict):
+        return "Task schedule must be a dictionary."
+
+    raw_type = schedule.get("type", "once")
+
+    if not isinstance(raw_type, str):
+        return "Task schedule type must be a string."
+
+    schedule_type = raw_type.strip().lower()
+
+    if not schedule_type:
+        return "Task schedule type cannot be empty."
+
+    if schedule_type in _WATCH_SCHEDULE_ALIASES:
+        return None
+
+    supported_types = {
+        "once",
+        "interval",
+        "calendar",
+        "watch",
+        "process",
+    }
+
+    if schedule_type not in supported_types:
+        return (
+            f"Unsupported task schedule type: '{schedule_type}'. "
+            f"Supported types: {', '.join(sorted(supported_types))}."
+        )
+
+    return None
 
 
 class TaskEngine(QObject):
@@ -67,11 +113,21 @@ class TaskEngine(QObject):
     # Emitted when a task evaluation or execution encounters an error (task_id, error_msg)
     task_error: Signal = Signal(str, str)
 
+    # Process-trigger events; Stage 4 connects the dispatcher.
+    process_triggered: Signal = Signal(dict)
+
     def __init__(self) -> None:
         super().__init__()
         self._lock: threading.RLock = threading.RLock()
         self._tasks: Dict[str, Dict[str, Any]] = {}
         self._runtime_state: Dict[str, Dict[str, Any]] = {}
+        self._process_condition_state: Dict[
+            Tuple[str, int, float, int], Dict[str, Any]
+        ] = {}
+        self._process_event_fire_state: Dict[
+            Tuple[str, int, float], Dict[str, Any]
+        ] = {}
+        self._process_event_inflight: Set[Tuple[str, int, float]] = set()
         self._timer: QTimer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.timeout.connect(self._on_timer_wake)
@@ -84,12 +140,14 @@ class TaskEngine(QObject):
         self._watch_retry_counts: Dict[Tuple[str, str], int] = {}
         self._task_watch_removed_grace: Dict[str, Dict[str, float]] = {}
         self._running: bool = False
+        self._process_trigger_provider = ProcessTriggerProvider(
+            self.process_triggered.emit
+        )
+        self.process_triggered.connect(self._on_process_triggered)
 
     def start(self) -> None:
-        # Loads tasks, guarantees the built-in memory optimizer task, handles missed runs, and arms timer + OS watcher
-        TASKS_DIR.mkdir(parents=True, exist_ok=True)
+        # Load persisted tasks before scheduler catch-up and service startup.
         self._load_all_tasks_from_disk()
-        self._ensure_default_memory_optimization_task()
         self._running = True
 
         if self._fs_watcher is None:
@@ -105,7 +163,7 @@ class TaskEngine(QObject):
                     continue
                 sched: Dict[str, Any] = task.get("schedule", {})
                 sched_type: str = str(sched.get("type", "once")).lower()
-                if sched_type == "watch":
+                if sched_type in ("watch", "process"):
                     task["next_run"] = ""
                     continue
                 stored_next: Optional[datetime] = _parse_dt(task.get("next_run"))
@@ -135,13 +193,39 @@ class TaskEngine(QObject):
 
         self._arm_next_timer_threadsafe()
         self._sync_watchers_threadsafe()
+
+        try:
+            from core.services.suspended_process_service import (
+                start_suspended_process_recovery,
+            )
+
+            start_suspended_process_recovery()
+        except Exception as exc:
+            logger.exception(
+                f"[TaskEngine] Suspended-process recovery startup failed: {exc}"
+            )
+
+        self._process_trigger_provider.start(self.list_tasks())
         logger.info(
             f"[TaskEngine] Started with {len(self._tasks)} task(s) loaded (single-timer + OS event watcher, 0% idle CPU)."
         )
 
     def stop(self) -> None:
-        # Cleanly halts the single-shot scheduler timer and OS folder watcher on app shutdown
+        # Cleanly halts the scheduler timer, OS folder watcher, and process trigger provider
         self._running = False
+        self._process_trigger_provider.stop()
+
+        try:
+            from core.services.suspended_process_service import (
+                stop_suspended_process_recovery,
+            )
+
+            stop_suspended_process_recovery()
+        except Exception as exc:
+            logger.exception(
+                f"[TaskEngine] Suspended-process recovery shutdown failed: {exc}"
+            )
+
         try:
             self._timer.stop()
         except Exception as exc:
@@ -169,6 +253,8 @@ class TaskEngine(QObject):
             self._watch_pending_recheck.clear()
             self._watch_retry_counts.clear()
             self._task_watch_removed_grace.clear()
+            self._process_condition_state.clear()
+            self._process_event_fire_state.clear()
         logger.info("[TaskEngine] Stopped cleanly.")
 
     def _task_path(self, task_id: str) -> Path:
@@ -186,20 +272,687 @@ class TaskEngine(QObject):
             self._runtime_state[task_id] = state
         return state
 
-    def _load_all_tasks_from_disk(self) -> None:
-        TASKS_DIR.mkdir(parents=True, exist_ok=True)
-        loaded: Dict[str, Dict[str, Any]] = {}
-        for file_path in sorted(TASKS_DIR.glob("*.json")):
+    def _evaluate_process_condition(
+        self,
+        item: Dict[str, Any],
+        event_ctx: Dict[str, Any],
+        task_name: str,
+        condition_index: int,
+    ) -> bool:
+        """Evaluate process-specific and user-idle conditions."""
+        item_type = str(item.get("type", "")).strip().lower()
+        operator = str(item.get("operator", ">="))
+        target = str(item.get("target_value", ""))
+
+        if item_type == "user_idle":
             try:
-                with open(file_path, "r", encoding="utf-8") as fh:
-                    raw: Dict[str, Any] = json.load(fh)
-                task: Dict[str, Any] = _normalize_task_payload(raw, existing_id=raw.get("id") or file_path.stem)
-                loaded[task["id"]] = task
+                from core.tools.process_tools import get_user_idle_seconds
+
+                actual = float(get_user_idle_seconds())
+                passed = evaluate_operator(actual, operator, target)
+                logger.debug(
+                    f"[TaskEngine] User-idle condition for '{task_name}': "
+                    f"{actual} {operator} {target} => {passed}"
+                )
+                return passed
             except Exception as exc:
-                logger.warning(f"[TaskEngine] Failed loading task file {file_path.name}: {exc}")
+                logger.warning(
+                    f"[TaskEngine] User-idle condition failed for "
+                    f"'{task_name}': {exc}"
+                )
+                return False
+
+        if item_type not in ("process_cpu", "process_no_network"):
+            return False
+
+        process_ctx = event_ctx.get("process")
+        if not isinstance(process_ctx, dict):
+            return False
+
+        raw_pid = process_ctx.get("pid")
+        raw_create_time = process_ctx.get("create_time")
+
+        if (
+            isinstance(raw_pid, bool)
+            or not isinstance(raw_pid, (int, str))
+            or isinstance(raw_create_time, bool)
+            or not isinstance(raw_create_time, (int, float, str))
+        ):
+            return False
+
+        try:
+            pid = int(raw_pid)
+            expected_create_time = float(raw_create_time)
+            sample_count = int(item.get("sample_count", 3))
+        except (TypeError, ValueError, OverflowError):
+            return False
+
+        if pid <= 0 or expected_create_time <= 0:
+            return False
+
+        sample_count = max(1, min(10, sample_count))
+
+        task_id = str(event_ctx.get("task_id", ""))
+        state_key = (
+            task_id,
+            pid,
+            expected_create_time,
+            condition_index,
+        )
+
+        try:
+            from core.tools.process_tools import _import_psutil
+
+            psutil = _import_psutil()
+            if psutil is None:
+                return False
+
+            proc = psutil.Process(pid)
+            actual_create_time = float(proc.create_time())
+
+            if abs(actual_create_time - expected_create_time) > 1.0:
+                with self._lock:
+                    self._process_condition_state.pop(state_key, None)
+                return False
+
+            if item_type == "process_cpu":
+                # Store CPU-time baselines in engine state because each
+                # worker creates a fresh psutil.Process instance.
+                cpu_times = proc.cpu_times()
+                current_cpu_total = (
+                    float(cpu_times.user) + float(cpu_times.system)
+                )
+                current_sample_time = time.monotonic()
+
+                with self._lock:
+                    state = self._process_condition_state.setdefault(
+                        state_key, {}
+                    )
+
+                    previous_total = state.get("cpu_previous_total")
+                    previous_time = state.get("cpu_previous_monotonic")
+
+                    state["cpu_previous_total"] = current_cpu_total
+                    state["cpu_previous_monotonic"] = current_sample_time
+
+                    if previous_total is None or previous_time is None:
+                        state["cpu_samples"] = []
+                        return False
+
+                    elapsed = current_sample_time - float(previous_time)
+                    cpu_delta = current_cpu_total - float(previous_total)
+
+                    if elapsed <= 0 or cpu_delta < 0:
+                        state["cpu_samples"] = []
+                        return False
+
+                    actual_cpu = (cpu_delta / elapsed) * 100.0
+
+                    samples = state.setdefault("cpu_samples", [])
+                    samples.append(actual_cpu)
+
+                    if len(samples) > sample_count:
+                        del samples[:-sample_count]
+
+                    if len(samples) < sample_count:
+                        return False
+
+                    average_cpu = sum(samples) / len(samples)
+
+                passed = evaluate_operator(
+                    average_cpu, operator, target
+                )
+
+                logger.debug(
+                    f"[TaskEngine] Process CPU condition for "
+                    f"'{task_name}' (PID {pid}): "
+                    f"average={average_cpu:.2f}% "
+                    f"over {sample_count} measured intervals; "
+                    f"{operator} {target} => {passed}"
+                )
+                return passed
+
+            # A failed connection query must never count as a no-network
+            # sample. It also breaks the consecutive-sample sequence.
+            try:
+                connections = proc.net_connections(kind="inet")
+            except Exception:
+                try:
+                    connections = proc.connections(kind="inet")
+                except Exception as exc:
+                    with self._lock:
+                        state = self._process_condition_state.get(state_key)
+                        if state is not None:
+                            state.pop("no_network_since", None)
+                            state["no_network_samples"] = 0
+
+                    logger.debug(
+                        f"[TaskEngine] Cannot inspect network connections "
+                        f"for PID {pid}: {exc}"
+                    )
+                    return False
+
+            has_network = False
+            for connection in connections:
+                remote = getattr(connection, "raddr", None)
+                if not remote:
+                    continue
+
+                remote_ip = str(
+                    getattr(remote, "ip", "") or
+                    (
+                        remote[0]
+                        if isinstance(remote, tuple) and remote
+                        else ""
+                    )
+                ).strip()
+
+                if remote_ip and remote_ip not in (
+                    "127.0.0.1", "::1", "0.0.0.0", "::"
+                ):
+                    has_network = True
+                    break
+
+            now = time.monotonic()
+
+            with self._lock:
+                state = self._process_condition_state.setdefault(
+                    state_key, {}
+                )
+
+                if has_network:
+                    state.pop("no_network_since", None)
+                    state["no_network_samples"] = 0
+                    return False
+
+                since = state.get("no_network_since")
+                if since is None:
+                    state["no_network_since"] = now
+                    elapsed = 0.0
+                else:
+                    elapsed = max(0.0, now - float(since))
+
+                consecutive_samples = int(
+                    state.get("no_network_samples", 0)
+                ) + 1
+                state["no_network_samples"] = consecutive_samples
+
+            passed = (
+                consecutive_samples >= sample_count
+                and evaluate_operator(elapsed, operator, target)
+            )
+
+            logger.debug(
+                f"[TaskEngine] Process no-network condition for "
+                f"'{task_name}' (PID {pid}): "
+                f"{elapsed:.1f}s, "
+                f"{consecutive_samples}/{sample_count} samples; "
+                f"{operator} {target}s => {passed}"
+            )
+            return passed
+
+        except Exception as exc:
+            # A failed observation breaks the consecutive sample sequence.
+            with self._lock:
+                state = self._process_condition_state.get(state_key)
+                if state is not None:
+                    if item_type == "process_cpu":
+                        state.pop("cpu_previous_total", None)
+                        state.pop("cpu_previous_monotonic", None)
+                        state["cpu_samples"] = []
+                    elif item_type == "process_no_network":
+                        state.pop("no_network_since", None)
+                        state["no_network_samples"] = 0
+
+            logger.debug(
+                f"[TaskEngine] Process condition '{item_type}' failed "
+                f"for '{task_name}' (PID {pid}): {exc}"
+            )
+            return False
+    def _evaluate_task_conditions(
+        self,
+        condition: Optional[Dict[str, Any]],
+        event_ctx: Dict[str, Any],
+        arg_renderer: Callable[[Any, Dict[str, Any]], Any],
+        task_name: str,
+    ) -> Optional[bool]:
+        """Evaluate normalized multi-item task conditions.
+
+        None means that no enabled conditions exist. Unsupported enabled
+        condition types fail closed until their evaluators are implemented.
+        """
+        if not isinstance(condition, dict):
+            return None
+
+        items_raw = condition.get("items")
+        items = items_raw if isinstance(items_raw, list) else []
+
+        enabled_items = [
+            item for item in items
+            if isinstance(item, dict) and bool(item.get("enabled", True))
+        ]
+        if not enabled_items:
+            return None
+
+        results: List[bool] = []
+        for item_index, item in enumerate(enabled_items):
+            item_type = str(item.get("type", "tool")).strip().lower()
+
+            if item_type in (
+                "user_idle",
+                "process_cpu",
+                "process_no_network",
+            ):
+                results.append(
+                    self._evaluate_process_condition(
+                        item,
+                        event_ctx,
+                        task_name,
+                        item_index,
+                    )
+                )
+                continue
+
+            if item_type != "tool":
+                logger.warning(
+                    f"[TaskEngine] Unsupported condition type '{item_type}' "
+                    f"for task '{task_name}'. Condition fails closed."
+                )
+                results.append(False)
+                continue
+
+            tool_name = str(item.get("tool_name", "")).strip()
+            if not tool_name:
+                results.append(False)
+                continue
+
+            tool_args = arg_renderer(
+                dict(item.get("tool_args") or {}),
+                event_ctx,
+            )
+            if not isinstance(tool_args, dict):
+                results.append(False)
+                continue
+
+            result = _execute_tool_safely(tool_name, tool_args)
+            actual = extract_value_by_path(
+                result,
+                str(item.get("extract_path", "") or ""),
+            )
+            operator = str(item.get("operator", "=="))
+            target = str(item.get("target_value", ""))
+            passed = evaluate_operator(actual, operator, target)
+            results.append(passed)
+
+            logger.debug(
+                f"[TaskEngine] Condition for '{task_name}': {tool_name} -> "
+                f"actual={actual!r} {operator} {target!r} => {passed}"
+            )
+
+        # Legacy Process Guard semantics reset the continuous no-network
+        # interval whenever its idle prerequisite is not satisfied.
+        idle_failed = any(
+            str(item.get("type", "")).strip().lower() == "user_idle"
+            and not results[index]
+            for index, item in enumerate(enabled_items)
+        )
+        has_network_condition = any(
+            str(item.get("type", "")).strip().lower()
+            == "process_no_network"
+            for item in enabled_items
+        )
+
+        if idle_failed and has_network_condition:
+            identity = self._get_process_event_identity(event_ctx)
+            task_id = str(event_ctx.get("task_id", "")).strip()
+
+            if identity is not None and task_id:
+                pid, create_time = identity
+
+                for item_index, item in enumerate(enabled_items):
+                    if (
+                        str(item.get("type", "")).strip().lower()
+                        == "process_no_network"
+                    ):
+                        state_key = (
+                            task_id,
+                            pid,
+                            create_time,
+                            item_index,
+                        )
+                        state = self._process_condition_state.get(
+                            state_key
+                        )
+                        if state is not None:
+                            state.pop("no_network_since", None)
+                            state["no_network_samples"] = 0
+
+        global_operator = str(condition.get("operator", "AND")).upper()
+        if global_operator == "OR":
+            return any(results)
+        return all(results)
+
+    def _get_process_event_identity(
+        self,
+        event_ctx: Dict[str, Any],
+    ) -> Optional[Tuple[int, float]]:
+        process_ctx = event_ctx.get("process")
+        if not isinstance(process_ctx, dict):
+            return None
+
+        raw_pid = process_ctx.get("pid")
+        raw_create_time = process_ctx.get("create_time")
+
+        if (
+            isinstance(raw_pid, bool)
+            or not isinstance(raw_pid, (int, str))
+            or isinstance(raw_create_time, bool)
+            or not isinstance(raw_create_time, (int, float, str))
+        ):
+            return None
+
+        try:
+            pid = int(raw_pid)
+            create_time = float(raw_create_time)
+        except (TypeError, ValueError, OverflowError):
+            return None
+
+        if (
+            pid <= 0
+            or not math.isfinite(create_time)
+            or create_time <= 0
+        ):
+            return None
+
+        return pid, create_time
+
+    def _should_fire_task(
+        self,
+        task_id: str,
+        task_name: str,
+        cond_passed: bool,
+        fp_mode: str,
+        cooldown_sec: int,
+        event_identity: Optional[Tuple[int, float]] = None,
+    ) -> bool:
+        """Apply task fire policy, including one-shot process identity state."""
+        if event_identity is None:
+            return cond_passed
+
+        pid, create_time = event_identity
+        state_key = (task_id, pid, create_time)
+        now = time.monotonic()
 
         with self._lock:
+            state = self._process_event_fire_state.setdefault(
+                state_key,
+                {
+                    "last_condition": False,
+                    "last_fired_ts": 0.0,
+                    "has_fired": False,
+                },
+            )
+
+            if fp_mode == "always":
+                if not cond_passed:
+                    state["last_condition"] = False
+                    return False
+
+                if bool(state.get("has_fired", False)):
+                    return False
+
+                state["has_fired"] = True
+                state["last_condition"] = True
+                state["last_fired_ts"] = now
+                return True
+
+            if fp_mode == "on_change":
+                previous = bool(state.get("last_condition", False))
+                state["last_condition"] = cond_passed
+                return cond_passed and not previous
+
+            if fp_mode == "cooldown":
+                if not cond_passed:
+                    state["last_condition"] = False
+                    return False
+
+                last_fired = float(state.get("last_fired_ts", 0.0))
+                if now - last_fired < cooldown_sec:
+                    return False
+
+                state["last_condition"] = True
+                state["last_fired_ts"] = now
+                return True
+
+            return cond_passed
+    def _execute_task_process(
+        self,
+        process: Dict[str, Any],
+        execution_ctx: Dict[str, Any],
+        task_name: str,
+        arg_preparer: Optional[
+            Callable[[str, Dict[str, Any], Dict[str, Any]], Dict[str, Any]]
+        ] = None,
+        include_tool_args: bool = False,
+        slm_prompt_override: Optional[str] = None,
+    ) -> Tuple[Dict[str, Any], bool]:
+        """Execute Section 3 and return its outcome plus its locked status."""
+        proc_mode = str(process.get("mode", "direct")).lower()
+
+        if proc_mode == "flow" or process.get("steps"):
+            flow_result = execute_flow_steps(
+                steps=list(process.get("steps") or []),
+                initial_ctx=execution_ctx,
+                tool_executor=_execute_tool_safely,
+                slm_executor=lambda prompt, tools, ctx: _run_slm_agentic_process(
+                    prompt,
+                    tools,
+                    event_ctx=ctx,
+                ),
+                arg_preparer=arg_preparer,
+                task_name=task_name,
+            )
+            return flow_result, bool(flow_result.get("locked"))
+
+        if proc_mode == "direct":
+            action_results: List[Dict[str, Any]] = []
+            was_locked = False
+
+            for action in list(process.get("direct_actions", [])):
+                tool_name = str(action.get("tool_name", "")).strip()
+                if not tool_name:
+                    continue
+
+                raw_args = dict(action.get("tool_args") or {})
+                if arg_preparer is not None:
+                    tool_args = arg_preparer(tool_name, raw_args, execution_ctx)
+                else:
+                    tool_args = render_flow_template(raw_args, execution_ctx)
+
+                if not isinstance(tool_args, dict):
+                    tool_args = {}
+
+                result = _execute_tool_safely(tool_name, tool_args)
+                if isinstance(result, dict) and result.get("locked"):
+                    was_locked = True
+
+                action_result: Dict[str, Any] = {
+                    "tool_name": tool_name,
+                    "result": result,
+                }
+                if include_tool_args:
+                    action_result["tool_args"] = tool_args
+                action_results.append(action_result)
+
+            return (
+                {
+                    "status": "success",
+                    "mode": "direct",
+                    "actions": action_results,
+                },
+                was_locked,
+            )
+
+        if slm_prompt_override is None:
+            slm_prompt = str(process.get("slm_prompt", "")).strip()
+        else:
+            slm_prompt = slm_prompt_override
+
+        allowed_tools = list(process.get("allowed_tools", []))
+        result = _run_slm_agentic_process(
+            slm_prompt,
+            allowed_tools,
+            event_ctx=execution_ctx,
+        )
+        return result, False
+
+    def _load_all_tasks_from_disk(self) -> None:
+        """Load and validate persisted tasks with detailed diagnostics."""
+        logger.info(
+            f"[TaskEngine] Starting task discovery in '{TASKS_DIR}'."
+        )
+
+        try:
+            TASKS_DIR.mkdir(parents=True, exist_ok=True)
+            task_files = sorted(TASKS_DIR.glob("*.json"))
+        except OSError:
+            logger.exception(
+                f"[TaskEngine] Cannot access task directory '{TASKS_DIR}'. "
+                "Existing in-memory tasks will be preserved."
+            )
+            return
+
+        logger.info(
+            f"[TaskEngine] Task discovery found {len(task_files)} JSON file(s)."
+        )
+
+        loaded: Dict[str, Dict[str, Any]] = {}
+        loaded_sources: Dict[str, Path] = {}
+        rejected_count = 0
+
+        for file_path in task_files:
+            task_id_for_log = "<unknown>"
+
+            logger.debug(
+                f"[TaskEngine] Inspecting task file '{file_path.name}'."
+            )
+
+            try:
+                with file_path.open("r", encoding="utf-8") as fh:
+                    raw: Any = json.load(fh)
+
+                if not isinstance(raw, dict):
+                    raise ValueError(
+                        "Task JSON root must be an object."
+                    )
+
+                task_id_for_log = str(
+                    raw.get("id") or file_path.stem
+                ).strip()
+
+                schedule_error = _validate_task_schedule(
+                    raw.get("schedule")
+                )
+                if schedule_error:
+                    raise ValueError(schedule_error)
+
+                task: Dict[str, Any] = _normalize_task_payload(
+                    raw,
+                    existing_id=raw.get("id") or file_path.stem,
+                )
+
+                task_id = str(task.get("id", "")).strip()
+                task_id_for_log = task_id
+
+                if not task_id:
+                    raise ValueError(
+                        "Normalized task has an empty ID."
+                    )
+
+                if task_id in loaded:
+                    previous_file = loaded_sources[task_id]
+                    raise ValueError(
+                        f"Duplicate task ID '{task_id}'; "
+                        f"already loaded from '{previous_file.name}'."
+                    )
+
+                loaded[task_id] = task
+                loaded_sources[task_id] = file_path
+
+                schedule = task.get("schedule", {})
+                schedule_type = (
+                    str(schedule.get("type", "unknown"))
+                    if isinstance(schedule, dict)
+                    else "unknown"
+                )
+
+                logger.info(
+                    f"[TaskEngine] Loaded task '{task_id}' "
+                    f"from '{file_path.name}' "
+                    f"(name='{task.get('name', '')}', "
+                    f"schedule='{schedule_type}')."
+                )
+
+            except Exception as exc:
+                rejected_count += 1
+
+                message = (
+                    f"Rejected task file '{file_path.name}' "
+                    f"(task_id='{task_id_for_log}'): "
+                    f"{type(exc).__name__}: {exc}"
+                )
+
+                logger.exception(
+                    f"[TaskEngine] {message}"
+                )
+
+                try:
+                    from core.notification import notification_manager
+
+                    notification_manager.notify(
+                        "Task Load Error",
+                        message,
+                        level="error",
+                    )
+                except Exception:
+                    logger.exception(
+                        "[TaskEngine] Failed to display task-load "
+                        f"notification for '{file_path.name}'."
+                    )
+
+        with self._lock:
+            previous_count = len(self._tasks)
+            changed = self._tasks != loaded
             self._tasks = loaded
+
+        accepted_count = len(loaded)
+
+        logger.info(
+            f"[TaskEngine] Task loading completed: "
+            f"discovered={len(task_files)}, "
+            f"loaded={accepted_count}, "
+            f"rejected={rejected_count}, "
+            f"previous_in_memory={previous_count}."
+        )
+
+        if not task_files:
+            logger.warning(
+                f"[TaskEngine] No task JSON files found in '{TASKS_DIR}'."
+            )
+
+        if rejected_count:
+            logger.warning(
+                f"[TaskEngine] {rejected_count} task file(s) "
+                "were rejected. See preceding diagnostics."
+            )
+
+        if changed:
+            logger.debug(
+                "[TaskEngine] Loaded task collection differs from "
+                "the previous in-memory collection; emitting tasks_changed."
+            )
+            self.tasks_changed.emit()
+
 
     def _ensure_default_memory_optimization_task(self) -> None:
         # Registers the default daily 00:00 Memory Optimization task if absent on first startup
@@ -274,7 +1027,7 @@ class TaskEngine(QObject):
             for task in self._tasks.values():
                 if not task.get("enabled", True):
                     continue
-                if str(task.get("schedule", {}).get("type", "")).lower() == "watch":
+                if str(task.get("schedule", {}).get("type", "")).lower() in ("watch", "process"):
                     continue
                 next_dt: Optional[datetime] = _parse_dt(task.get("next_run"))
                 if next_dt is None:
@@ -327,6 +1080,11 @@ class TaskEngine(QObject):
                 self._dispatch_task_worker(tid, bypass_condition=False)
 
         self._arm_next_timer()
+
+    def _sync_process_trigger_provider(self) -> None:
+        if not self._running:
+            return
+        self._process_trigger_provider.refresh(self.list_tasks())
 
     def _sync_watchers_threadsafe(self) -> None:
         # Marshals QFileSystemWatcher updates safely onto the Qt main thread
@@ -499,11 +1257,15 @@ class TaskEngine(QObject):
                 task_snapshot: Dict[str, Any] = copy.deepcopy(raw_task)
                 prev_snap: Dict[str, Tuple[int, int]] = dict(self._task_watch_snapshots.get(task_id, {}))
 
-            if not force_existing and not task_snapshot.get("enabled", True):
+            if not task_snapshot.get("enabled", True):
+                return
+
+            task_schedule: Dict[str, Any] = task_snapshot.get("schedule", {}) or {}
+            if str(task_schedule.get("type", "")).strip().lower() != "watch":
                 return
 
             task_name: str = str(task_snapshot.get("name", task_id))
-            watch_cfg: Dict[str, Any] = task_snapshot.get("schedule", {}).get("watch", {}) or {}
+            watch_cfg: Dict[str, Any] = task_schedule.get("watch", {}) or {}
             root_dir: Optional[Path] = _resolve_watch_path(str(watch_cfg.get("path", "")))
             if root_dir is None or not root_dir.is_dir():
                 return
@@ -580,6 +1342,7 @@ class TaskEngine(QObject):
                     continue
 
                 event_ctx: Dict[str, Any] = {
+                    "event_type": "folder_watch",
                     "task_id": task_id,
                     "task_name": task_name,
                     "file_path": str(fp_obj),
@@ -595,110 +1358,96 @@ class TaskEngine(QObject):
                 }
 
                 should_fire: bool = True
-                if not bypass_condition and isinstance(condition, dict) and str(condition.get("tool_name", "")).strip():
-                    cond_tool: str = str(condition.get("tool_name", "")).strip()
-                    cond_args: Dict[str, Any] = _render_template_value(
-                        dict(condition.get("tool_args", {})),
+                if not bypass_condition:
+                    cond_passed = self._evaluate_task_conditions(
+                        condition,
                         event_ctx,
+                        _render_template_value,
+                        task_name,
                     )
-                    extract_path: str = str(condition.get("extract_path", "") or "")
-                    operator: str = str(condition.get("operator", "=="))
-                    target_val: str = str(condition.get("target_value", ""))
-
-                    tool_out: Any = _execute_tool_safely(cond_tool, cond_args)
-                    actual_val: Any = extract_value_by_path(tool_out, extract_path)
-                    cond_passed: bool = evaluate_operator(actual_val, operator, target_val)
-
-                    now_ts: float = time.time()
-                    with self._lock:
-                        rt = self._get_runtime_state_unlocked(task_id)
-                        prev_cond: bool = bool(rt["last_condition"])
-                        last_fired_ts: float = float(rt["last_fired_ts"])
-                        if fp_mode == "always":
-                            should_fire = cond_passed
-                        elif fp_mode == "on_change":
-                            if cond_passed and not prev_cond:
-                                rt["last_condition"] = True
-                                should_fire = True
-                            elif cond_passed and prev_cond:
-                                should_fire = False
-                            else:
-                                rt["last_condition"] = False
-                                should_fire = False
-                        elif fp_mode == "cooldown":
-                            if cond_passed and (now_ts - last_fired_ts) >= float(cooldown_sec):
-                                rt["last_fired_ts"] = now_ts
-                                should_fire = True
-                            else:
-                                should_fire = False
-                        else:
-                            should_fire = cond_passed
-
+                    if cond_passed is not None:
+                        should_fire = self._should_fire_task(
+                            task_id,
+                            task_name,
+                            cond_passed,
+                            fp_mode,
+                            cooldown_sec,
+                        )
                 if not should_fire:
                     continue
 
-                if proc_mode == "flow" or process.get("steps"):
-                    flow_res: Dict[str, Any] = execute_flow_steps(
-                        steps=list(process.get("steps") or []),
-                        initial_ctx=event_ctx,
-                        tool_executor=_execute_tool_safely,
-                        slm_executor=_run_slm_agentic_process,
-                        arg_preparer=_render_watch_action_args,
-                        task_name=task_name,
+                enriched_prompt = (
+                    f"{_render_template_value(str(process.get('slm_prompt', '')).strip(), event_ctx)}\n\n"
+                    f"[Folder Watchdog Event] Matched file: {fp_obj} "
+                    f"(name={fp_obj.name}, ext={fp_obj.suffix}, watch_dir={root_dir})"
+                ).strip()
+                execution_process = dict(process)
+                execution_process["slm_prompt"] = enriched_prompt
+
+                # Reject deleted, disabled, or modified tasks before executing
+                # actions from a potentially stale worker snapshot.
+                with self._lock:
+                    live_task: Optional[Dict[str, Any]] = self._tasks.get(task_id)
+                    if live_task is None or not bool(live_task.get("enabled", True)):
+                        return
+
+                    live_schedule: Dict[str, Any] = live_task.get("schedule", {}) or {}
+                    if str(live_schedule.get("type", "")).strip().lower() != "watch":
+                        return
+
+                    snapshot_keys = (
+                        "enabled",
+                        "name",
+                        "schedule",
+                        "condition",
+                        "fire_policy",
+                        "process",
+                        "auto_disable_on_fire",
                     )
-                    if flow_res.get("locked"):
-                        retry_key = (task_id, str(fp_obj))
-                        with self._lock:
-                            retries: int = int(self._watch_retry_counts.get(retry_key, 0)) + 1
-                            if retries <= 5:
-                                self._watch_retry_counts[retry_key] = retries
-                                locked_paths.add(str(fp_obj))
-                                deferred_retry_needed = True
-                            else:
-                                self._watch_retry_counts.pop(retry_key, None)
-                    else:
-                        with self._lock:
-                            self._watch_retry_counts.pop((task_id, str(fp_obj)), None)
-                        file_outcomes.append({"file_path": str(fp_obj), "flow": flow_res})
-                elif proc_mode == "direct":
-                    action_results: List[Dict[str, Any]] = []
-                    was_locked: bool = False
-                    for act in list(process.get("direct_actions", [])):
-                        t_name: str = str(act.get("tool_name", "")).strip()
-                        raw_t_args: Dict[str, Any] = dict(act.get("tool_args", {}))
-                        if not t_name:
-                            continue
-                        t_args: Dict[str, Any] = _render_watch_action_args(t_name, raw_t_args, event_ctx)
-                        res: Any = _execute_tool_safely(t_name, t_args)
-                        if isinstance(res, dict) and res.get("locked"):
-                            was_locked = True
-                        action_results.append({"tool_name": t_name, "tool_args": t_args, "result": res})
+                    if any(
+                        live_task.get(key) != task_snapshot.get(key)
+                        for key in snapshot_keys
+                    ):
+                        return
 
-                    if was_locked:
-                        retry_key = (task_id, str(fp_obj))
-                        with self._lock:
-                            retries = int(self._watch_retry_counts.get(retry_key, 0)) + 1
-                            if retries <= 5:
-                                self._watch_retry_counts[retry_key] = retries
-                                locked_paths.add(str(fp_obj))
-                                deferred_retry_needed = True
-                            else:
-                                self._watch_retry_counts.pop(retry_key, None)
-                    else:
-                        with self._lock:
-                            self._watch_retry_counts.pop((task_id, str(fp_obj)), None)
-                        file_outcomes.append({"file_path": str(fp_obj), "actions": action_results})
+                watch_outcome, was_locked = self._execute_task_process(
+                    execution_process,
+                    event_ctx,
+                    task_name,
+                    arg_preparer=_render_watch_action_args,
+                    include_tool_args=True,
+                    slm_prompt_override=enriched_prompt,
+                )
+
+                if was_locked:
+                    retry_key = (task_id, str(fp_obj))
+                    with self._lock:
+                        retries = int(self._watch_retry_counts.get(retry_key, 0)) + 1
+                        if retries <= 5:
+                            self._watch_retry_counts[retry_key] = retries
+                            locked_paths.add(str(fp_obj))
+                            deferred_retry_needed = True
+                        else:
+                            self._watch_retry_counts.pop(retry_key, None)
                 else:
-                    base_prompt: str = str(process.get("slm_prompt", "")).strip()
-                    enriched_prompt: str = (
-                        f"{_render_template_value(base_prompt, event_ctx)}\n\n"
-                        f"[Folder Watchdog Event] Matched file: {fp_obj} "
-                        f"(name={fp_obj.name}, ext={fp_obj.suffix}, watch_dir={root_dir})"
-                    ).strip()
-                    allowed_tools: List[str] = list(process.get("allowed_tools", []))
-                    slm_res: Dict[str, Any] = _run_slm_agentic_process(enriched_prompt, allowed_tools)
-                    file_outcomes.append({"file_path": str(fp_obj), "slm_result": slm_res})
+                    with self._lock:
+                        self._watch_retry_counts.pop((task_id, str(fp_obj)), None)
 
+                    if proc_mode == "flow" or process.get("steps"):
+                        file_outcomes.append({
+                            "file_path": str(fp_obj),
+                            "flow": watch_outcome,
+                        })
+                    elif proc_mode == "direct":
+                        file_outcomes.append({
+                            "file_path": str(fp_obj),
+                            "actions": watch_outcome.get("actions", []),
+                        })
+                    else:
+                        file_outcomes.append({
+                            "file_path": str(fp_obj),
+                            "slm_result": watch_outcome,
+                        })
                 if task_snapshot.get("auto_disable_on_fire", False) and file_outcomes:
                     break
 
@@ -758,7 +1507,134 @@ class TaskEngine(QObject):
                 elif recheck_needed:
                     self._schedule_watch_debounce_threadsafe(task_id, delay_ms=250)
 
-    def _dispatch_task_worker(self, task_id: str, bypass_condition: bool = False) -> bool:
+    def _on_process_triggered(
+        self,
+        event_ctx: Dict[str, Any],
+    ) -> None:
+        if not isinstance(event_ctx, dict):
+            return
+
+        task_id = str(event_ctx.get("task_id", "")).strip()
+        if not task_id:
+            return
+
+        event_type = str(event_ctx.get("event_type", "")).strip().lower()
+        identity = self._get_process_event_identity(event_ctx)
+
+        if identity is None:
+            logger.warning(
+                "[TaskEngine] Rejected process event without a valid "
+                "PID/create_time identity."
+            )
+            return
+
+        if event_type == "process_exited":
+            pid, create_time = identity
+            with self._lock:
+                self._process_event_fire_state.pop(
+                    (task_id, pid, create_time), None
+                )
+
+                for key in list(self._process_condition_state):
+                    if key[:3] == (task_id, pid, create_time):
+                        self._process_condition_state.pop(key, None)
+            return
+
+        if event_type not in ("process_started", "process_sample"):
+            return
+
+        self._dispatch_process_event(task_id, event_ctx)
+    def _dispatch_process_event(
+        self,
+        task_id: str,
+        event_ctx: Dict[str, Any],
+    ) -> bool:
+        """Queue at most one worker per task/process identity."""
+        if not self._running:
+            return False
+
+        identity = self._get_process_event_identity(event_ctx)
+        if identity is None:
+            return False
+        if not self._is_process_event_target_safe(event_ctx):
+            return False
+
+        event_type = str(event_ctx.get("event_type", "")).lower()
+        pid, create_time = identity
+        inflight_key = (task_id, pid, create_time)
+
+        with self._lock:
+            task = self._tasks.get(task_id)
+            if task is None or not bool(task.get("enabled", False)):
+                return False
+
+            schedule = task.get("schedule", {})
+            if not isinstance(schedule, dict):
+                return False
+
+            if str(schedule.get("type", "")).lower() != "process":
+                return False
+
+            if event_type == "process_sample":
+                condition = task.get("condition")
+                if not isinstance(condition, dict):
+                    return False
+
+                items = condition.get("items", [])
+                if not isinstance(items, list):
+                    items = []
+
+                has_recurring_condition = any(
+                    isinstance(item, dict)
+                    and bool(item.get("enabled", True))
+                    and str(item.get("type", "")).lower()
+                    in ("user_idle", "process_cpu", "process_no_network")
+                    for item in items
+                )
+
+                if not has_recurring_condition:
+                    return False
+
+            if inflight_key in self._process_event_inflight:
+                return False
+
+            dispatch_config: Dict[str, Any] = {
+                key: copy.deepcopy(task.get(key))
+                for key in (
+                    "enabled",
+                    "name",
+                    "schedule",
+                    "condition",
+                    "fire_policy",
+                    "process",
+                    "auto_disable_on_fire",
+                )
+            }
+            self._process_event_inflight.add(inflight_key)
+
+        try:
+            queued_event_ctx = copy.deepcopy(event_ctx)
+            queued_event_ctx["_process_dispatch_config"] = dispatch_config
+
+            runnable = _TaskExecutionRunnable(
+                self,
+                task_id,
+                bypass_condition=False,
+                event_ctx=queued_event_ctx,
+                process_event=True,
+            )
+            QThreadPool.globalInstance().start(runnable)
+            return True
+        except Exception:
+            with self._lock:
+                self._process_event_inflight.discard(inflight_key)
+            raise
+    def _dispatch_task_worker(
+        self,
+        task_id: str,
+        bypass_condition: bool = False,
+        event_ctx: Optional[Dict[str, Any]] = None,
+    ) -> bool:
         # Queues task evaluation/execution into QThreadPool with per-task is_running lock
         with self._lock:
             if task_id not in self._tasks:
@@ -769,11 +1645,22 @@ class TaskEngine(QObject):
                 return False
             rt["is_running"] = True
 
-        runnable = _TaskExecutionRunnable(self, task_id, bypass_condition=bypass_condition)
+        runnable = _TaskExecutionRunnable(
+            self,
+            task_id,
+            bypass_condition=bypass_condition,
+            event_ctx=event_ctx,
+        )
         QThreadPool.globalInstance().start(runnable)
         return True
 
-    def _run_task_worker(self, task_id: str, bypass_condition: bool = False) -> None:
+    def _run_task_worker(
+        self,
+        task_id: str,
+        bypass_condition: bool = False,
+        event_ctx: Optional[Dict[str, Any]] = None,
+        process_event: bool = False,
+    ) -> None:
         # Worker thread pipeline: Guard Condition -> Fire Policy State Machine -> Process Execution
         try:
             with self._lock:
@@ -783,105 +1670,162 @@ class TaskEngine(QObject):
                 task_snapshot: Dict[str, Any] = copy.deepcopy(raw_task)
 
             task_name: str = str(task_snapshot.get("name", task_id))
+            execution_ctx: Dict[str, Any] = dict(event_ctx or {})
+
+            process_dispatch_config: Optional[Dict[str, Any]] = None
+            if process_event and not bypass_condition:
+                raw_dispatch_config = execution_ctx.pop(
+                    "_process_dispatch_config", None
+                )
+                if not isinstance(raw_dispatch_config, dict):
+                    logger.warning(
+                        f"[TaskEngine] Rejected process event without "
+                        f"dispatch configuration for task '{task_id}'."
+                    )
+                    return
+
+                process_dispatch_config = raw_dispatch_config
+
+                if (
+                    not bool(task_snapshot.get("enabled", False))
+                    or str(
+                        task_snapshot.get("schedule", {}).get("type", "")
+                    ).lower() != "process"
+                    or any(
+                        task_snapshot.get(key)
+                        != process_dispatch_config.get(key)
+                        for key in (
+                            "enabled",
+                            "name",
+                            "schedule",
+                            "condition",
+                            "fire_policy",
+                            "process",
+                            "auto_disable_on_fire",
+                        )
+                    )
+                ):
+                    logger.info(
+                        f"[TaskEngine] Discarded stale queued process event "
+                        f"for task '{task_id}'."
+                    )
+                    return
+
+            execution_ctx["task_id"] = task_id
+            execution_ctx["task_name"] = task_name
+
+            process_event_identity: Optional[Tuple[int, float]] = None
+            if process_event:
+                process_event_identity = self._get_process_event_identity(
+                    execution_ctx
+                )
+                if process_event_identity is None:
+                    logger.warning(
+                        f"[TaskEngine] Rejected malformed process event "
+                        f"for task '{task_id}'."
+                    )
+                    return
+                if not self._is_process_event_target_safe(execution_ctx):
+                    logger.warning(
+                        f"[TaskEngine] Rejected unsafe or stale process event "
+                        f"for task '{task_id}'."
+                    )
+                    return
+
             condition: Optional[Dict[str, Any]] = task_snapshot.get("condition")
             fire_policy: Dict[str, Any] = task_snapshot.get("fire_policy", {}) or {}
             fp_mode: str = str(fire_policy.get("mode", "always")).lower()
             cooldown_sec: int = max(1, int(fire_policy.get("cooldown_sec", 1800) or 1800))
 
             should_fire: bool = True
+            event_type = str(
+                execution_ctx.get("event_type", "")
+            ).strip().lower()
 
-            if not bypass_condition and isinstance(condition, dict) and str(condition.get("tool_name", "")).strip():
-                cond_tool: str = str(condition.get("tool_name", "")).strip()
-                cond_args: Dict[str, Any] = dict(condition.get("tool_args", {}))
-                extract_path: str = str(condition.get("extract_path", "") or "")
-                operator: str = str(condition.get("operator", "=="))
-                target_val: str = str(condition.get("target_value", ""))
-
-                tool_out: Any = _execute_tool_safely(cond_tool, cond_args)
-                actual_val: Any = extract_value_by_path(tool_out, extract_path)
-                cond_passed: bool = evaluate_operator(actual_val, operator, target_val)
-
-                logger.debug(
-                    f"[TaskEngine] Condition for '{task_name}': {cond_tool} -> "
-                    f"actual={actual_val!r} {operator} {target_val!r} => {cond_passed}"
+            if not bypass_condition:
+                cond_passed = self._evaluate_task_conditions(
+                    condition,
+                    execution_ctx,
+                    render_flow_template,
+                    task_name,
                 )
 
-                now_ts: float = time.time()
-                with self._lock:
-                    rt = self._get_runtime_state_unlocked(task_id)
-                    prev_cond: bool = bool(rt["last_condition"])
-                    last_fired_ts: float = float(rt["last_fired_ts"])
-
-                    if fp_mode == "always":
-                        should_fire = cond_passed
-                    elif fp_mode == "on_change":
-                        if cond_passed and not prev_cond:
-                            rt["last_condition"] = True
-                            should_fire = True
-                            logger.info(
-                                f"[TaskEngine] Rising-edge transition (False -> True) for '{task_name}': FIRING."
-                            )
-                        elif cond_passed and prev_cond:
-                            should_fire = False
-                            logger.debug(
-                                f"[TaskEngine] Rising-edge hold (True -> True) for '{task_name}': SKIP."
-                            )
-                        else:
-                            if prev_cond:
-                                logger.info(
-                                    f"[TaskEngine] Rising-edge reset (True -> False) for '{task_name}': RE-ARMED."
-                                )
-                            rt["last_condition"] = False
-                            should_fire = False
-                    elif fp_mode == "cooldown":
-                        if cond_passed and (now_ts - last_fired_ts) >= float(cooldown_sec):
-                            rt["last_fired_ts"] = now_ts
-                            should_fire = True
-                        else:
-                            should_fire = False
+                if process_event and event_type == "process_sample":
+                    # A sample is for recurring condition evaluation only.
+                    # It must never execute a task whose conditions are absent.
+                    if cond_passed is None:
+                        should_fire = False
                     else:
-                        should_fire = cond_passed
+                        should_fire = self._should_fire_task(
+                            task_id,
+                            task_name,
+                            cond_passed,
+                            fp_mode,
+                            cooldown_sec,
+                            event_identity=process_event_identity,
+                        )
+                elif cond_passed is not None:
+                    should_fire = self._should_fire_task(
+                        task_id,
+                        task_name,
+                        cond_passed,
+                        fp_mode,
+                        cooldown_sec,
+                        event_identity=process_event_identity,
+                    )
 
             if not should_fire:
                 return
 
-            # Execute process payload (direct mode or restricted SLM agentic mode)
+            # Revalidate automatic process events immediately before
+            # Section 3 so edits or deletion during condition evaluation
+            # cannot execute an outdated task configuration.
+            if process_event and not bypass_condition:
+                with self._lock:
+                    live_task = self._tasks.get(task_id)
+                    if (
+                        live_task is None
+                        or process_dispatch_config is None
+                        or not bool(live_task.get("enabled", False))
+                        or str(
+                            live_task.get("schedule", {}).get("type", "")
+                        ).lower() != "process"
+                        or any(
+                            live_task.get(key)
+                            != process_dispatch_config.get(key)
+                            for key in (
+                                "enabled",
+                                "name",
+                                "schedule",
+                                "condition",
+                                "fire_policy",
+                                "process",
+                                "auto_disable_on_fire",
+                            )
+                        )
+                    ):
+                        logger.info(
+                            f"[TaskEngine] Discarded stale process event "
+                            f"before execution for task '{task_id}'."
+                        )
+                        return
+
+                if not self._is_process_event_target_safe(execution_ctx):
+                    logger.info(
+                        f"[TaskEngine] Discarded process event for task "
+                        f"'{task_id}': process identity or safety state changed "
+                        f"before execution."
+                    )
+                    return
+
+            # Execute Section 3 through the shared execution path.
             process: Dict[str, Any] = task_snapshot.get("process", {}) or {}
             proc_mode: str = str(process.get("mode", "direct")).lower()
-            outcome: Dict[str, Any] = {}
-
-            if proc_mode == "flow" or process.get("steps"):
-                outcome = execute_flow_steps(
-                    steps=list(process.get("steps") or []),
-                    initial_ctx={"task_id": task_id, "task_name": task_name},
-                    tool_executor=_execute_tool_safely,
-                    slm_executor=_run_slm_agentic_process,
-                    task_name=task_name,
-                )
-            elif proc_mode == "direct":
-                action_results: List[Dict[str, Any]] = []
-                sched_ctx: Dict[str, Any] = {"task_id": task_id, "task_name": task_name}
-                for act in list(process.get("direct_actions", [])):
-                    t_name: str = str(act.get("tool_name", "")).strip()
-                    t_args: Dict[str, Any] = render_flow_template(dict(act.get("tool_args", {})), sched_ctx)
-                    if not t_name:
-                        continue
-                    res: Any = _execute_tool_safely(t_name, t_args)
-                    action_results.append(
-                        {
-                            "tool_name": t_name,
-                            "result": res,
-                        }
-                    )
-                outcome = {
-                    "status": "success",
-                    "mode": "direct",
-                    "actions": action_results,
-                }
-            else:
-                slm_prompt: str = str(process.get("slm_prompt", "")).strip()
-                allowed_tools: List[str] = list(process.get("allowed_tools", []))
-                outcome = _run_slm_agentic_process(slm_prompt, allowed_tools)
+            outcome, _execution_locked = self._execute_task_process(
+                process,
+                execution_ctx,
+                task_name,
+            )
 
             # Persist disk state ONLY when task actually fires (or auto-disables)
             now_dt: datetime = _now_dt()
@@ -895,7 +1839,7 @@ class TaskEngine(QObject):
                         ):
                             live_task["enabled"] = False
                             live_task["next_run"] = ""
-                        else:
+                        elif not process_event:
                             next_dt: Optional[datetime] = compute_next_run(
                                 live_task.get("schedule", {}),
                                 now=now_dt,
@@ -914,10 +1858,20 @@ class TaskEngine(QObject):
             logger.error(f"[TaskEngine] {err_msg}")
             self.task_error.emit(task_id, err_msg)
         finally:
-            with self._lock:
-                rt = self._runtime_state.get(task_id)
-                if rt is not None:
-                    rt["is_running"] = False
+            if process_event:
+                identity = self._get_process_event_identity(
+                    event_ctx if isinstance(event_ctx, dict) else {}
+                )
+                if identity is not None:
+                    with self._lock:
+                        self._process_event_inflight.discard(
+                            (task_id, identity[0], identity[1])
+                        )
+            else:
+                with self._lock:
+                    rt = self._runtime_state.get(task_id)
+                    if rt is not None:
+                        rt["is_running"] = False
 
     def list_tasks(self, filter_enabled: Optional[bool] = None) -> List[Dict[str, Any]]:
         # Returns normalized copies of all tasks (optionally filtered by enabled state)
@@ -983,6 +1937,55 @@ class TaskEngine(QObject):
             "task": task,
         }
 
+    def _is_process_event_target_safe(
+        self,
+        event_ctx: Dict[str, Any],
+    ) -> bool:
+        """Fail closed unless the live process identity and safety state match."""
+        identity = self._get_process_event_identity(event_ctx)
+        if identity is None:
+            return False
+
+        pid, expected_create_time = identity
+
+        try:
+            psutil = _import_psutil()
+            if psutil is None:
+                return False
+
+            live_process = psutil.Process(pid)
+            actual_create_time = float(live_process.create_time())
+
+            if not math.isfinite(actual_create_time):
+                return False
+
+            if abs(actual_create_time - expected_create_time) > 0.01:
+                return False
+
+            live_name = str(live_process.name() or "").strip()
+            if not live_name or _is_protected_process(live_name, pid):
+                return False
+
+            state = load_process_guard_state()
+            if not isinstance(state, dict):
+                return False
+
+            suspended = state.get("suspended", {})
+            if not isinstance(suspended, dict):
+                return False
+
+            if str(pid) in suspended:
+                return False
+
+            with TERMINATING_LOCK:
+                if pid in TERMINATING_PIDS:
+                    return False
+
+            return True
+
+        except Exception:
+            return False
+
     def create_task(
         self,
         name: str,
@@ -994,6 +1997,13 @@ class TaskEngine(QObject):
         enabled: bool = True,
     ) -> Dict[str, Any]:
         # Creates a new task, computes initial next_run, persists atomically, and re-arms timer
+        schedule_error = _validate_task_schedule(schedule)
+        if schedule_error:
+            return {
+                "status": "error",
+                "message": schedule_error,
+            }
+
         task_payload: Dict[str, Any] = _normalize_task_payload(
             {
                 "name": name,
@@ -1005,6 +2015,7 @@ class TaskEngine(QObject):
                 "process": process,
             }
         )
+
         sched_type: str = str(task_payload.get("schedule", {}).get("type", "")).lower()
         if sched_type == "watch":
             watch_cfg: Dict[str, Any] = task_payload["schedule"].get("watch", {}) or {}
@@ -1032,6 +2043,18 @@ class TaskEngine(QObject):
                     watch_dir,
                     recursive=bool(watch_cfg.get("recursive", False)),
                 )
+        elif sched_type == "process":
+            process_cfg: Dict[str, Any] = task_payload["schedule"].get("process", {}) or {}
+            process_name: str = str(process_cfg.get("process_name", "") or "").strip()
+            exe_contains: str = str(process_cfg.get("exe_contains", "") or "").strip()
+            folder_path: str = str(process_cfg.get("folder_path", "") or "").strip()
+            if not process_name and not exe_contains and not folder_path:
+                return {
+                    "status": "error",
+                    "message": "Process task requires at least one matching field.",
+                }
+            initial_watch_snap = None
+            task_payload["next_run"] = ""
         else:
             initial_watch_snap = None
             next_dt: Optional[datetime] = (
@@ -1051,11 +2074,12 @@ class TaskEngine(QObject):
         logger.info(
             f"[TaskEngine] Created task '{task_payload['name']}' ({task_payload['id']}), "
             f"schedule='{describe_schedule(task_payload['schedule'])}', "
-            f"next_run={task_payload['next_run'] or ('event-driven' if sched_type == 'watch' else 'none')}."
+            f"next_run={task_payload['next_run'] or ('event-driven' if sched_type in ('watch', 'process') else 'none')}."
         )
         self.tasks_changed.emit()
         self._arm_next_timer_threadsafe()
         self._sync_watchers_threadsafe()
+        self._sync_process_trigger_provider()
         return {
             "status": "success",
             "schedule_summary": describe_schedule(task_payload["schedule"]),
@@ -1082,8 +2106,31 @@ class TaskEngine(QObject):
             clean_id: str = resolved_id
             existing: Dict[str, Any] = self._tasks[clean_id]
 
+            if (
+                "schedule" in raw_updates
+                and not isinstance(raw_updates["schedule"], dict)
+            ):
+                return {
+                    "status": "error",
+                    "message": "Task schedule update must be a dictionary.",
+                }
+
             merged: Dict[str, Any] = _merge_task_updates(existing, raw_updates)
-            normalized: Dict[str, Any] = _normalize_task_payload(merged, existing_id=clean_id)
+
+            schedule_error = _validate_task_schedule(
+                merged.get("schedule")
+            )
+            if schedule_error:
+                return {
+                    "status": "error",
+                    "message": schedule_error,
+                }
+
+            normalized: Dict[str, Any] = _normalize_task_payload(
+                merged,
+                existing_id=clean_id,
+            )
+
             sched_type: str = str(normalized.get("schedule", {}).get("type", "")).lower()
             if sched_type == "watch":
                 watch_cfg: Dict[str, Any] = normalized["schedule"].get("watch", {}) or {}
@@ -1094,6 +2141,17 @@ class TaskEngine(QObject):
                         "message": f"Watch folder does not exist or is not a directory: '{watch_cfg.get('path', '')}'.",
                     }
                 normalized["schedule"]["watch"]["path"] = str(watch_dir)
+                normalized["next_run"] = ""
+            elif sched_type == "process":
+                process_cfg = normalized["schedule"].get("process", {}) or {}
+                process_name = str(process_cfg.get("process_name", "") or "").strip()
+                exe_contains = str(process_cfg.get("exe_contains", "") or "").strip()
+                folder_path = str(process_cfg.get("folder_path", "") or "").strip()
+                if not process_name and not exe_contains and not folder_path:
+                    return {
+                        "status": "error",
+                        "message": "Process task requires at least one matching field.",
+                    }
                 normalized["next_run"] = ""
             elif normalized["enabled"]:
                 next_dt: Optional[datetime] = compute_next_run(
@@ -1118,8 +2176,20 @@ class TaskEngine(QObject):
 
             _atomic_write_json(self._task_path(clean_id), normalized)
             self._tasks[clean_id] = normalized
-            # Reset transient rising-edge state; only re-baseline watch snapshot when watch target/enable state changed
-            self._runtime_state.pop(clean_id, None)
+            # Reset transient condition state without clearing the active worker guard.
+            runtime_state = self._runtime_state.get(clean_id)
+            if runtime_state is not None:
+                runtime_state["last_condition"] = False
+                runtime_state["last_fired_ts"] = 0.0
+
+            for key in list(self._process_condition_state):
+                if key[0] == clean_id:
+                    self._process_condition_state.pop(key, None)
+
+            for key in list(self._process_event_fire_state):
+                if key[0] == clean_id:
+                    self._process_event_fire_state.pop(key, None)
+
             if not normalized["enabled"]:
                 self._task_watch_snapshots.pop(clean_id, None)
                 self._task_watch_removed_grace.pop(clean_id, None)
@@ -1145,6 +2215,7 @@ class TaskEngine(QObject):
         self.tasks_changed.emit()
         self._arm_next_timer_threadsafe()
         self._sync_watchers_threadsafe()
+        self._sync_process_trigger_provider()
         return {
             "status": "success",
             "schedule_summary": describe_schedule(normalized["schedule"]),
@@ -1167,8 +2238,6 @@ class TaskEngine(QObject):
                 if not fallback_id or not self._task_path(fallback_id).is_file():
                     return {"status": "error", "message": err or f"Task '{task_id}' not found."}
                 clean_id = fallback_id
-            self._tasks.pop(clean_id, None)
-            self._runtime_state.pop(clean_id, None)
             path: Path = self._task_path(clean_id)
             if path.is_file():
                 try:
@@ -1176,32 +2245,249 @@ class TaskEngine(QObject):
                 except Exception as exc:
                     return {"status": "error", "message": f"Failed deleting task file: {exc}"}
 
+            self._tasks.pop(clean_id, None)
+            self._runtime_state.pop(clean_id, None)
+
+            for key in list(self._process_condition_state):
+                if key[0] == clean_id:
+                    self._process_condition_state.pop(key, None)
+
+            for key in list(self._process_event_fire_state):
+                if key[0] == clean_id:
+                    self._process_event_fire_state.pop(key, None)
+
         logger.info(f"[TaskEngine] Deleted task '{clean_id}'.")
         self.tasks_changed.emit()
         self._arm_next_timer_threadsafe()
         self._sync_watchers_threadsafe()
+        self._sync_process_trigger_provider()
         return {
             "status": "success",
             "deleted_id": clean_id,
         }
 
+    def _dispatch_manual_process_task(
+        self,
+        task_id: str,
+    ) -> Dict[str, Any]:
+        """Manually execute a process task for every currently matching process."""
+        with self._lock:
+            task = self._tasks.get(task_id)
+            if task is None:
+                return {
+                    "status": "error",
+                    "message": f"Task '{task_id}' not found.",
+                }
+
+            task_snapshot: Dict[str, Any] = copy.deepcopy(task)
+            schedule = task_snapshot.get("schedule", {})
+            if not isinstance(schedule, dict):
+                return {
+                    "status": "error",
+                    "message": "Process task has an invalid schedule.",
+                }
+
+            if str(schedule.get("type", "")).lower() != "process":
+                return {
+                    "status": "error",
+                    "message": "Task is not a standard process-trigger task.",
+                }
+
+            process_cfg = schedule.get("process", {})
+            if not isinstance(process_cfg, dict):
+                return {
+                    "status": "error",
+                    "message": "Process task has an invalid process configuration.",
+                }
+
+            task_name = str(task_snapshot.get("name", task_id))
+
+        enumeration = self._process_trigger_provider._enumerate_processes()
+        if enumeration is None:
+            return {
+                "status": "error",
+                "message": "Unable to enumerate processes. Check that psutil is available.",
+            }
+
+        processes, _inaccessible_pids = enumeration
+        matching_processes = [
+            process
+            for process in processes.values()
+            if self._process_trigger_provider._matches(process, process_cfg)
+        ]
+
+        if not matching_processes:
+            return {
+                "status": "warning",
+                "message": f"No matching process found for task '{task_id}'.",
+            }
+
+        dispatched = 0
+        already_running = 0
+        skipped_protected = 0
+        skipped_suspended = 0
+        skipped_terminating = 0
+        skipped_invalid = 0
+
+        for process in matching_processes:
+            try:
+                pid_value = int(process.get("pid", 0))
+            except (TypeError, ValueError, OverflowError):
+                skipped_invalid += 1
+                continue
+
+            process_name = str(process.get("name", "") or "")
+
+            # Preserve the legacy watchdog's own-process and protected-name
+            # exclusions before allowing any Section 3 action to execute.
+            if _is_protected_process(process_name, pid_value):
+                skipped_protected += 1
+                continue
+
+            # The service reads its persisted state under PROCESS_STATE_LOCK.
+            process_state = load_process_guard_state()
+            suspended_map = (
+                process_state.get("suspended", {})
+                if isinstance(process_state, dict)
+                else {}
+            )
+            if not isinstance(suspended_map, dict):
+                suspended_map = {}
+
+            if str(pid_value) in suspended_map:
+                skipped_suspended += 1
+                continue
+
+            # Read the termination set under its owning lock.
+            with TERMINATING_LOCK:
+                is_terminating = pid_value in TERMINATING_PIDS
+
+            if is_terminating:
+                skipped_terminating += 1
+                continue
+
+            event_ctx: Dict[str, Any] = {
+                "event_type": "manual_process",
+                "task_id": task_id,
+                "task_name": task_name,
+                "process": copy.deepcopy(process),
+            }
+
+            identity = self._get_process_event_identity(event_ctx)
+            if identity is None:
+                continue
+
+            pid, create_time = identity
+            inflight_key = (task_id, pid, create_time)
+
+            with self._lock:
+                if inflight_key in self._process_event_inflight:
+                    already_running += 1
+                    continue
+
+                self._process_event_inflight.add(inflight_key)
+
+            try:
+                runnable = _TaskExecutionRunnable(
+                    self,
+                    task_id,
+                    bypass_condition=True,
+                    event_ctx=event_ctx,
+                    process_event=True,
+                )
+                QThreadPool.globalInstance().start(runnable)
+                dispatched += 1
+            except Exception as exc:
+                with self._lock:
+                    self._process_event_inflight.discard(inflight_key)
+
+                logger.exception(
+                    f"[TaskEngine] Manual process dispatch failed "
+                    f"for task '{task_id}', PID {pid}: {exc}"
+                )
+                return {
+                    "status": "error",
+                    "message": (
+                        f"Dispatched {dispatched} process worker(s), "
+                        f"but another dispatch failed: {exc}"
+                    ),
+                }
+
+        skipped_total = (
+            skipped_protected
+            + skipped_suspended
+            + skipped_terminating
+            + skipped_invalid
+        )
+
+        skip_details = []
+        if skipped_protected:
+            skip_details.append(f"{skipped_protected} protected")
+        if skipped_suspended:
+            skip_details.append(f"{skipped_suspended} suspended")
+        if skipped_terminating:
+            skip_details.append(f"{skipped_terminating} terminating")
+        if skipped_invalid:
+            skip_details.append(f"{skipped_invalid} invalid identity")
+        if already_running:
+            skip_details.append(f"{already_running} already being handled")
+
+        if dispatched:
+            message = (
+                f"Triggered task '{task_id}' for {dispatched} matching "
+                f"process(es) in background worker(s)."
+            )
+            if skip_details:
+                message += " Skipped: " + ", ".join(skip_details) + "."
+            return {"status": "success", "message": message}
+
+        if skipped_total or already_running:
+            message = (
+                f"No eligible process was dispatched for task '{task_id}'."
+            )
+            if skip_details:
+                message += " Skipped: " + ", ".join(skip_details) + "."
+            return {"status": "warning", "message": message}
+
+        return {
+            "status": "warning",
+            "message": (
+                f"No valid matching process identity found for task '{task_id}'."
+            ),
+        }
+
     def run_task_now(self, task_id: str) -> Dict[str, Any]:
-        # Immediately executes a task's process in a background QThreadPool worker (used by Settings 'Run Now')
+        # Immediately executes a task in a background QThreadPool worker.
         clean_id: str = str(task_id or "").strip()
         with self._lock:
             task = self._tasks.get(clean_id)
             if task is None:
                 return {"status": "error", "message": f"Task '{clean_id}' not found."}
-            is_watch: bool = str(task.get("schedule", {}).get("type", "")).lower() == "watch"
-        if is_watch:
-            started = self._dispatch_watch_worker(clean_id, force_existing=True, bypass_condition=True)
+            sched_type: str = str(task.get("schedule", {}).get("type", "")).lower()
+
+        if sched_type == "watch":
+            started = self._dispatch_watch_worker(
+                clean_id,
+                force_existing=True,
+                bypass_condition=True,
+            )
             if not started:
                 return {"status": "warning", "message": "Watch task is already scanning."}
-            return {"status": "success", "message": f"Scanning watched folder for task '{clean_id}' in background worker."}
+            return {
+                "status": "success",
+                "message": f"Scanning watched folder for task '{clean_id}' in background worker.",
+            }
+
+        if sched_type == "process":
+            return self._dispatch_manual_process_task(clean_id)
+
         started = self._dispatch_task_worker(clean_id, bypass_condition=True)
         if not started:
             return {"status": "warning", "message": "Task is already running."}
-        return {"status": "success", "message": f"Triggered task '{clean_id}' in background worker."}
+        return {
+            "status": "success",
+            "message": f"Triggered task '{clean_id}' in background worker.",
+        }
 
 
 # Global singleton instance shared across app startup, Settings UI, Memory Engine, and LLM tools

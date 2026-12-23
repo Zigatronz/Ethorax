@@ -20,11 +20,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from core.extension_manager import extension_manager, get_allowed_categories
+from core.extensions_core.loader import extension_manager, get_allowed_categories
 from core.notification import center_widget_on_cursor_screen, load_ethorax_icon, notification_manager
 from core.theme import apply_theme
 from core.ui.settings.config_store import load_settings, save_settings
-from core.ui.widgets import style_combobox_popup
+from core.ui.widgets.controls import style_combobox_popup
 
 BUILTIN_CATEGORIES: tuple[str, ...] = ("entertainment", "utility", "productivity", "system")
 

@@ -58,7 +58,7 @@ class _MeshRequestHandler(BaseHTTPRequestHandler):
     def _read_json_body(self) -> Optional[Dict[str, Any]]:
         try:
             length: int = int(self.headers.get("Content-Length", "0"))
-            if length <= 0 or length > 2_000_000:
+            if length <= 0 or length > 16_000_000:
                 return None
             raw: bytes = self.rfile.read(length)
             return dict(json.loads(raw.decode("utf-8")))

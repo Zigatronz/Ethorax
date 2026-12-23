@@ -20,7 +20,7 @@ from core.logger import logger
 from core.notification import notification_manager
 from core.theme import USER_THEME_DIR, color_with_alpha, get_colors, theme_manager
 from core.ui.settings.config_store import settings_notifier, update_setting
-from core.ui.widgets import clear_layout
+from core.ui.widgets.controls import clear_layout
 
 
 # Standard audio cue names checked for every theme pack

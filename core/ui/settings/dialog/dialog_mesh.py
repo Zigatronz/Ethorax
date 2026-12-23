@@ -138,7 +138,7 @@ class MeshPairingDialog(QDialog):
         self._tick_timer.setInterval(500)
         self._tick_timer.timeout.connect(self._update_countdown)
 
-        from core.mesh import mesh_manager
+        from core.mesh.manager import mesh_manager
 
         mesh_manager.pairing_completed.connect(self._on_external_pairing_completed)
 
@@ -222,7 +222,7 @@ QLineEdit#meshCodeInput {{
         self._apply_conn_status_style(c)
 
     def _open_new_code(self) -> None:
-        from core.mesh import mesh_manager
+        from core.mesh.manager import mesh_manager
 
         info: Dict[str, Any] = mesh_manager.open_pairing_window()
         self.lbl_code.setText(str(info.get("code", "------")))
@@ -233,7 +233,7 @@ QLineEdit#meshCodeInput {{
         self._tick_timer.start()
 
     def _update_countdown(self) -> None:
-        from core.mesh import mesh_manager
+        from core.mesh.manager import mesh_manager
 
         st: Dict[str, Any] = mesh_manager.get_pairing_window_status()
         if not st.get("open", False):
@@ -255,7 +255,8 @@ QLineEdit#meshCodeInput {{
         )
 
     def _start_initiator_pair(self) -> None:
-        from core.mesh import MeshPairWorker, mesh_manager
+        from core.mesh.manager import mesh_manager
+        from core.mesh.workers import MeshPairWorker
 
         ip_text: str = self.edit_target_ip.text().strip()
         port_val: int = self.spin_target_port.value()
@@ -292,7 +293,7 @@ QLineEdit#meshCodeInput {{
         center_widget_on_cursor_screen(self)
 
     def closeEvent(self, event: Any) -> None:
-        from core.mesh import mesh_manager
+        from core.mesh.manager import mesh_manager
 
         self._tick_timer.stop()
         mesh_manager.close_pairing_window()

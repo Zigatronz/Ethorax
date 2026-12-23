@@ -1,9 +1,10 @@
 from __future__ import annotations
 from pathlib import Path
-from typing import Any, Dict, List, Optional
-from PySide6.QtCore import QPoint, QSize, Qt
+from typing import Any, Dict, List, Optional, TYPE_CHECKING, cast
+from PySide6.QtCore import QPoint, QSize, QThread, Qt
 from PySide6.QtGui import (
     QAction,
+    QCursor,
     QDragEnterEvent,
     QDragLeaveEvent,
     QDropEvent,
@@ -14,6 +15,7 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QFrame,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QMenu,
     QPushButton,
@@ -27,29 +29,61 @@ from core.chat import (
     chat_session_manager,
     warm_up_both_models,
 )
+from core.llm.thinking_engine import (
+    THINKING_EFFORT_LABELS,
+    THINKING_EFFORT_LEVELS,
+)
 from core.logger import logger
 from core.notification import notification_manager
 from core.searxng import searxng_manager
-from core.settings import (
+from core.ui.settings.config_store import (
     get_configured_main_model,
     get_configured_vlm_model,
     load_settings,
     update_setting,
 )
 from core.theme import color_with_alpha, get_colors
+from core.ui.widgets.controls import JoinedSplitButton
 from core.ui.chat.input_bar import (
+    SUPPORTED_CODE_SUFFIXES,
     SUPPORTED_IMAGE_SUFFIXES,
     SUPPORTED_PDF_SUFFIXES,
     ChatPromptInput,
 )
-from core.ui.widgets import (
-    build_centered_plus_icon,
-    clear_layout,
-    style_combobox_popup,
-)
+from core.ui.widgets.controls import build_centered_plus_icon, clear_layout, style_combobox_popup
 
 
-class CenterPaneHeaderMixin:
+class CenterPaneHeaderMixin():
+    if TYPE_CHECKING:
+        # Host attributes supplied by ChatOverlayWindow.__init__.
+        _is_processing: bool
+        _candidate_tool_names: List[str]
+        _active_request_model: str
+        _remote_state: Optional[Dict[str, Any]]
+        _target_machine_name: str
+        _pending_images: List[Dict[str, Any]]
+        _pending_pdfs: List[Dict[str, Any]]
+        _pending_code_files: List[Dict[str, Any]]
+
+        # Methods supplied by the other ChatOverlayWindow mixins.
+        def _configure_transparent_scroll_area(
+            self, scroll: QScrollArea
+        ) -> None: ...
+
+        def _register_worker(self, worker: QThread) -> None: ...
+
+        def _on_input_text_changed(self, text: str) -> None: ...
+
+        def _on_user_submit(self) -> None: ...
+
+        def _set_send_button_running(self, running: bool) -> None: ...
+
+        def _on_send_or_stop_clicked(self) -> None: ...
+
+        def _is_remote_mode(self) -> bool: ...
+
+        def _update_tool_pills(self, active_tool_names: List[str]) -> None: ...
+
     # Center Pane shell, model picker, plus menu, and pending image/PDF attachment controls
 
     def _build_center_pane(self) -> QWidget:
@@ -121,7 +155,7 @@ class CenterPaneHeaderMixin:
         self.btn_plus_menu.setFixedSize(42, 44)
         self.btn_plus_menu.setIconSize(QSize(18, 18))
         self.btn_plus_menu.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_plus_menu.setToolTip("Attach image, attach PDF, or toggle AI Web Search / Deep Research")
+        self.btn_plus_menu.setToolTip("Attach image/PDF/code or toggle Web Search, Deep Research, or Workspace")
         self._apply_plus_button_style()
         self.btn_plus_menu.clicked.connect(self._open_plus_menu)
         input_box.addWidget(self.btn_plus_menu, 0, Qt.AlignmentFlag.AlignBottom)
@@ -129,19 +163,22 @@ class CenterPaneHeaderMixin:
         self.input_field: ChatPromptInput = ChatPromptInput()
         self.input_field.setMinimumWidth(0)
         self.input_field.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self.input_field.setPlaceholderText("Ask AI, paste/drop an image or PDF (Shift+Enter for new line)...")
+        self.input_field.setPlaceholderText("Ask AI, paste/drop an image, PDF, or code file (Shift+Enter for new line)...")
         self.input_field.textChanged.connect(lambda: self._on_input_text_changed(self.input_field.text()))
         self.input_field.returnPressed.connect(self._on_user_submit)
         self.input_field.image_pasted.connect(self._on_clipboard_image_pasted)
         self.input_field.image_files_pasted.connect(self._add_image_files)
         self.input_field.pdf_files_pasted.connect(self._add_pdf_files)
+        self.input_field.code_files_pasted.connect(self._add_code_files)
         input_box.addWidget(self.input_field, 1, Qt.AlignmentFlag.AlignBottom)
 
-        self.btn_send: QPushButton = QPushButton("Run")
+        self._thinking_effort_menu: Optional[QMenu] = None
+        self.btn_send: JoinedSplitButton = JoinedSplitButton("Run")
         self.btn_send.setFixedHeight(44)
         self.btn_send.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._set_send_button_running(False)
         self.btn_send.clicked.connect(self._on_send_or_stop_clicked)
+        self.btn_send.dropdown_clicked.connect(self._show_thinking_effort_menu)
+        self._set_send_button_running(False)
         input_box.addWidget(self.btn_send, 0, Qt.AlignmentFlag.AlignBottom)
 
         layout.addLayout(input_box)
@@ -215,7 +252,7 @@ class CenterPaneHeaderMixin:
     def _apply_plus_button_style(self) -> None:
         # Styles the '+' button using a geometrically centered themed vector QIcon
         c: Dict[str, str] = get_colors()
-        if self._deep_research_mode:
+        if self._deep_research_mode or self._workspace_mode:
             self.btn_plus_menu.setIcon(build_centered_plus_icon(c["accent_bright"], size=18))
             self.btn_plus_menu.setStyleSheet(
                 f"""
@@ -262,11 +299,9 @@ class CenterPaneHeaderMixin:
                 """
             )
 
-    def _open_plus_menu(self) -> None:
-        # Opens the unified '+' popup menu for Image Attach, PDF Attach, and Deep Research toggle
+    def _build_popup_menu_qss(self) -> str:
         c: Dict[str, str] = get_colors()
-        menu: QMenu = QMenu(self)
-        menu.setStyleSheet(
+        return (
             f"""
             QMenu {{
                 background-color: {c["bg_card"]};
@@ -295,17 +330,72 @@ class CenterPaneHeaderMixin:
             """
         )
 
+    def _on_thinking_effort_menu_hidden(self) -> None:
+        arrow: QPushButton = self.btn_send.arrow_button
+        cursor_pos: QPoint = arrow.mapFromGlobal(QCursor.pos())
+        self._thinking_effort_menu_dismissed_by_arrow = (
+            arrow.rect().contains(cursor_pos)
+        )
+
+    def _show_thinking_effort_menu(self) -> None:
+        # Right-click menu on the Run button letting user choose thinking effort (off, low, medium, high, xhigh)
+        if self._is_processing:
+            return
+
+        existing_menu: Optional[QMenu] = self._thinking_effort_menu
+        if existing_menu is not None and existing_menu.isVisible():
+            existing_menu.hide()
+            return
+        menu: QMenu = QMenu(cast(QWidget, self))
+        menu.aboutToHide.connect(self._on_thinking_effort_menu_hidden)
+        menu.setStyleSheet(self._build_popup_menu_qss())
+        title_act: QAction = menu.addAction("Thinking Effort")
+        title_act.setEnabled(False)
+        menu.addSeparator()
+
+        current_effort: str = str(getattr(self, "_thinking_effort", "low") or "low").lower()
+        for lvl in THINKING_EFFORT_LEVELS:
+            label: str = THINKING_EFFORT_LABELS.get(lvl, lvl.title())
+            act: QAction = menu.addAction(label)
+            act.setCheckable(True)
+            act.setChecked(current_effort == lvl)
+            act.triggered.connect(lambda checked=False, val=lvl: self._set_thinking_effort(val))
+
+        menu.adjustSize()
+        menu_h: int = menu.sizeHint().height()
+        menu_w: int = menu.sizeHint().width()
+        arrow: QPushButton = self.btn_send.arrow_button
+        anchor_x: int = arrow.width() - menu_w
+        anchor: QPoint = arrow.mapToGlobal(QPoint(anchor_x, -menu_h - 6))
+        self._thinking_effort_menu = menu
+        menu.popup(anchor)
+
+    def _set_thinking_effort(self, effort: str) -> None:
+        clean_eff: str = str(effort or "low").strip().lower()
+        if clean_eff not in THINKING_EFFORT_LEVELS:
+            clean_eff = "low"
+        self._thinking_effort = clean_eff
+        self._set_send_button_running(self._is_processing)
+        self._refresh_pending_attachments_bar()
+
+    def _open_plus_menu(self) -> None:
+        # Opens the unified '+' popup menu for Attachments, Web Search, Deep Research, and Workspace Mode (Local & Remote)
+        is_remote: bool = self._is_remote_mode()
+        menu: QMenu = QMenu(cast(QWidget, self))
+        menu.setStyleSheet(self._build_popup_menu_qss())
+
         act_img: QAction = menu.addAction("🖼  Attach Image...")
-        act_img.setEnabled(not self._is_remote_mode())
         act_img.triggered.connect(self._open_image_file_dialog)
 
         act_pdf: QAction = menu.addAction("📄  Attach PDF...")
-        act_pdf.setEnabled(not self._is_remote_mode())
         act_pdf.triggered.connect(self._open_pdf_file_dialog)
+
+        act_code: QAction = menu.addAction("💻  Attach Code / Text...")
+        act_code.triggered.connect(self._open_code_file_dialog)
 
         menu.addSeparator()
 
-        can_research: bool = searxng_manager.is_available() and not self._is_remote_mode()
+        can_research: bool = searxng_manager.is_available() or is_remote
         ws_label: str = (
             "🌐  AI Web Search (SearXNG)"
             if can_research
@@ -328,6 +418,17 @@ class CenterPaneHeaderMixin:
         act_research.setEnabled(can_research)
         act_research.toggled.connect(self._set_deep_research_mode)
 
+        menu.addSeparator()
+
+        act_ws_mode: QAction = menu.addAction("🛠️  Workspace")
+        act_ws_mode.setCheckable(True)
+        act_ws_mode.setChecked(self._workspace_mode)
+        act_ws_mode.toggled.connect(self._set_workspace_mode)
+
+        if self._workspace_mode:
+            act_ws_dir: QAction = menu.addAction("📁  Change Workspace Folder...")
+            act_ws_dir.triggered.connect(self._pick_workspace_directory)
+
         menu.adjustSize()
         menu_h: int = menu.sizeHint().height()
         anchor: QPoint = self.btn_plus_menu.mapToGlobal(QPoint(0, -menu_h - 6))
@@ -335,7 +436,7 @@ class CenterPaneHeaderMixin:
 
     def on_searxng_status_changed(self, available: bool, active_url: str = "") -> None:
         # Syncs AI Web Search and Deep Research availability when SearXNG connects/disconnects or switching Remote mode
-        can_research: bool = bool(available) and not self._is_remote_mode()
+        can_research: bool = bool(available) or self._is_remote_mode()
         if not can_research and self._deep_research_mode:
             self._set_deep_research_mode(False)
         if not can_research and self._web_search_mode:
@@ -346,18 +447,18 @@ class CenterPaneHeaderMixin:
                     message="SearXNG went offline. Reconnect SearXNG in Settings -> AI & Ollama to resume AI Web Search.",
                     level="warning",
                 )
-        elif can_research and not self._web_search_mode and not self._deep_research_mode:
+        elif bool(available) and not self._is_remote_mode() and not self._web_search_mode and not self._deep_research_mode:
             active_sess: Optional[Dict[str, Any]] = None
             if chat_session_manager.active_session_id:
                 active_sess = chat_session_manager.load_session(chat_session_manager.active_session_id)
             if active_sess and bool(active_sess.get("web_search_mode", False)):
                 self._set_web_search_mode(True, persist=False)
-        if can_research and active_url:
+        if bool(available) and active_url and not self._is_remote_mode():
             self.btn_plus_menu.setToolTip(
-                f"Attach image, attach PDF, or toggle AI Web Search / Deep Research (SearXNG: {active_url})"
+                f"Attach image/PDF/code or toggle Web Search, Deep Research, or Workspace (SearXNG: {active_url})"
             )
         else:
-            self.btn_plus_menu.setToolTip("Attach image, attach PDF, or toggle AI Web Search / Deep Research")
+            self.btn_plus_menu.setToolTip("Attach image/PDF/code or toggle Web Search, Deep Research, or Workspace")
         self._update_tool_pills(self._candidate_tool_names)
 
     def _sync_web_search_mode_from_session(self, session_data: Dict[str, Any]) -> None:
@@ -366,23 +467,29 @@ class CenterPaneHeaderMixin:
         self._set_web_search_mode(desired, persist=False)
 
     def _refresh_input_placeholder(self) -> None:
-        # Keeps the prompt placeholder synchronized with Remote, Deep Research, and AI Web Search states
-        if self._deep_research_mode:
+        # Keeps the prompt placeholder synchronized with Remote, Workspace, Deep Research, and AI Web Search states
+        if self._workspace_mode:
+            folder_name: str = Path(self._workspace_dir).name if self._workspace_dir else "unset"
+            self.input_field.setPlaceholderText(
+                f"Workspace RAD ({folder_name}): describe code change or feature to build..."
+            )
+        elif self._deep_research_mode:
             self.input_field.setPlaceholderText("Deep Research topic (SearXNG multi-step planner & web synthesis)...")
         elif self._web_search_mode:
             self.input_field.setPlaceholderText("AI Web Search active (SearXNG grounding — Shift+Enter for new line)...")
         elif self._is_remote_mode():
-            self.input_field.setPlaceholderText(f"Remote command for {self._target_machine_name}...")
+            self.input_field.setPlaceholderText(
+                f"Remote command for {self._target_machine_name} (supports attachments & '+' menu)..."
+            )
         else:
-            self.input_field.setPlaceholderText("Ask AI, paste/drop an image or PDF (Shift+Enter for new line)...")
+            self.input_field.setPlaceholderText("Ask AI, paste/drop an image, PDF, or code file (Shift+Enter for new line)...")
 
     def _set_web_search_mode(self, enabled: bool, persist: bool = True) -> None:
-        # Toggles session-persistent SearXNG AI Web Search grounding and keeps it mutually exclusive with Deep Research
-        can_enable: bool = bool(enabled) and searxng_manager.is_available() and not self._is_remote_mode()
+        # Toggles SearXNG AI Web Search grounding (Local session-persistent or Remote flag)
+        can_enable: bool = bool(enabled) and (searxng_manager.is_available() or self._is_remote_mode())
         if can_enable and self._deep_research_mode:
             self._deep_research_mode = False
-            if not self._is_processing:
-                self.btn_send.setText("Run")
+            self._set_send_button_running(self._is_processing)
         self._web_search_mode = can_enable
         if persist and not self._is_remote_mode() and chat_session_manager.active_session_id:
             chat_session_manager.update_session_web_search_mode(
@@ -395,18 +502,64 @@ class CenterPaneHeaderMixin:
 
     def _set_deep_research_mode(self, enabled: bool) -> None:
         # Updates Deep Research mode state, input prompt hint, and pending chip bar
-        can_enable: bool = bool(enabled) and searxng_manager.is_available() and not self._is_remote_mode()
-        if can_enable and self._web_search_mode:
-            self._set_web_search_mode(False, persist=True)
+        can_enable: bool = bool(enabled) and (searxng_manager.is_available() or self._is_remote_mode())
+        if can_enable:
+            if self._web_search_mode:
+                self._set_web_search_mode(False, persist=True)
+            if self._workspace_mode:
+                self._workspace_mode = False
         self._deep_research_mode = can_enable
         self._apply_plus_button_style()
         self._refresh_input_placeholder()
-        if not self._is_processing:
-            self.btn_send.setText("Research" if can_enable else "Run")
+        self._set_send_button_running(self._is_processing)
+        self._refresh_pending_attachments_bar()
+
+    def _pick_workspace_directory(self) -> bool:
+        if self._is_remote_mode():
+            remote_path, ok = QInputDialog.getText(
+                cast(QWidget, self),
+                "Remote Workspace Path",
+                f"Enter workspace directory path on {self._target_machine_name}:",
+                text=self._workspace_dir,
+            )
+            clean_remote: str = str(remote_path or "").strip()
+            if ok and clean_remote:
+                self._workspace_dir = clean_remote
+                self._refresh_input_placeholder()
+                self._refresh_pending_attachments_bar()
+                return True
+            return False
+
+        chosen_dir: str = QFileDialog.getExistingDirectory(
+            cast(QWidget, self),
+            "Select Workspace Folder for Autonomous RAD",
+            self._workspace_dir or str(Path.cwd()),
+        )
+        if chosen_dir and Path(chosen_dir).is_dir():
+            self._workspace_dir = chosen_dir
+            self._refresh_input_placeholder()
+            self._refresh_pending_attachments_bar()
+            return True
+        return False
+
+    def _set_workspace_mode(self, enabled: bool) -> None:
+        # Enables or disables Workspace RAD mode (prompts for directory when first enabled)
+        want_on: bool = bool(enabled)
+        if want_on and not self._workspace_dir:
+            if not self._pick_workspace_directory():
+                want_on = False
+        if want_on and self._deep_research_mode:
+            self._deep_research_mode = False
+        self._workspace_mode = want_on
+        self._apply_plus_button_style()
+        self._refresh_input_placeholder()
+        self._set_send_button_running(self._is_processing)
         self._refresh_pending_attachments_bar()
 
     def _ensure_vlm_configured(self) -> Optional[str]:
-        # Enforces that a VLM (e.g. moondream:latest) is configured in Settings before using image chat
+        # Enforces that a local VLM is configured in Settings before using local image chat
+        if self._is_remote_mode():
+            return "remote-vlm"
         vlm_model: str = get_configured_vlm_model()
         if not vlm_model:
             logger.warning("Blocked image chat attempt because no VLM model is configured in settings.")
@@ -426,7 +579,7 @@ class CenterPaneHeaderMixin:
         if self._ensure_vlm_configured() is None:
             return
         files, _ = QFileDialog.getOpenFileNames(
-            self,
+            cast(QWidget, self),
             "Select Image(s) for Vision Chat",
             "",
             "Images (*.png *.jpg *.jpeg *.webp *.bmp *.gif)",
@@ -436,13 +589,24 @@ class CenterPaneHeaderMixin:
 
     def _open_pdf_file_dialog(self) -> None:
         files, _ = QFileDialog.getOpenFileNames(
-            self,
+            cast(QWidget, self),
             "Select PDF Document(s) for Chat",
             "",
             "PDF Documents (*.pdf)",
         )
         if files:
             self._add_pdf_files(files)
+
+    def _open_code_file_dialog(self) -> None:
+        ext_patterns: str = " ".join(f"*{ext}" for ext in sorted(SUPPORTED_CODE_SUFFIXES))
+        files, _ = QFileDialog.getOpenFileNames(
+            cast(QWidget, self),
+            "Select Code or Text File(s) for Chat",
+            "",
+            f"Code & Text Files ({ext_patterns});;All Files (*.*)",
+        )
+        if files:
+            self._add_code_files(files)
 
     def _on_clipboard_image_pasted(self, raw_bytes: bytes, ext: str) -> None:
         if self._ensure_vlm_configured() is None:
@@ -500,6 +664,28 @@ class CenterPaneHeaderMixin:
         if added > 0:
             self._refresh_pending_attachments_bar()
 
+    def _add_code_files(self, file_paths: List[str]) -> None:
+        # Queues attached or dropped source code, markup, or log files for chat context
+        added: int = 0
+        for raw_path in file_paths:
+            p: Path = Path(str(raw_path))
+            if not p.is_file():
+                continue
+            suffix: str = p.suffix.lower()
+            if suffix and suffix not in SUPPORTED_CODE_SUFFIXES and suffix not in (".env", ".gitignore"):
+                continue
+            try:
+                raw_bytes: bytes = p.read_bytes()
+                self._pending_code_files.append({
+                    "bytes": raw_bytes,
+                    "label": p.name,
+                })
+                added += 1
+            except Exception as exc:
+                logger.error(f"Failed to read attached code file '{p}': {exc}")
+        if added > 0:
+            self._refresh_pending_attachments_bar()
+
     def _remove_pending_image(self, index: int) -> None:
         if 0 <= index < len(self._pending_images):
             self._pending_images.pop(index)
@@ -510,25 +696,66 @@ class CenterPaneHeaderMixin:
             self._pending_pdfs.pop(index)
             self._refresh_pending_attachments_bar()
 
+    def _remove_pending_code(self, index: int) -> None:
+        if 0 <= index < len(self._pending_code_files):
+            self._pending_code_files.pop(index)
+            self._refresh_pending_attachments_bar()
+
     def _clear_pending_attachments(self) -> None:
         self._pending_images.clear()
         self._pending_pdfs.clear()
+        self._pending_code_files.clear()
         self._refresh_pending_attachments_bar()
 
     def _refresh_pending_attachments_bar(self) -> None:
-        # Renders active Deep Research chip, pending image thumbnails, and pending PDF badges
+        # Renders active Workspace/Research/Web/Effort chips plus pending image/PDF/code badges
         clear_layout(self.pending_attachments_layout)
         has_anything: bool = bool(
-            self._deep_research_mode
+            self._workspace_mode
+            or self._deep_research_mode
             or self._web_search_mode
             or self._pending_images
             or self._pending_pdfs
+            or self._pending_code_files
         )
         if not has_anything:
             self.pending_attachments_bar.setVisible(False)
             return
 
         c: Dict[str, str] = get_colors()
+
+        if self._workspace_mode:
+            ws_dir_name: str = Path(self._workspace_dir).name if self._workspace_dir else "Select Folder"
+            wk_chip: QFrame = QFrame()
+            wk_chip.setStyleSheet(
+                f"QFrame {{ background-color: {c['accent_muted']}; "
+                f"border: 1px solid {c['accent']}; border-radius: 6px; }}"
+            )
+            wk_row: QHBoxLayout = QHBoxLayout(wk_chip)
+            wk_row.setContentsMargins(7, 3, 5, 3)
+            wk_row.setSpacing(6)
+
+            wk_lbl: QPushButton = QPushButton(f"🛠 Workspace: {ws_dir_name}")
+            wk_lbl.setCursor(Qt.CursorShape.PointingHandCursor)
+            wk_lbl.setToolTip(f"{self._workspace_dir or 'Click to choose workspace folder'}")
+            wk_lbl.setStyleSheet(
+                f"QPushButton {{ background: transparent; color: {c['accent_bright']}; border: none; "
+                "font-size: 10px; font-weight: 700; font-family: monospace; }}"
+                f"QPushButton:hover {{ text-decoration: underline; }}"
+            )
+            wk_lbl.clicked.connect(self._pick_workspace_directory)
+            wk_row.addWidget(wk_lbl)
+
+            btn_wk_off: QPushButton = QPushButton("✕")
+            btn_wk_off.setFixedSize(16, 16)
+            btn_wk_off.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn_wk_off.setStyleSheet(
+                f"QPushButton {{ background: transparent; color: {c['accent_bright']}; border: none; font-size: 10px; font-weight: 700; }}"
+                f"QPushButton:hover {{ color: {c['text_primary']}; }}"
+            )
+            btn_wk_off.clicked.connect(lambda: self._set_workspace_mode(False))
+            wk_row.addWidget(btn_wk_off)
+            self.pending_attachments_layout.addWidget(wk_chip)
 
         if self._web_search_mode:
             ws_chip: QFrame = QFrame()
@@ -585,7 +812,7 @@ class CenterPaneHeaderMixin:
             self.pending_attachments_layout.addWidget(dr_chip)
 
         if self._pending_images:
-            vlm_name: str = get_configured_vlm_model() or "VLM unset"
+            vlm_name: str = "Remote VLM" if self._is_remote_mode() else (get_configured_vlm_model() or "VLM unset")
             vlm_tag: QLabel = QLabel(f"VLM: {vlm_name}")
             vlm_tag.setStyleSheet(
                 f"background-color: {c['accent_muted']}; color: {c['accent_bright']}; "
@@ -657,17 +884,49 @@ class CenterPaneHeaderMixin:
                 p_row.addWidget(btn_px)
                 self.pending_attachments_layout.addWidget(p_chip)
 
+        if self._pending_code_files:
+            for idx, item in enumerate(self._pending_code_files):
+                c_chip: QFrame = QFrame()
+                c_chip.setStyleSheet(
+                    f"QFrame {{ background-color: {c['accent_muted']}; "
+                    f"border: 1px solid {color_with_alpha(c['accent'], 0.45)}; border-radius: 6px; }}"
+                )
+                c_row: QHBoxLayout = QHBoxLayout(c_chip)
+                c_row.setContentsMargins(6, 3, 4, 3)
+                c_row.setSpacing(5)
+
+                c_lbl: QLabel = QLabel(f"💻 {str(item.get('label', 'code.txt'))[:20]}")
+                c_lbl.setStyleSheet(
+                    f"color: {c['accent_bright']}; font-size: 11px; font-weight: 600; font-family: monospace; border: none;"
+                )
+                c_row.addWidget(c_lbl)
+
+                btn_cx: QPushButton = QPushButton("✕")
+                btn_cx.setFixedSize(18, 18)
+                btn_cx.setCursor(Qt.CursorShape.PointingHandCursor)
+                btn_cx.setStyleSheet(
+                    f"QPushButton {{ background: transparent; color: {c['accent_bright']}; border: none; font-size: 11px; font-weight: 700; }}"
+                    f"QPushButton:hover {{ color: {c['text_primary']}; }}"
+                )
+                btn_cx.clicked.connect(lambda checked=False, i=idx: self._remove_pending_code(i))
+                c_row.addWidget(btn_cx)
+                self.pending_attachments_layout.addWidget(c_chip)
+
         self.pending_attachments_layout.addStretch()
         self.pending_attachments_bar.setVisible(True)
 
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:
-        # Accepts dragged image or PDF files dropped anywhere on the Chat UI window
+        # Accepts dragged image, PDF, or code/text files dropped anywhere on the Chat UI window
         mime = event.mimeData()
         if mime is not None and mime.hasUrls():
             for url in mime.urls():
                 if url.isLocalFile():
                     suffix: str = Path(url.toLocalFile()).suffix.lower()
-                    if suffix in SUPPORTED_IMAGE_SUFFIXES or suffix in SUPPORTED_PDF_SUFFIXES:
+                    if (
+                        suffix in SUPPORTED_IMAGE_SUFFIXES
+                        or suffix in SUPPORTED_PDF_SUFFIXES
+                        or suffix in SUPPORTED_CODE_SUFFIXES
+                    ):
                         event.acceptProposedAction()
                         return
         event.ignore()
@@ -681,6 +940,7 @@ class CenterPaneHeaderMixin:
             return
         dropped_images: List[str] = []
         dropped_pdfs: List[str] = []
+        dropped_code: List[str] = []
         for url in mime.urls():
             if url.isLocalFile():
                 fpath: str = url.toLocalFile()
@@ -689,9 +949,19 @@ class CenterPaneHeaderMixin:
                     dropped_images.append(fpath)
                 elif suffix in SUPPORTED_PDF_SUFFIXES:
                     dropped_pdfs.append(fpath)
-        if dropped_images or dropped_pdfs:
+                elif suffix in SUPPORTED_CODE_SUFFIXES:
+                    dropped_code.append(fpath)
+        if dropped_images or dropped_pdfs or dropped_code:
             event.acceptProposedAction()
             if dropped_images:
                 self._add_image_files(dropped_images)
             if dropped_pdfs:
                 self._add_pdf_files(dropped_pdfs)
+            if dropped_code:
+                self._add_code_files(dropped_code)
+
+    def _open_settings_dialog(self, focus_tab: str = "general") -> None:
+        raise NotImplementedError(
+            "ChatOverlayWindow must implement _open_settings_dialog()."
+        )
+

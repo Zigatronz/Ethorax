@@ -1,9 +1,11 @@
 from __future__ import annotations
+import array
 import json
 import math
 import subprocess
 import sys
 import threading
+import wave
 import weakref
 from dataclasses import dataclass
 from pathlib import Path
@@ -824,24 +826,96 @@ class ThemeManager(QObject):
             return fallback
         return None
 
-    def play_sound(self, sound_key: str) -> None:
-        # Plays notify, warning, or error WAV sound non-blockingly if sound is enabled
+    def _resolve_scaled_wav_path(self, wav_path: Path, volume_pct: int) -> Path:
+        # Returns a cached volume-scaled WAV copy in userdata/cache/audio when volume_pct < 100
+        if volume_pct >= 100:
+            return wav_path
+        try:
+            cache_dir: Path = BASE_DIR / "userdata" / "cache" / "audio"
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            mtime_ns: int = int(wav_path.stat().st_mtime_ns)
+            cached_path: Path = cache_dir / f"{wav_path.stem}_{mtime_ns}_{volume_pct}.wav"
+            if cached_path.is_file():
+                return cached_path
+
+            with wave.open(str(wav_path), "rb") as src:
+                params = src.getparams()
+                sampwidth: int = src.getsampwidth()
+                raw_frames: bytes = src.readframes(src.getnframes())
+
+            scale: float = max(0.0, min(1.0, float(volume_pct) / 100.0))
+            if sampwidth == 2:
+                samples = array.array("h")
+                samples.frombytes(raw_frames)
+                if sys.byteorder != "little":
+                    samples.byteswap()
+                for idx in range(len(samples)):
+                    val: int = int(round(samples[idx] * scale))
+                    samples[idx] = max(-32768, min(32767, val))
+                if sys.byteorder != "little":
+                    samples.byteswap()
+                scaled_bytes: bytes = samples.tobytes()
+            elif sampwidth == 1:
+                samples_u8 = array.array("B")
+                samples_u8.frombytes(raw_frames)
+                for idx in range(len(samples_u8)):
+                    centered: float = float(samples_u8[idx] - 128) * scale
+                    samples_u8[idx] = max(0, min(255, int(round(centered + 128))))
+                scaled_bytes = samples_u8.tobytes()
+            elif sampwidth == 4:
+                samples_i32 = array.array("i")
+                samples_i32.frombytes(raw_frames)
+                if sys.byteorder != "little":
+                    samples_i32.byteswap()
+                for idx in range(len(samples_i32)):
+                    val32: int = int(round(samples_i32[idx] * scale))
+                    samples_i32[idx] = max(-2147483648, min(2147483647, val32))
+                if sys.byteorder != "little":
+                    samples_i32.byteswap()
+                scaled_bytes = samples_i32.tobytes()
+            else:
+                return wav_path
+
+            tmp_path: Path = cache_dir / f"{wav_path.stem}_{mtime_ns}_{volume_pct}.tmp.wav"
+            with wave.open(str(tmp_path), "wb") as dst:
+                dst.setparams(params)
+                dst.writeframes(scaled_bytes)
+            tmp_path.replace(cached_path)
+            return cached_path
+        except Exception as exc:
+            logger.debug(f"Could not scale WAV volume for '{wav_path.name}': {exc}")
+            return wav_path
+
+    def play_sound(
+        self,
+        sound_key: str,
+        volume_override: Optional[int] = None,
+    ) -> None:
+        # Plays notify, warning, or error WAV sound non-blockingly scaled by notification_sound_volume
         sound_enabled: bool = True
+        volume_pct: int = 80
         if SETTINGS_PATH.is_file():
             try:
                 with open(SETTINGS_PATH, "r", encoding="utf-8") as fh:
                     data: Dict[str, Any] = json.load(fh)
                     sound_enabled = bool(data.get("notification_sound_enabled", True))
+                    volume_pct = max(0, min(100, int(data.get("notification_sound_volume", 80))))
             except Exception:
                 sound_enabled = True
+                volume_pct = 80
 
-        if not sound_enabled:
+        if volume_override is not None:
+            volume_pct = max(0, min(100, int(volume_override)))
+
+        if not sound_enabled or volume_pct <= 0:
             return
 
         wav_path: Optional[Path] = self.resolve_sound_path(sound_key)
         if wav_path is None or not wav_path.is_file():
             logger.debug(f"Sound file for '{sound_key}' not found.")
             return
+
+        playback_path: Path = self._resolve_scaled_wav_path(wav_path, volume_pct)
 
         def _play_worker(file_path: str) -> None:
             try:
@@ -870,7 +944,7 @@ class ThemeManager(QObject):
             except Exception as exc:
                 logger.debug(f"Audio playback skipped: {exc}")
 
-        threading.Thread(target=_play_worker, args=(str(wav_path),), daemon=True).start()
+        threading.Thread(target=_play_worker, args=(str(playback_path),), daemon=True).start()
 
 
 # Global singleton theme manager

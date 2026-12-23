@@ -9,13 +9,14 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QPushButton,
     QScrollArea,
+    QSlider,
     QSpinBox,
     QVBoxLayout,
     QWidget,
 )
 from core.notification import notification_manager
 from core.ui.settings.config_store import get_os_username
-from core.ui.widgets import ModernToggleSwitch
+from core.ui.widgets.controls import ModernToggleSwitch
 
 
 def _create_section_card(title: str) -> tuple[QFrame, QVBoxLayout]:
@@ -151,6 +152,7 @@ def build_general_tab(dlg: Any) -> QWidget:
             message=body_msg,
             level="notify",
             style_override=selected_style,
+            sound_volume_override=int(dlg.slider_notif_volume.value()),
         )
 
     btn_test_notif.clicked.connect(_fire_test_notification)
@@ -162,6 +164,26 @@ def build_general_tab(dlg: Any) -> QWidget:
         "Enable Theme Audio Cues (notify.wav, warning.wav, error.wav)"
     )
     notif_lay.addWidget(dlg.toggle_notif_sound)
+
+    vol_row: QHBoxLayout = QHBoxLayout()
+    vol_row.setSpacing(10)
+    vol_row.addWidget(QLabel("Sound Volume:"))
+    dlg.slider_notif_volume = QSlider(Qt.Orientation.Horizontal)
+    dlg.slider_notif_volume.setRange(0, 100)
+    dlg.slider_notif_volume.setSingleStep(5)
+    dlg.slider_notif_volume.setPageStep(10)
+    dlg.slider_notif_volume.setValue(80)
+    dlg.slider_notif_volume.setToolTip("Adjust playback volume for Ethorax notification and UI sound cues (0% = muted).")
+    vol_row.addWidget(dlg.slider_notif_volume, 1)
+
+    dlg.lbl_notif_volume = QLabel("80%")
+    dlg.lbl_notif_volume.setMinimumWidth(42)
+    dlg.lbl_notif_volume.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+    dlg.slider_notif_volume.valueChanged.connect(
+        lambda val: dlg.lbl_notif_volume.setText(f"{int(val)}%")
+    )
+    vol_row.addWidget(dlg.lbl_notif_volume)
+    notif_lay.addLayout(vol_row)
     layout.addWidget(notif_card)
 
     # Section 4: Startup, Behavior & Diagnostics

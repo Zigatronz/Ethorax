@@ -116,13 +116,19 @@ if "%SKIP_PIP%"=="0" (
 
     if exist "extensions" (
         for /d %%D in (extensions\*) do (
-            if exist "%%D\requirements.txt" (
-                echo       Installing extension dependencies: %%D\requirements.txt
-                "%VENV_PY%" -m pip install -r "%%D\requirements.txt"
-                if errorlevel 1 (
-                    echo [WARN] Failed installing %%D\requirements.txt with exit code !ERRORLEVEL!.
-                    echo        Check the pip output above for details.
-                    set "ALL_OK=0"
+            if exist "%%D\extension.json" (
+                if exist "%%D\requirements.txt" (
+                    echo       Installing extension dependencies: %%D\requirements.txt
+                    "%VENV_PY%" -m pip install -r "%%D\requirements.txt"
+                    if errorlevel 1 (
+                        echo [WARN] Failed installing %%D\requirements.txt with exit code !ERRORLEVEL!.
+                        echo        Check the pip output above for details.
+                        set "ALL_OK=0"
+                    ) else (
+                        echo       Successfully installed %%D\requirements.txt
+                    )
+                ) else (
+                    echo [WARN] %%D has extension.json but no requirements.txt - skipping pip install.
                 )
             )
         )

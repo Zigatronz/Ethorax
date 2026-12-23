@@ -125,6 +125,14 @@ class AIStepsCard(QFrame):
                 background: transparent;
                 border: none;
             }}
+            QPlainTextEdit#aiStepDetailEdit {{
+                color: {c['text_muted']};
+                font-size: 10px;
+                font-family: monospace;
+                background: transparent;
+                border: none;
+                padding: 0px;
+            }}
             """
         )
 
@@ -171,14 +179,27 @@ class AIStepsCard(QFrame):
         r_layout.addWidget(t_lbl)
 
         if clean_detail:
-            display_detail: str = clean_detail if len(clean_detail) <= 1200 else clean_detail[:1197] + "..."
-            d_lbl: QLabel = QLabel(display_detail)
-            d_lbl.setObjectName("aiStepDetail")
-            d_lbl.setMinimumWidth(0)
-            d_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-            d_lbl.setWordWrap(True)
-            d_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            r_layout.addWidget(d_lbl)
+            if len(clean_detail) <= 1800 and clean_detail.count("\n") <= 28:
+                d_lbl: QLabel = QLabel(clean_detail)
+                d_lbl.setObjectName("aiStepDetail")
+                d_lbl.setMinimumWidth(0)
+                d_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+                d_lbl.setWordWrap(True)
+                d_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+                r_layout.addWidget(d_lbl)
+            else:
+                from PySide6.QtWidgets import QPlainTextEdit
+
+                d_edit: QPlainTextEdit = QPlainTextEdit(clean_detail)
+                d_edit.setObjectName("aiStepDetailEdit")
+                d_edit.setReadOnly(True)
+                d_edit.setMinimumWidth(0)
+                d_edit.setFixedHeight(260)
+                d_edit.setStyleSheet(
+                    "QPlainTextEdit { background: transparent; color: #94a3b8; border: none; "
+                    "font-family: monospace; font-size: 10px; padding: 0px; }"
+                )
+                r_layout.addWidget(d_edit)
 
         self.steps_layout.addWidget(row_frame)
         self._sync_header()

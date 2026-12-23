@@ -134,18 +134,116 @@ def estimate_messages_tokens(
     return max(1, total_chars // 4)
 
 
+def _shrink_text_middle(text: str, max_chars: int, label: str = "content") -> str:
+    # Compresses verbose text cleanly while preserving start and end context
+    clean: str = str(text or "").strip()
+    if len(clean) <= max_chars:
+        return clean
+    head_len: int = max(80, int(max_chars * 0.65))
+    tail_len: int = max(40, max_chars - head_len - 40)
+    omitted: int = max(0, len(clean) - head_len - tail_len)
+    return f"{clean[:head_len].rstrip()}\n...[Compressed {omitted} {label} chars]...\n{clean[-tail_len:].lstrip()}"
+
+
 def trim_messages_to_context_budget(
     messages: List[Dict[str, Any]],
     tools: Optional[List[Dict[str, Any]]],
     max_ctx: int,
 ) -> Tuple[List[Dict[str, Any]], int]:
-    # Drops oldest non-system turns when estimated prompt tokens exceed 90% of hardware-safe num_ctx
+    # Automatically compresses older/verbose messages first, then summarizes earlier turns, and trims only as last resort
     budget: int = max(1024, int(max_ctx * 0.90))
-    working: List[Dict[str, Any]] = list(messages or [])
+    working: List[Dict[str, Any]] = [dict(m) for m in (messages or [])]
     est: int = estimate_messages_tokens(working, tools)
     if est <= budget or len(working) <= 2:
         return working, est
 
+    compressed_any: bool = False
+    # Pass 1: Compress oversized older tool outputs and verbose assistant replies while preserving the latest 2 turns
+    protected_tail_start: int = max(1, len(working) - 2)
+    for idx in range(len(working)):
+        if idx >= protected_tail_start:
+            continue
+        role: str = str(working[idx].get("role", "")).strip().lower()
+        if role == "system":
+            continue
+        raw_content: str = str(working[idx].get("content", ""))
+        if role == "tool" and len(raw_content) > 480:
+            working[idx]["content"] = _shrink_text_middle(raw_content, 420, label="tool output")
+            compressed_any = True
+        elif role == "assistant" and len(raw_content) > 900:
+            working[idx]["content"] = _shrink_text_middle(raw_content, 600, label="assistant")
+            compressed_any = True
+
+    est = estimate_messages_tokens(working, tools)
+    if est <= budget:
+        if compressed_any:
+            logger.info(
+                f"[Token Optimizer] Compressed older tool/assistant messages to fit budget (est={est} / max_ctx={max_ctx})."
+            )
+        return working, est
+
+    # Pass 2: Condense older middle turns into a structured digest block inside index 0 or right after system
+    start_idx: int = 1 if (working and str(working[0].get("role", "")).lower() == "system") else 0
+    keep_tail_count: int = min(4, max(2, len(working) - start_idx))
+    split_end: int = len(working) - keep_tail_count
+    if split_end > start_idx:
+        digest_lines: List[str] = []
+        for msg in working[start_idx:split_end]:
+            m_role: str = str(msg.get("role", "user")).strip().lower()
+            m_text: str = re.sub(r"\s+", " ", str(msg.get("content", "")).strip())
+            if not m_text:
+                continue
+            if m_role == "user":
+                digest_lines.append(f"- User: {m_text[:180]}")
+            elif m_role == "assistant":
+                digest_lines.append(f"- Assistant: {m_text[:200]}")
+            elif m_role == "tool":
+                t_name: str = str(msg.get("name", "tool")).strip()
+                digest_lines.append(f"- Tool({t_name}): {m_text[:120]}")
+
+        summarized_count: int = split_end - start_idx
+        remaining_head: List[Dict[str, Any]] = working[:start_idx]
+        remaining_tail: List[Dict[str, Any]] = working[split_end:]
+
+        if digest_lines:
+            max_digest_lines: int = min(len(digest_lines), 18)
+            compact_digest: str = (
+                "<compressed_conversation_summary>\n"
+                + "\n".join(digest_lines[-max_digest_lines:])
+                + "\n</compressed_conversation_summary>"
+            )
+            if remaining_head and str(remaining_head[0].get("role", "")).lower() == "system":
+                existing_sys: str = str(remaining_head[0].get("content", ""))
+                if "<compressed_conversation_summary>" in existing_sys:
+                    existing_sys = re.sub(
+                        r"<compressed_conversation_summary>[\s\S]*?</compressed_conversation_summary>",
+                        "",
+                        existing_sys,
+                    ).strip()
+                remaining_head[0]["content"] = f"{existing_sys}\n\n{compact_digest}".strip()
+            else:
+                remaining_head.insert(0, {"role": "system", "content": compact_digest})
+
+        working = remaining_head + remaining_tail
+        est = estimate_messages_tokens(working, tools)
+        logger.info(
+            f"[Token Optimizer] Compressed {summarized_count} earlier message(s) into compact digest "
+            f"(est={est} / max_ctx={max_ctx})."
+        )
+        if est <= budget:
+            return working, est
+
+    # Pass 3: Shrink tail non-final messages or trim oldest non-system entries as a last resort
+    for idx in range(len(working) - 1):
+        role = str(working[idx].get("role", "")).strip().lower()
+        if role == "system":
+            continue
+        raw_content = str(working[idx].get("content", ""))
+        if len(raw_content) > 500:
+            working[idx]["content"] = _shrink_text_middle(raw_content, 450, label="context")
+            compressed_any = True
+
+    est = estimate_messages_tokens(working, tools)
     trimmed_count: int = 0
     while est > budget and len(working) > 2:
         drop_idx: int = 1 if str(working[0].get("role", "")).lower() == "system" else 0
@@ -157,7 +255,7 @@ def trim_messages_to_context_budget(
 
     if trimmed_count > 0:
         logger.info(
-            f"[VRAM Guard] Trimmed {trimmed_count} oldest message(s) to fit context budget "
+            f"[VRAM Guard] Trimmed {trimmed_count} message(s) after compression to fit context budget "
             f"(est={est} / max_ctx={max_ctx})."
         )
     return working, est
@@ -169,6 +267,7 @@ DEFAULT_SYSTEM_BASE_PROMPT: str = (
     "Never confuse your own assistant name (Ethorax) with the user's name. "
     "Provide concise, direct answers formatted in clean standard Markdown "
     "(headings, bullet lists, tables, bold text, inline code, and fenced code blocks where helpful), "
+    "use mermaid code blocks whenever diagrams or charts are needed, "
     "and use provided tools only when appropriate."
 )
 
@@ -367,7 +466,7 @@ class OllamaKeepAliveWorker(QThread):
                 headers={"Content-Type": "application/json"},
                 method="POST",
             )
-            with urllib.request.urlopen(req, timeout=8.0) as resp:
+            with urllib.request.urlopen(req, timeout=60.0) as resp:
                 resp.read()
                 logger.info(
                     f"Model '{self.model_name}' successfully pre-warmed and kept alive in VRAM for {self.keep_alive}."

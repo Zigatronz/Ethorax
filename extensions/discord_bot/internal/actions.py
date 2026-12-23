@@ -7,7 +7,7 @@ from extensions.discord_bot.internal.config import load_bot_config, save_bot_con
 from extensions.discord_bot.internal.utils import split_discord_message
 
 
-class DiscordActionsMixin:
+class DiscordActionsMixin():
     # Synchronous thread-safe wrappers for Discord Bot read/write/RBAC tool calls
 
     def send_message_sync(

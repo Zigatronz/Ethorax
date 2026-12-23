@@ -15,7 +15,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 from PySide6.QtCore import QObject, QThread, Signal
 
 from core.logger import logger
-from core.settings import load_settings, save_settings, settings_notifier
+from core.ui.settings.config_store import load_settings, save_settings, settings_notifier
 
 
 # Common SearXNG HTTP ports scanned in order (localhost first, then LAN)
@@ -164,7 +164,7 @@ def _collect_mesh_peer_ip_map() -> Dict[str, str]:
     # Maps IP addresses of known paired/discovered Ethorax Mesh peers to their display names
     peer_map: Dict[str, str] = {}
     try:
-        from core.mesh import mesh_manager
+        from core.mesh.manager import mesh_manager
 
         for peer in mesh_manager.get_paired_peers():
             ip_val: str = str(peer.get("ip", "")).strip()

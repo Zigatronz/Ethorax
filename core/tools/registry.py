@@ -4,7 +4,7 @@ import json
 import re
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
-from core.extension_manager import extension_manager
+from core.extensions_core.loader import extension_manager
 from core.logger import logger
 from core.notification import theme_manager
 from core.ui.settings.config_store import CONSTANTS_PATH
@@ -465,6 +465,11 @@ class ToolRegistry:
                 continue
             if allowed_names is not None and name not in allowed_names:
                 continue
+            # Attachment-gated tools must never trigger unless the matching attachment is actually present
+            if name == "analyze_image" and not has_image_attachment:
+                continue
+            if name == "read_pdf" and not has_pdf_attachment:
+                continue
 
             score: int = 0
             name_lower: str = name.lower()
@@ -563,6 +568,11 @@ class ToolRegistry:
             name: str = str(func_obj.get("name", "")).strip()
             if not name or (allowed_names is not None and name not in allowed_names):
                 continue
+            # Attachment-gated tools must never trigger without matching attachments
+            if name == "analyze_image" and not has_image_attachment:
+                continue
+            if name == "read_pdf" and not has_pdf_attachment:
+                continue
 
             group_id: str = str(raw_tool.get("group", "")).strip() or f"core:{name}"
             ignore_ext_word: bool = is_file_ext_context and group_id in ("extensions", "workspace_folders")
@@ -651,12 +661,18 @@ class ToolRegistry:
             "expanded_tools": expanded,
         }
 
-    def get_all_grouped_summaries(self) -> List[Dict[str, Any]]:
+    def get_all_grouped_summaries(
+        self,
+        exclude_tools: Optional[Set[str]] = None,
+    ) -> List[Dict[str, Any]]:
         # Returns compact summaries for ALL available LLM tool groups (used by Tier-1 SLM group classifier)
+        blocked: Set[str] = set(exclude_tools or ())
         all_names: List[str] = [
             str(t.get("function", {}).get("name", "")).strip()
             for t in self.get_all_tool_metadata()
-            if self._is_raw_llm_tool(t) and str(t.get("function", {}).get("name", "")).strip()
+            if self._is_raw_llm_tool(t)
+            and str(t.get("function", {}).get("name", "")).strip()
+            and str(t.get("function", {}).get("name", "")).strip() not in blocked
         ]
         return self.get_grouped_tool_summaries(all_names)
 

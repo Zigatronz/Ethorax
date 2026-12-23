@@ -2,7 +2,7 @@ from __future__ import annotations
 from datetime import datetime
 import socket
 from typing import Any, Dict, List, Optional, Union
-from PySide6.QtCore import Qt, Signal, QUrl
+from PySide6.QtCore import QTimer, Qt, Signal, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QComboBox,
@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
 )
 from core.logger import logger, refresh_logger_level
 from core.notification import (
-    center_widget_on_cursor_screen,
+    get_cursor_screen,
     load_ethorax_icon,
     notification_manager,
 )
@@ -48,7 +48,7 @@ from core.ui.settings.tab_models import build_models_tab
 from core.ui.settings.tab_prompt_overlay import build_prompt_overlay_tab
 from core.ui.settings.tab_tasks import build_tasks_tab
 from core.ui.settings.tab_theme import build_theme_tab
-from core.ui.widgets import ModernToggleSwitch, clear_layout, style_combobox_popup
+from core.ui.widgets.controls import ModernToggleSwitch, clear_layout, style_combobox_popup
 
 
 class SettingsDialog(SettingsDialogControllerMixin, QDialog):
@@ -81,13 +81,20 @@ class SettingsDialog(SettingsDialogControllerMixin, QDialog):
             | Qt.WindowType.WindowCloseButtonHint
         )
         self.setWindowModality(Qt.WindowModality.NonModal)
-        self._has_centered_once: bool = False
+        self._has_restored_geometry_once: bool = False
+        self._is_restoring_geometry: bool = False
+
+        # Debounces Settings window geometry persistence.
+        self._geom_save_timer: QTimer = QTimer(self)
+        self._geom_save_timer.setSingleShot(True)
+        self._geom_save_timer.setInterval(250)
+        self._geom_save_timer.timeout.connect(self._persist_window_geometry)
 
         self.ext_toggles: Dict[str, ModernToggleSwitch] = {}
         self._selected_ext_id: Optional[str] = None
         self._models_fetch_worker: Optional[Any] = None
         self._mesh_ping_workers: List[Any] = []
-        self._memory_sort_col: int = 2
+        self._memory_sort_col: int = 3
         self._memory_sort_desc: bool = True
         self._searxng_status_state: str = "muted"
 
@@ -135,10 +142,101 @@ class SettingsDialog(SettingsDialogControllerMixin, QDialog):
 
     def showEvent(self, event: Any) -> None:
         super().showEvent(event)
-        if not self._has_centered_once:
-            self._has_centered_once = True
+        if not self._has_restored_geometry_once:
+            self._has_restored_geometry_once = True
             theme_manager.play_sound("ui_pop")
-            center_widget_on_cursor_screen(self)
+            self._restore_window_geometry()
+
+    def _restore_window_geometry(self) -> None:
+        # Restores saved Settings size and offset onto the monitor containing the cursor.
+        settings: Dict[str, Any] = load_settings()
+        saved_w: int = int(settings.get("settings_win_width", 960) or 960)
+        saved_h: int = int(settings.get("settings_win_height", 660) or 660)
+        saved_dx: int = int(settings.get("settings_win_offset_x", -1))
+        saved_dy: int = int(settings.get("settings_win_offset_y", -1))
+
+        screen = get_cursor_screen()
+        self._is_restoring_geometry = True
+        try:
+            if screen is not None:
+                avail = screen.availableGeometry()
+                target_w: int = min(
+                    max(self.minimumWidth(), saved_w),
+                    max(self.minimumWidth(), avail.width()),
+                )
+                target_h: int = min(
+                    max(self.minimumHeight(), saved_h),
+                    max(self.minimumHeight(), avail.height()),
+                )
+
+                if saved_dx >= 0 and saved_dy >= 0:
+                    max_dx: int = max(0, avail.width() - target_w)
+                    max_dy: int = max(0, avail.height() - target_h)
+                    target_x: int = avail.x() + min(saved_dx, max_dx)
+                    target_y: int = avail.y() + min(saved_dy, max_dy)
+                else:
+                    target_x = avail.x() + max(0, (avail.width() - target_w) // 2)
+                    target_y = avail.y() + max(0, (avail.height() - target_h) // 2)
+
+                self.resize(target_w, target_h)
+                self.move(target_x, target_y)
+            else:
+                self.resize(
+                    max(self.minimumWidth(), saved_w),
+                    max(self.minimumHeight(), saved_h),
+                )
+        finally:
+            self._is_restoring_geometry = False
+
+    def _persist_window_geometry(self) -> None:
+        # Saves Settings size and screen-relative offset without tying it to a monitor.
+        if self._is_restoring_geometry:
+            return
+        if self.isMinimized() or self.isMaximized():
+            return
+
+        width: int = max(self.minimumWidth(), int(self.width()))
+        height: int = max(self.minimumHeight(), int(self.height()))
+
+        screen = self.screen() or get_cursor_screen()
+        offset_x: int = -1
+        offset_y: int = -1
+        if screen is not None:
+            avail = screen.availableGeometry()
+            pos = self.pos()
+            offset_x = max(0, int(pos.x() - avail.x()))
+            offset_y = max(0, int(pos.y() - avail.y()))
+
+        settings: Dict[str, Any] = load_settings()
+        if (
+            int(settings.get("settings_win_width", 0)) == width
+            and int(settings.get("settings_win_height", 0)) == height
+            and int(settings.get("settings_win_offset_x", -1)) == offset_x
+            and int(settings.get("settings_win_offset_y", -1)) == offset_y
+        ):
+            return
+
+        settings["settings_win_width"] = width
+        settings["settings_win_height"] = height
+        settings["settings_win_offset_x"] = offset_x
+        settings["settings_win_offset_y"] = offset_y
+        save_settings(settings)
+
+    def moveEvent(self, event: Any) -> None:
+        super().moveEvent(event)
+        if self.isVisible() and not self._is_restoring_geometry:
+            self._geom_save_timer.start()
+
+    def resizeEvent(self, event: Any) -> None:
+        super().resizeEvent(event)
+        if self.isVisible() and not self._is_restoring_geometry:
+            self._geom_save_timer.start()
+
+    def hideEvent(self, event: Any) -> None:
+        self._geom_save_timer.stop()
+        self._persist_window_geometry()
+        super().hideEvent(event)
+
 
     def _set_searxng_status(self, text: str, state: str = "muted") -> None:
         self._searxng_status_state = state
@@ -176,6 +274,7 @@ class SettingsDialog(SettingsDialogControllerMixin, QDialog):
             "combo_slm_model",
             "combo_tool_filter_model",
             "combo_vlm_model",
+            "combo_thinking_effort",
             "combo_dr_model_mode",
             "combo_ext_cat_assign",
         ):
@@ -184,6 +283,11 @@ class SettingsDialog(SettingsDialogControllerMixin, QDialog):
                 style_combobox_popup(combo)
         for sw in self.findChildren(ModernToggleSwitch):
             sw.update()
+            
+        from core.ui.widgets.controls import ThreeWayMemoryStatusSwitch
+        for mem_sw in self.findChildren(ThreeWayMemoryStatusSwitch):
+            mem_sw.update()
+            
         if hasattr(self, "theme_manager_tab"):
             self.theme_manager_tab.refresh_themes(rescan=False)
 
@@ -269,6 +373,9 @@ class SettingsDialog(SettingsDialogControllerMixin, QDialog):
         self.toggle_start_with_os.setChecked(bool(settings.get("start_with_os", False)))
         self.toggle_new_chat.setChecked(bool(settings.get("new_chat_on_open", False)))
         self.toggle_notif_sound.setChecked(bool(settings.get("notification_sound_enabled", True)))
+        vol_pct: int = max(0, min(100, int(settings.get("notification_sound_volume", 80))))
+        self.slider_notif_volume.setValue(vol_pct)
+        self.lbl_notif_volume.setText(f"{vol_pct}%")
 
         self.edit_host.setText(str(settings.get("ollama_host", "127.0.0.1")))
         self.spin_port.setValue(int(settings.get("ollama_port", 11434)))
@@ -298,6 +405,14 @@ class SettingsDialog(SettingsDialogControllerMixin, QDialog):
         self.spin_debounce.setValue(int(settings.get("slm_debounce_ms", 150)))
         self.spin_tool_prune_interval.setValue(int(settings.get("tool_prune_interval", 3)))
         self.spin_react_max_steps.setValue(int(settings.get("react_max_steps", 6)))
+        eff_val: str = str(settings.get("thinking_effort_default", "low")).strip().lower()
+        eff_idx: int = self.combo_thinking_effort.findData(eff_val)
+        self.combo_thinking_effort.setCurrentIndex(eff_idx if eff_idx >= 0 else 1)
+        self.spin_thinking_num_ctx.setValue(int(settings.get("thinking_num_ctx", 4096)))
+        self.spin_thinking_searxng_queries.setValue(int(settings.get("thinking_searxng_max_queries", 3)))
+        self.spin_thinking_high_iters.setValue(int(settings.get("thinking_high_max_iterations", 4)))
+        self.spin_thinking_xhigh_loops.setValue(int(settings.get("thinking_xhigh_max_search_loops", 4)))
+        self.spin_thinking_xhigh_cycles.setValue(int(settings.get("thinking_xhigh_max_cycles", 10)))
         self.spin_ql_max.setValue(int(settings.get("prompt_overlay_max_suggestions", 5)))
         self.spin_splash_duration.setValue(int(settings.get("startup_splash_duration_ms", 1000)))
 
@@ -350,6 +465,7 @@ class SettingsDialog(SettingsDialogControllerMixin, QDialog):
         current["notification_style"] = str(self.combo_notif_style.currentData() or "ethorax")
         current["new_chat_on_open"] = self.toggle_new_chat.isChecked()
         current["notification_sound_enabled"] = self.toggle_notif_sound.isChecked()
+        current["notification_sound_volume"] = int(self.slider_notif_volume.value())
         current["startup_splash_duration_ms"] = self.spin_splash_duration.value()
 
         current["ollama_host"] = self.edit_host.text().strip() or "127.0.0.1"
@@ -361,6 +477,12 @@ class SettingsDialog(SettingsDialogControllerMixin, QDialog):
         current["slm_debounce_ms"] = self.spin_debounce.value()
         current["tool_prune_interval"] = self.spin_tool_prune_interval.value()
         current["react_max_steps"] = self.spin_react_max_steps.value()
+        current["thinking_effort_default"] = str(self.combo_thinking_effort.currentData() or "low")
+        current["thinking_num_ctx"] = int(self.spin_thinking_num_ctx.value())
+        current["thinking_searxng_max_queries"] = int(self.spin_thinking_searxng_queries.value())
+        current["thinking_high_max_iterations"] = int(self.spin_thinking_high_iters.value())
+        current["thinking_xhigh_max_search_loops"] = int(self.spin_thinking_xhigh_loops.value())
+        current["thinking_xhigh_max_cycles"] = int(self.spin_thinking_xhigh_cycles.value())
         current["prompt_overlay_max_suggestions"] = self.spin_ql_max.value()
 
         searx_enabled: bool = self.toggle_searxng_enabled.isChecked()
@@ -402,7 +524,7 @@ class SettingsDialog(SettingsDialogControllerMixin, QDialog):
         except Exception as exc:
             logger.warning(f"Failed to sync SearXNG settings: {exc}")
 
-        from core.mesh import mesh_manager
+        from core.mesh.manager import mesh_manager
 
         mesh_manager.invalidate_identity_cache()
         if current["mesh_enabled"] and not mesh_manager.is_running():

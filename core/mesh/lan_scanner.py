@@ -3,16 +3,16 @@ import ipaddress
 import socket
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set, cast
 from core.logger import logger
 
 
 # Allowed private RFC1918 LAN and CGNAT/Tailscale IPv4 networks
 ALLOWED_LAN_NETWORKS: List[ipaddress.IPv4Network] = [
-    ipaddress.ip_network("10.0.0.0/8"),
-    ipaddress.ip_network("172.16.0.0/12"),
-    ipaddress.ip_network("192.168.0.0/16"),
-    ipaddress.ip_network("100.64.0.0/10"),
+    ipaddress.IPv4Network("10.0.0.0/8"),
+    ipaddress.IPv4Network("172.16.0.0/12"),
+    ipaddress.IPv4Network("192.168.0.0/16"),
+    ipaddress.IPv4Network("100.64.0.0/10"),
 ]
 
 # Backward-compatible alias used by Mesh discovery modules
@@ -165,7 +165,7 @@ def scan_active_lan_peers(
             ordered_targets,
             count=max(1, int(icmp_count)),
             interval=0.1,
-            timeout=float(icmp_timeout),
+            timeout=cast(int, icmp_timeout),
             concurrent_tasks=64,
             privileged=False,
         )

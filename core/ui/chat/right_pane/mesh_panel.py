@@ -9,7 +9,8 @@ from PySide6.QtWidgets import (
     QPushButton,
     QVBoxLayout,
 )
-from core.mesh import MeshRpcWorker, mesh_manager
+from core.mesh.manager import mesh_manager
+from core.mesh.workers import MeshRpcWorker
 from core.notification import notification_manager
 from core.searxng import searxng_manager
 from core.settings import (
@@ -17,10 +18,10 @@ from core.settings import (
     get_configured_tool_filter_model,
 )
 from core.theme import color_with_alpha, get_colors
-from core.ui.widgets import style_combobox_popup
+from core.ui.widgets.controls import style_combobox_popup
 
 
-class RightPaneMeshMixin:
+class RightPaneMeshMixin():
     # Right Pane Mesh machine selector card and remote peer state synchronization
 
     def _build_mesh_control_card(self) -> QFrame:
@@ -232,6 +233,8 @@ class RightPaneMeshMixin:
             self._target_machine_id = "local"
             self._target_machine_name = mesh_manager.get_node_identity()[1]
             self._remote_state = None
+            self._workspace_mode = False
+            self._workspace_dir = ""
             self.combo_main_model.setEnabled(True)
             self._memory_candidates = []
             self._update_machine_status_label()
@@ -246,6 +249,7 @@ class RightPaneMeshMixin:
             str(matched_peer["display_name"]) if matched_peer else selected_id[:8]
         )
         self._clear_pending_attachments()
+        self._set_workspace_mode(False)
         self._set_deep_research_mode(False)
         self._set_web_search_mode(False, persist=False)
         self.combo_main_model.setEnabled(False)

@@ -1,5 +1,4 @@
 from __future__ import annotations
-from typing import Any
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QHBoxLayout,
@@ -11,7 +10,6 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-
 
 def build_memory_tab(dlg: Any) -> QWidget:
     # Builds the Long-Term Memory Engine management tab with ranked search and async optimization
@@ -31,7 +29,7 @@ def build_memory_tab(dlg: Any) -> QWidget:
     btn_add_mem.clicked.connect(dlg._on_add_memory)
     top_row.addWidget(btn_add_mem)
 
-    dlg.btn_opt_mem = QPushButton("Optimize && Deduplicate Now")
+    dlg.btn_opt_mem = QPushButton("Optimize")
     dlg.btn_opt_mem.setObjectName("secondaryBtn")
     dlg.btn_opt_mem.clicked.connect(dlg._on_optimize_memories)
     top_row.addWidget(dlg.btn_opt_mem)
@@ -41,20 +39,21 @@ def build_memory_tab(dlg: Any) -> QWidget:
     dlg.lbl_memory_stats.setObjectName("hintLabel")
     layout.addWidget(dlg.lbl_memory_stats)
 
-    dlg.memory_table = QTableWidget(0, 4)
+    dlg.memory_table = QTableWidget(0, 5)
     dlg.memory_table.setObjectName("settingsDataTable")
     dlg.memory_table.setHorizontalHeaderLabels(
-        ["Summary (Tier-1 Index)", "Tags", "Last Access", "Access Count"]
+        ["Status", "Summary", "Tags", "Last Access", "Access Count"]
     )
     dlg.memory_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
     dlg.memory_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
     dlg.memory_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
     dlg.memory_table.verticalHeader().setVisible(False)
     mem_header = dlg.memory_table.horizontalHeader()
-    mem_header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-    mem_header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+    mem_header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+    mem_header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
     mem_header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
     mem_header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+    mem_header.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
     mem_header.setSectionsClickable(True)
     mem_header.setSortIndicatorShown(True)
     mem_header.sectionClicked.connect(dlg._on_memory_header_clicked)

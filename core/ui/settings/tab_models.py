@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from core.ui.widgets import ModernToggleSwitch
+from core.ui.widgets.controls import ModernToggleSwitch
 
 
 def _create_section_card(title: str) -> Tuple[QFrame, QVBoxLayout]:
@@ -190,12 +190,90 @@ def build_models_tab(dlg: Any) -> QWidget:
     pipeline_lay.addLayout(pipe_row)
 
     pipe_hint: QLabel = QLabel(
-        "Controls live tool/memory preview debounce, periodic SLM pruning of idle tool groups, and max tool iterations per turn."
+        "Controls live tool/memory debounce, periodic SLM pruning of idle tool groups, max ReAct steps, and always-active hidden tools."
     )
     pipe_hint.setObjectName("hintLabel")
     pipe_hint.setWordWrap(True)
     pipeline_lay.addWidget(pipe_hint)
     layout.addWidget(pipeline_card)
+
+    # Section 3B: Thinking Effort & Multi-Cycle Reasoning (8 GB VRAM Safe)
+    think_card, think_lay = _create_section_card("Thinking Effort & Multi-Cycle Reasoning")
+    think_desc: QLabel = QLabel(
+        "Configure default thinking effort (right-click the Chat Run button to switch) and stateful cycle caps for 8 GB VRAM models."
+    )
+    think_desc.setObjectName("hintLabel")
+    think_desc.setWordWrap(True)
+    think_lay.addWidget(think_desc)
+
+    t_row1: QHBoxLayout = QHBoxLayout()
+    t_row1.setSpacing(12)
+
+    t_def_col: QVBoxLayout = QVBoxLayout()
+    t_def_col.setSpacing(4)
+    t_def_col.addWidget(QLabel("Default Effort Tier:"))
+    dlg.combo_thinking_effort = QComboBox()
+    dlg.combo_thinking_effort.addItem("Off (1 cycle, think=False)", "off")
+    dlg.combo_thinking_effort.addItem("Low (1 cycle, think=True)", "low")
+    dlg.combo_thinking_effort.addItem("Medium (2-3 cycles: Search + Ground)", "medium")
+    dlg.combo_thinking_effort.addItem("High (4-6 cycles: Plan + Deep Research)", "high")
+    dlg.combo_thinking_effort.addItem("XHigh (6-10 cycles: Stress-Test + Critic)", "xhigh")
+    t_def_col.addWidget(dlg.combo_thinking_effort)
+    t_row1.addLayout(t_def_col, 2)
+
+    t_ctx_col: QVBoxLayout = QVBoxLayout()
+    t_ctx_col.setSpacing(4)
+    t_ctx_col.addWidget(QLabel("Cycle Context Cap (num_ctx):"))
+    dlg.spin_thinking_num_ctx = QSpinBox()
+    dlg.spin_thinking_num_ctx.setRange(2048, 32768)
+    dlg.spin_thinking_num_ctx.setSingleStep(1024)
+    dlg.spin_thinking_num_ctx.setValue(4096)
+    dlg.spin_thinking_num_ctx.setToolTip("Hard context window cap per reasoning cycle (4096 keeps KV cache comfortably inside 8 GB VRAM).")
+    t_ctx_col.addWidget(dlg.spin_thinking_num_ctx)
+    t_row1.addLayout(t_ctx_col, 1)
+    think_lay.addLayout(t_row1)
+
+    t_row2: QHBoxLayout = QHBoxLayout()
+    t_row2.setSpacing(12)
+
+    t_med_col: QVBoxLayout = QVBoxLayout()
+    t_med_col.setSpacing(4)
+    t_med_col.addWidget(QLabel("Medium Queries (1–6):"))
+    dlg.spin_thinking_searxng_queries = QSpinBox()
+    dlg.spin_thinking_searxng_queries.setRange(1, 6)
+    dlg.spin_thinking_searxng_queries.setValue(3)
+    t_med_col.addWidget(dlg.spin_thinking_searxng_queries)
+    t_row2.addLayout(t_med_col, 1)
+
+    t_high_col: QVBoxLayout = QVBoxLayout()
+    t_high_col.setSpacing(4)
+    t_high_col.addWidget(QLabel("High Max Research Loops (1–8):"))
+    dlg.spin_thinking_high_iters = QSpinBox()
+    dlg.spin_thinking_high_iters.setRange(1, 8)
+    dlg.spin_thinking_high_iters.setValue(4)
+    t_high_col.addWidget(dlg.spin_thinking_high_iters)
+    t_row2.addLayout(t_high_col, 1)
+
+    t_xloop_col: QVBoxLayout = QVBoxLayout()
+    t_xloop_col.setSpacing(4)
+    t_xloop_col.addWidget(QLabel("XHigh Max Research Loops (1–8):"))
+    dlg.spin_thinking_xhigh_loops = QSpinBox()
+    dlg.spin_thinking_xhigh_loops.setRange(1, 8)
+    dlg.spin_thinking_xhigh_loops.setValue(4)
+    t_xloop_col.addWidget(dlg.spin_thinking_xhigh_loops)
+    t_row2.addLayout(t_xloop_col, 1)
+
+    t_xcyc_col: QVBoxLayout = QVBoxLayout()
+    t_xcyc_col.setSpacing(4)
+    t_xcyc_col.addWidget(QLabel("XHigh Hard Cycle Cap (4–15):"))
+    dlg.spin_thinking_xhigh_cycles = QSpinBox()
+    dlg.spin_thinking_xhigh_cycles.setRange(4, 15)
+    dlg.spin_thinking_xhigh_cycles.setValue(10)
+    t_xcyc_col.addWidget(dlg.spin_thinking_xhigh_cycles)
+    t_row2.addLayout(t_xcyc_col, 1)
+
+    think_lay.addLayout(t_row2)
+    layout.addWidget(think_card)
 
     # Section 4: SearXNG Online Search & Deep Research
     searx_frame: QFrame = QFrame()

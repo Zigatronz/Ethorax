@@ -178,7 +178,7 @@ def _atomic_write_json(target_path: Path, payload: Dict[str, Any]) -> None:
 def _ollama_slm_json_call(
     system_prompt: str,
     user_prompt: str,
-    timeout_sec: int = 35,
+    timeout_sec: int = 15,
     temperature: float = 0.05,
 ) -> Tuple[bool, str]:
     # Calls the configured local Ollama SLM endpoint without streaming for low-token routing/consolidation
@@ -198,6 +198,7 @@ def _ollama_slm_json_call(
         "options": {
             "temperature": temperature,
             "num_ctx": 4096,
+            "num_predict": 512,
         },
     }
     req = urllib.request.Request(

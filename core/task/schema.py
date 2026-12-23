@@ -108,7 +108,11 @@ def compute_next_run(
         return ref + timedelta(seconds=interval_sec)
 
     if sched_type == "calendar":
-        cal: Dict[str, Any] = sched.get("calendar") if isinstance(sched.get("calendar"), dict) else {}
+        cal_raw: Any = sched.get("calendar")
+        cal: Dict[str, Any] = (
+            cal_raw if isinstance(cal_raw, dict) else {}
+        )
+
         freq: str = str(cal.get("frequency", "daily")).strip().lower()
         hour, minute = _parse_hhmm(str(cal.get("time", "09:00")))
         min_target: datetime = ref + timedelta(seconds=1) if after_fire else ref
@@ -170,7 +174,8 @@ def describe_schedule(schedule: Dict[str, Any]) -> str:
             return f"Every {mins}m"
         return f"Every {sec}s"
     if sched_type == "calendar":
-        cal: Dict[str, Any] = sched.get("calendar") if isinstance(sched.get("calendar"), dict) else {}
+        cal_raw: Any = sched.get("calendar")
+        cal: Dict[str, Any] = cal_raw if isinstance(cal_raw, dict) else {}
         freq: str = str(cal.get("frequency", "daily")).strip().lower()
         t_str: str = str(cal.get("time", "09:00"))
         if freq == "daily":
@@ -188,7 +193,10 @@ def describe_schedule(schedule: Dict[str, Any]) -> str:
             dom = int(cal.get("day_of_month", 1) or 1)
             return f"Annually on {mo:02d}-{dom:02d} at {t_str}"
     if sched_type == "watch":
-        watch_cfg: Dict[str, Any] = sched.get("watch") if isinstance(sched.get("watch"), dict) else {}
+        watch_cfg_raw: Any = sched.get("watch")
+        watch_cfg: Dict[str, Any] = (
+            watch_cfg_raw if isinstance(watch_cfg_raw, dict) else {}
+        )
         w_path: str = str(watch_cfg.get("path", "") or "unset").strip()
         exts: List[str] = list(watch_cfg.get("extensions") or [])
         pat: str = str(watch_cfg.get("pattern", "") or "").strip()
@@ -211,6 +219,41 @@ def describe_schedule(schedule: Dict[str, Any]) -> str:
             mode_tag = ", existing+new+modified"
         rec_tag: str = ", recursive" if watch_cfg.get("recursive") else ""
         return f"Watch {w_path} ({filter_lbl}{mode_tag}{rec_tag})"
+    if sched_type == "process":
+        process_raw: Any = sched.get("process")
+        process_cfg: Dict[str, Any] = (
+            process_raw if isinstance(process_raw, dict) else {}
+        )
+        match_parts: List[str] = []
+
+        process_name: str = str(
+            process_cfg.get("process_name", "") or ""
+        ).strip()
+        exe_contains: str = str(
+            process_cfg.get("exe_contains", "") or ""
+        ).strip()
+        folder_path: str = str(
+            process_cfg.get("folder_path", "") or ""
+        ).strip()
+
+        if process_name:
+            match_parts.append(f"name: {process_name}")
+        if exe_contains:
+            match_parts.append(f"executable contains: {exe_contains}")
+        if folder_path:
+            match_parts.append(f"folder: {folder_path}")
+
+        if not match_parts:
+            match_parts.append("no matching criteria")
+
+        startup_tag: str = (
+            "including existing processes"
+            if process_cfg.get("process_existing")
+            else "new processes only"
+        )
+        return f"Process trigger: {', '.join(match_parts)} ({startup_tag})"
+
+
     return "Custom schedule"
 
 
@@ -231,15 +274,57 @@ def describe_process(process: Optional[Dict[str, Any]]) -> str:
 
 
 def describe_condition(condition: Optional[Dict[str, Any]]) -> str:
-    # Formats guard condition cleanly for table display and tool output
-    if not isinstance(condition, dict) or not str(condition.get("tool_name", "")).strip():
+    # Formats normalized multi-condition data.
+    if not isinstance(condition, dict):
         return "None"
-    tool_name: str = str(condition.get("tool_name", "")).strip()
-    extract_path: str = str(condition.get("extract_path", "") or "").strip()
-    op: str = str(condition.get("operator", "==")).strip()
-    target: str = str(condition.get("target_value", ""))
-    lhs: str = f"{tool_name}.{extract_path}" if extract_path else tool_name
-    return f"{lhs} {op} {target}"
+
+    raw_items: Any = condition.get("items")
+    if not isinstance(raw_items, list):
+        return "None"
+
+    descriptions: List[str] = []
+
+    for item in raw_items:
+        if not isinstance(item, dict) or not item.get("enabled", True):
+            continue
+
+        item_type: str = str(item.get("type", "tool")).strip().lower()
+        op: str = str(item.get("operator", "==")).strip()
+        target: str = str(item.get("target_value", ""))
+
+        if item_type == "tool":
+            tool_name: str = str(item.get("tool_name", "")).strip()
+            extract_path: str = str(
+                item.get("extract_path", "") or ""
+            ).strip()
+            if not tool_name:
+                continue
+            lhs: str = (
+                f"{tool_name}.{extract_path}"
+                if extract_path else tool_name
+            )
+            descriptions.append(f"{lhs} {op} {target}")
+
+        elif item_type == "user_idle":
+            descriptions.append(f"User idle {op} {target}s")
+
+        elif item_type == "process_cpu":
+            descriptions.append(f"Process CPU {op} {target}%")
+
+        elif item_type == "process_no_network":
+            descriptions.append(f"Process has no network for {op} {target}s")
+
+    if not descriptions:
+        return "None"
+
+    if len(descriptions) == 1:
+        return descriptions[0]
+
+    joiner: str = str(condition.get("operator", "AND")).strip().upper()
+    if joiner not in ("AND", "OR"):
+        joiner = "AND"
+
+    return f" {joiner} ".join(descriptions)
 
 
 def extract_value_by_path(raw_value: Any, extract_path: Optional[str]) -> Any:
@@ -414,6 +499,13 @@ def _merge_task_updates(existing: Dict[str, Any], updates: Dict[str, Any]) -> Di
                     base_sched["calendar"] = base_cal
                 elif sk == "watch" and isinstance(sv, dict):
                     base_sched["watch"] = _merge_watch_dict(base_sched.get("watch") or {}, sv)
+                elif sk == "process" and isinstance(sv, dict):
+                    base_process_trigger: Dict[str, Any] = dict(
+                        base_sched.get("process") or {}
+                    )
+                    base_process_trigger.update(sv)
+                    base_sched["process"] = base_process_trigger
+
                 else:
                     base_sched[sk] = sv
         if raw_watch_shorthand is not None:
@@ -422,22 +514,28 @@ def _merge_task_updates(existing: Dict[str, Any], updates: Dict[str, Any]) -> Di
                 base_sched["type"] = "watch"
         merged["schedule"] = base_sched
 
-    # Deep-merge or explicitly clear guard condition
+    # Deep-merge condition metadata; supplied item lists replace the old list.
     if _coerce_bool(patch.get("clear_condition"), default=False):
         merged["condition"] = None
     elif "condition" in patch:
         cond_patch = patch.get("condition")
-        if cond_patch is None or (isinstance(cond_patch, dict) and not cond_patch):
+        if cond_patch is None or (
+            isinstance(cond_patch, dict) and not cond_patch
+        ):
             merged["condition"] = None
         elif isinstance(cond_patch, dict):
-            base_cond: Dict[str, Any] = copy.deepcopy(merged.get("condition") or {})
-            if "tool_args" in cond_patch and isinstance(cond_patch["tool_args"], dict):
-                merged_cargs: Dict[str, Any] = dict(base_cond.get("tool_args") or {})
-                merged_cargs.update(cond_patch["tool_args"])
-                base_cond.update(cond_patch)
-                base_cond["tool_args"] = merged_cargs
-            else:
-                base_cond.update(cond_patch)
+            base_cond: Dict[str, Any] = copy.deepcopy(
+                merged.get("condition") or {}
+            )
+
+            base_cond.update({
+                key: value
+                for key, value in cond_patch.items()
+                if key != "items"
+            })
+            if isinstance(cond_patch.get("items"), list):
+                base_cond["items"] = copy.deepcopy(cond_patch["items"])
+
             merged["condition"] = base_cond
 
     # Deep-merge fire_policy
@@ -468,25 +566,36 @@ def _normalize_task_payload(raw: Dict[str, Any], existing_id: Optional[str] = No
     enabled: bool = _coerce_bool(raw.get("enabled", True), default=True)
     auto_disable: bool = _coerce_bool(raw.get("auto_disable_on_fire", False), default=False)
 
-    raw_sched: Dict[str, Any] = raw.get("schedule") if isinstance(raw.get("schedule"), dict) else {}
+    raw_sched_value: Any = raw.get("schedule")
+    raw_sched: Dict[str, Any] = (
+        raw_sched_value if isinstance(raw_sched_value, dict) else {}
+    )
+
     sched_type: str = str(raw_sched.get("type", "once")).strip().lower()
     if sched_type in _WATCH_SCHEDULE_ALIASES:
         sched_type = "watch"
-    elif sched_type not in ("once", "interval", "calendar", "watch"):
+    elif sched_type not in (
+        "once", "interval", "calendar", "watch", "process"
+    ):
         sched_type = "once"
 
+    raw_cal_value: Any = raw_sched.get("calendar")
     raw_cal: Dict[str, Any] = (
-        raw_sched.get("calendar") if isinstance(raw_sched.get("calendar"), dict) else {}
+        raw_cal_value if isinstance(raw_cal_value, dict) else {}
     )
+
     cal_freq: str = str(raw_cal.get("frequency", "daily")).strip().lower()
     if cal_freq not in ("daily", "weekly", "monthly", "annually"):
         cal_freq = "daily"
 
+    raw_watch_value: Any = raw_sched.get("watch")
+    if not isinstance(raw_watch_value, dict):
+        raw_watch_value = raw.get("watch")
+
     raw_watch: Dict[str, Any] = (
-        raw_sched.get("watch")
-        if isinstance(raw_sched.get("watch"), dict)
-        else (raw.get("watch") if isinstance(raw.get("watch"), dict) else {})
+        raw_watch_value if isinstance(raw_watch_value, dict) else {}
     )
+
     watch_path_raw: str = str(
         raw_watch.get("path")
         or raw_watch.get("folder")
@@ -572,6 +681,33 @@ def _normalize_task_payload(raw: Dict[str, Any], existing_id: Optional[str] = No
     except Exception:
         debounce_ms_val = 600
 
+    raw_process_trigger_value: Any = raw_sched.get("process")
+    raw_process_trigger: Dict[str, Any] = (
+        raw_process_trigger_value
+        if isinstance(raw_process_trigger_value, dict)
+        else {}
+    )
+
+    process_trigger: Dict[str, Any] = {
+        "process_name": str(
+            raw_process_trigger.get("process_name", "") or ""
+        ).strip(),
+        "exe_contains": str(
+            raw_process_trigger.get("exe_contains", "") or ""
+        ).strip(),
+        "folder_path": str(
+            raw_process_trigger.get("folder_path", "") or ""
+        ).strip(),
+        "process_existing": _coerce_bool(
+            raw_process_trigger.get("process_existing", False),
+            default=False,
+        ),
+    }
+
+
+    
+
+
     schedule: Dict[str, Any] = {
         "type": sched_type,
         "run_at": str(raw_sched.get("run_at", "") or ""),
@@ -594,26 +730,98 @@ def _normalize_task_payload(raw: Dict[str, Any], existing_id: Optional[str] = No
             "debounce_ms": debounce_ms_val,
             "ignore_temp": _coerce_bool(raw_watch.get("ignore_temp", raw_sched.get("ignore_temp", True)), default=True),
         },
+        "process": process_trigger,
     }
 
     condition: Optional[Dict[str, Any]] = None
-    raw_cond = raw.get("condition")
-    if isinstance(raw_cond, dict) and str(raw_cond.get("tool_name", "")).strip():
-        cond_op: str = str(raw_cond.get("operator", "==")).strip().lower()
-        if cond_op not in VALID_OPERATORS:
-            cond_op = "=="
-        condition = {
-            "tool_name": str(raw_cond.get("tool_name", "")).strip(),
-            "tool_args": dict(raw_cond.get("tool_args", {}))
-            if isinstance(raw_cond.get("tool_args"), dict)
-            else {},
-            "extract_path": str(raw_cond.get("extract_path", "") or "").strip(),
-            "operator": cond_op,
-            "target_value": str(raw_cond.get("target_value", "")),
-        }
+    raw_cond_value: Any = raw.get("condition")
+    raw_cond: Dict[str, Any] = (
+        raw_cond_value if isinstance(raw_cond_value, dict) else {}
+    )
 
+    if raw_cond:
+        condition_operator: str = str(
+            raw_cond.get("operator", "AND")
+        ).strip().upper()
+        if condition_operator not in ("AND", "OR"):
+            condition_operator = "AND"
+
+        raw_condition_items: Any = raw_cond.get("items")
+        condition_sources: List[Any] = (
+            raw_condition_items
+            if isinstance(raw_condition_items, list)
+            else []
+        )
+
+        normalized_items: List[Dict[str, Any]] = []
+
+        for raw_item in condition_sources:
+            if not isinstance(raw_item, dict):
+                continue
+
+            item_type: str = str(raw_item.get("type", "")).strip().lower()
+
+            if item_type not in (
+                "tool", "user_idle", "process_cpu", "process_no_network"
+            ):
+                continue
+
+            item_enabled: bool = _coerce_bool(
+                raw_item.get("enabled", True), default=True
+            )
+
+            item_operator: str = str(
+                raw_item.get("operator", ">=")
+            ).strip().lower()
+            if item_operator not in VALID_OPERATORS:
+                item_operator = ">="
+
+            item: Dict[str, Any] = {
+                "type": item_type,
+                "enabled": item_enabled,
+                "operator": item_operator,
+                "target_value": str(raw_item.get("target_value", "")),
+            }
+
+            if item_type in ("process_cpu", "process_no_network"):
+                raw_sample_count = raw_item.get("sample_count", 3)
+                try:
+                    sample_count = int(raw_sample_count)
+                except (TypeError, ValueError, OverflowError):
+                    sample_count = 3
+
+                item["sample_count"] = max(1, min(10, sample_count))
+
+            if item_type == "tool":
+                tool_name: str = str(
+                    raw_item.get("tool_name", "")
+                ).strip()
+                if not tool_name:
+                    continue
+
+                item.update({
+                    "tool_name": tool_name,
+                    "tool_args": dict(raw_item.get("tool_args", {}))
+                    if isinstance(raw_item.get("tool_args"), dict)
+                    else {},
+                    "extract_path": str(
+                        raw_item.get("extract_path", "") or ""
+                    ).strip(),
+                })
+
+            normalized_items.append(item)
+
+        if normalized_items:
+            condition = {
+                "operator": condition_operator,
+                "items": normalized_items,
+            }
+
+
+
+    raw_fp_value: Any = raw.get("fire_policy")
     raw_fp: Dict[str, Any] = (
-        raw.get("fire_policy") if isinstance(raw.get("fire_policy"), dict) else {}
+        raw_fp_value if isinstance(raw_fp_value, dict) else {}
     )
     fp_mode: str = str(raw_fp.get("mode", "always")).strip().lower()
     if fp_mode not in ("always", "on_change", "cooldown"):
@@ -623,7 +831,10 @@ def _normalize_task_payload(raw: Dict[str, Any], existing_id: Optional[str] = No
         "cooldown_sec": max(1, int(raw_fp.get("cooldown_sec", 1800) or 1800)),
     }
 
-    raw_proc: Dict[str, Any] = raw.get("process") if isinstance(raw.get("process"), dict) else {}
+    raw_proc_value: Any = raw.get("process")
+    raw_proc: Dict[str, Any] = (
+        raw_proc_value if isinstance(raw_proc_value, dict) else {}
+    )
     proc_mode: str = str(raw_proc.get("mode", "direct")).strip().lower()
     if proc_mode in ("workflow", "logic", "steps", "interactive"):
         proc_mode = "flow"

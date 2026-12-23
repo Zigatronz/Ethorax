@@ -5,7 +5,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
-from core.extension_manager import extension_manager
+from core.extensions_core.loader import extension_manager
 from core.logger import logger
 from core.notification import notification_manager, theme_manager
 from core.tools.io_helpers import (
@@ -183,24 +183,9 @@ def _handle_restart_app_with_admin(_arguments: Dict[str, Any], _context: Optiona
     return {"status": "success", "action": "restart_app_with_admin"}, False
 
 
-@register_core_tool("restart_app_with_admin", ui_bound=True)
-def _handle_restart_app_with_admin(_arguments: Dict[str, Any], _context: Optional[Dict[str, Any]]) -> Tuple[Dict[str, Any], bool]:
-    import os
-
-    if os.name != "nt":
-        logger.warning("Core tool 'restart_app_with_admin' called on non-Windows platform.")
-        theme_manager.play_sound("error")
-        return {
-            "status": "error",
-            "message": "Tool 'restart_app_with_admin' is exclusive to Windows.",
-        }, True
-    logger.info("Core tool 'restart_app_with_admin' triggered. Initiating elevated Windows restart.")
-    return {"status": "success", "action": "restart_app_with_admin"}, False
-
-
 @register_core_tool("list_mesh_peers", ui_bound=False)
 def _handle_list_mesh_peers(_arguments: Dict[str, Any], _context: Optional[Dict[str, Any]]) -> Tuple[Dict[str, Any], bool]:
-    from core.mesh import mesh_manager
+    from core.mesh.manager import mesh_manager
 
     start_ts: float = time.time()
     peers: List[Dict[str, Any]] = mesh_manager.get_paired_peers()
@@ -229,7 +214,7 @@ def _handle_send_remote_notification(
     arguments: Dict[str, Any],
     _context: Optional[Dict[str, Any]],
 ) -> Tuple[Dict[str, Any], bool]:
-    from core.mesh import mesh_manager
+    from core.mesh.manager import mesh_manager
 
     target_peer: str = str(arguments.get("target_peer", "")).strip()
     title: str = str(arguments.get("title", "Ethorax Mesh Notification")).strip()
@@ -251,7 +236,7 @@ def _handle_send_remote_notification(
 
 @register_core_tool("run_remote_tool", ui_bound=False)
 def _handle_run_remote_tool(arguments: Dict[str, Any], _context: Optional[Dict[str, Any]]) -> Tuple[Dict[str, Any], bool]:
-    from core.mesh import mesh_manager
+    from core.mesh.manager import mesh_manager
 
     target_peer: str = str(arguments.get("target_peer", "")).strip()
     remote_tool: str = str(arguments.get("tool_name", "")).strip()
@@ -345,20 +330,35 @@ def _handle_fetch_webpage(arguments: Dict[str, Any], _context: Optional[Dict[str
 
 
 @register_core_tool("deep_research", ui_bound=False)
-def _handle_deep_research(arguments: Dict[str, Any], _context: Optional[Dict[str, Any]]) -> Tuple[Dict[str, Any], bool]:
+def _handle_deep_research(
+    arguments: Dict[str, Any],
+    _context: Optional[Dict[str, Any]],
+) -> Tuple[Dict[str, Any], bool]:
     from core.deep_research import deep_research_engine
     from core.searxng import searxng_manager
 
     if not searxng_manager.is_available():
-        return {"status": "error", "message": "Deep Research requires an approved SearXNG instance to be active."}, True
-    topic_str: str = str(arguments.get("topic", "")).strip()
+        return {
+            "status": "error",
+            "message": "Deep Research requires an approved SearXNG instance to be active.",
+        }, True
+
+    topic_str: str = str(arguments.get("topic") or "").strip()
+
     max_iters: Optional[int] = None
-    if arguments.get("max_iterations") is not None:
+    raw_max_iterations: Any = arguments.get("max_iterations")
+
+    if raw_max_iterations is not None:
         try:
-            max_iters = max(1, min(8, int(arguments.get("max_iterations"))))
-        except Exception:
+            parsed_iterations: int = int(str(raw_max_iterations).strip())
+            max_iters = max(1, min(8, parsed_iterations))
+        except (ValueError, TypeError, OverflowError):
             max_iters = None
-    return deep_research_engine.run_research(topic=topic_str, max_iterations=max_iters), True
+
+    return deep_research_engine.run_research(
+        topic=topic_str,
+        max_iterations=max_iters,
+    ), True
 
 
 @register_core_tool("analyze_image", ui_bound=False)
@@ -781,7 +781,7 @@ def _make_memory_handler(m_name: str) -> ToolHandler:
     return _handler
 
 
-for _mem_tool_name in ("save_memory", "update_memory", "delete_memory", "search_memory"):
+for _mem_tool_name in ("save_memory", "update_memory", "set_memory_status", "delete_memory", "search_memory"):
     tool_registry.register_core_tool(_mem_tool_name, ui_bound=False)(_make_memory_handler(_mem_tool_name))
 
 
@@ -1114,11 +1114,49 @@ def _handle_list_system_services(arguments: Dict[str, Any], _context: Optional[D
     return list_processes_by_category("system", arguments), True
 
 
+@register_core_tool("find_processes", ui_bound=False)
+def _handle_find_processes(
+    arguments: Dict[str, Any],
+    _context: Optional[Dict[str, Any]],
+) -> Tuple[Dict[str, Any], bool]:
+    from core.tools.process_tools import find_processes
+
+    return find_processes(arguments), True
+
+
 @register_core_tool("is_process_exist", ui_bound=False)
 def _handle_is_process_exist(arguments: Dict[str, Any], _context: Optional[Dict[str, Any]]) -> Tuple[Dict[str, Any], bool]:
     from core.tools.process_tools import is_process_exist
 
     return is_process_exist(arguments), True
+
+
+@register_core_tool("suspend_process", ui_bound=False)
+def _handle_suspend_process(arguments: Dict[str, Any], _context: Optional[Dict[str, Any]]) -> Tuple[Dict[str, Any], bool]:
+    from core.tools.process_tools import suspend_process_tool
+
+    return suspend_process_tool(arguments), True
+
+
+@register_core_tool("resume_process", ui_bound=False)
+def _handle_resume_process(arguments: Dict[str, Any], _context: Optional[Dict[str, Any]]) -> Tuple[Dict[str, Any], bool]:
+    from core.tools.process_tools import resume_process_tool
+
+    return resume_process_tool(arguments), True
+
+
+@register_core_tool("close_process", ui_bound=False)
+def _handle_close_process(arguments: Dict[str, Any], _context: Optional[Dict[str, Any]]) -> Tuple[Dict[str, Any], bool]:
+    from core.tools.process_tools import close_process_tool
+
+    return close_process_tool(arguments), True
+
+
+@register_core_tool("kill_process", ui_bound=False)
+def _handle_kill_process(arguments: Dict[str, Any], _context: Optional[Dict[str, Any]]) -> Tuple[Dict[str, Any], bool]:
+    from core.tools.process_tools import kill_process_tool
+
+    return kill_process_tool(arguments), True
 
 
 @register_core_tool("exit_app", ui_bound=True)

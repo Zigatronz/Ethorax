@@ -87,7 +87,10 @@ def _extract_primary_tool_steps_from_task(task: Optional[Dict[str, Any]]) -> Lis
     # Extracts existing non-notification tool steps from a task so modify_task can wrap them cleanly in a flow
     if not isinstance(task, dict):
         return []
-    proc: Dict[str, Any] = task.get("process") if isinstance(task.get("process"), dict) else {}
+    proc_raw: Any = task.get("process")
+    proc: Dict[str, Any] = (
+        proc_raw if isinstance(proc_raw, dict) else {}
+    )
     found: List[Dict[str, Any]] = []
 
     for act in list(proc.get("direct_actions") or []):
@@ -106,28 +109,44 @@ def _extract_primary_tool_steps_from_task(task: Optional[Dict[str, Any]]) -> Lis
     def _walk(step_list: Any) -> None:
         if not isinstance(step_list, list):
             return
+
         for st in step_list:
             if not isinstance(st, dict):
                 continue
+
             st_type: str = str(st.get("type", "")).lower()
+
             if st_type == "tool":
                 t_name_inner: str = str(st.get("tool_name", "")).strip()
+
                 if t_name_inner and t_name_inner != "send_notification":
+                    tool_args_raw: Any = st.get("tool_args")
+                    tool_args_inner: Dict[str, Any] = (
+                        tool_args_raw if isinstance(tool_args_raw, dict) else {}
+                    )
+
                     found.append({
                         "type": "tool",
                         "tool_name": t_name_inner,
-                        "tool_args": dict(st.get("tool_args") or {}),
+                        "tool_args": tool_args_inner.copy(),
                     })
+
             elif st_type == "notify":
                 _walk(st.get("on_click"))
+
             elif st_type == "prompt":
-                cases = st.get("cases") if isinstance(st.get("cases"), dict) else {}
+                cases_raw: Any = st.get("cases")
+                cases: Dict[str, Any] = (
+                    cases_raw if isinstance(cases_raw, dict) else {}
+                )
+
                 if isinstance(cases.get("yes"), list):
                     _walk(cases.get("yes"))
                 else:
                     for b_val in cases.values():
                         if isinstance(b_val, list):
                             _walk(b_val)
+
             elif st_type == "if":
                 _walk(st.get("then"))
 
@@ -405,7 +424,11 @@ def execute_task_tool(tool_name: str, arguments: Dict[str, Any]) -> Dict[str, An
                     "next_run": (
                         "Watching (event-driven)"
                         if t.get("enabled") and str(t.get("schedule", {}).get("type", "")).lower() == "watch"
-                        else t.get("next_run", "")
+                        else (
+                            "Watching processes (event-driven)"
+                            if t.get("enabled") and str(t.get("schedule", {}).get("type", "")).lower() == "process"
+                            else t.get("next_run", "")
+                        )
                     ),
                     "last_run": t.get("last_run", ""),
                 }

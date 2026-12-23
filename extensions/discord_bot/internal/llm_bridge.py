@@ -203,7 +203,7 @@ def _filter_candidate_tools_for_prompt(prompt_text: str, settings: Dict[str, Any
     return matched_schemas
 
 
-class DiscordLLMMixin:
+class DiscordLLMMixin():
     # Headless thread-safe Ollama /api/chat + Main-LLM-first VLM/PDF tool + RBAC pipeline mixin
 
     def _run_llm_turn_sync(

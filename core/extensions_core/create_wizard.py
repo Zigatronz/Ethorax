@@ -26,7 +26,7 @@ from core.logger import logger
 from core.extensions_core.loader import extension_manager, get_allowed_categories
 from core.notification import notification_manager, center_widget_on_cursor_screen, load_ethorax_icon
 from core.theme import build_base_qss, get_colors, theme_manager
-from core.ui.widgets import style_combobox_popup
+from core.ui.widgets.controls import style_combobox_popup
 
 
 # Base directory for the Ethorax application
@@ -232,7 +232,7 @@ def scaffold_extension(
         return False, ext_id, f"Error creating extension: {exc}"
 
 
-class CreateExtensionDialog(QDialog):
+class CreateExtensionDialog( QDialog):
     # Emits newly created extension ID
     extension_created: Signal = Signal(str)
 

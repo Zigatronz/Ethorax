@@ -483,6 +483,7 @@ class NotificationManager:
         on_dismiss: Optional[Callable[[], None]] = None,
         play_audio: bool = True,
         style_override: Optional[str] = None,
+        sound_volume_override: Optional[int] = None,
     ) -> None:
         # Enforces a 5-second minimum timeout on every notification regardless of caller value
         effective_duration_ms: int = max(MIN_NOTIFICATION_DURATION_MS, int(duration_ms))
@@ -490,7 +491,10 @@ class NotificationManager:
         # Plays corresponding sound cue (notify.wav, warning.wav, or error.wav)
         if play_audio:
             sound_key: str = level if level in ("notify", "warning", "error") else "notify"
-            theme_manager.play_sound(sound_key)
+            theme_manager.play_sound(
+                sound_key,
+                volume_override=sound_volume_override,
+            )
 
         # Determine configured notification style ('ethorax' vs 'os'), allowing an immediate override
         style: str = str(style_override or "").strip().lower()

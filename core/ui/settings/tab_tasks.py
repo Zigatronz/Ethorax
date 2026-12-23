@@ -69,6 +69,12 @@ def build_tasks_tab(dlg: Any) -> QWidget:
 
     act_row.addStretch()
 
+    btn_resume_suspended: QPushButton = QPushButton("Resume Suspended")
+    btn_resume_suspended.setObjectName("secondaryBtn")
+    btn_resume_suspended.setToolTip("Resume processes suspended by process-trigger tasks or process-management tools.")
+    btn_resume_suspended.clicked.connect(dlg._on_resume_suspended_processes)
+    act_row.addWidget(btn_resume_suspended)
+
     btn_refresh_tasks: QPushButton = QPushButton("Refresh")
     btn_refresh_tasks.setObjectName("secondaryBtn")
     btn_refresh_tasks.clicked.connect(dlg._refresh_tasks_list)

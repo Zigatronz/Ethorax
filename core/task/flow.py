@@ -139,7 +139,12 @@ def _normalize_single_step(raw_step: Any, depth: int = 0) -> Optional[Dict[str, 
         and any(k in step for k in ("on_click", "on_dismiss", "on_close", "on_timeout"))
     ):
         raw_type = "notify"
-        t_args = step.get("tool_args") if isinstance(step.get("tool_args"), dict) else {}
+
+        tool_args_raw: Any = step.get("tool_args")
+        t_args: Dict[str, Any] = (
+            tool_args_raw if isinstance(tool_args_raw, dict) else {}
+        )
+
         step.setdefault("title", t_args.get("title", "Ethorax Notification"))
         step.setdefault("message", t_args.get("message", ""))
         step.setdefault("level", t_args.get("level", "notify"))
@@ -193,17 +198,27 @@ def _normalize_single_step(raw_step: Any, depth: int = 0) -> Optional[Dict[str, 
     if step_type == "tool":
         if not tool_name:
             return None
-        tool_args = step.get("tool_args") if isinstance(step.get("tool_args"), dict) else (
-            step.get("arguments") if isinstance(step.get("arguments"), dict) else {}
+
+        tool_args_raw: Any = step.get("tool_args")
+
+        if not isinstance(tool_args_raw, dict):
+            tool_args_raw = step.get("arguments")
+
+        tool_args: Dict[str, Any] = (
+            tool_args_raw if isinstance(tool_args_raw, dict) else {}
         )
+
         out: Dict[str, Any] = {
             "type": "tool",
             "tool_name": tool_name,
-            "tool_args": dict(tool_args),
+            "tool_args": tool_args.copy(),
         }
+
         save_as: str = str(step.get("save_as") or step.get("output_var") or "").strip()
+
         if save_as:
             out["save_as"] = save_as
+
         return out
 
     if step_type == "notify":
@@ -251,27 +266,41 @@ def _normalize_single_step(raw_step: Any, depth: int = 0) -> Optional[Dict[str, 
         if not var_name:
             var_name = "custom_var"
 
-        raw_cases = step.get("cases") if isinstance(step.get("cases"), dict) else {}
+        raw_cases_raw: Any = step.get("cases")
+        raw_cases: Dict[str, Any] = (
+            raw_cases_raw if isinstance(raw_cases_raw, dict) else {}
+        )
         norm_cases: Dict[str, Any] = {}
         extracted_custom: Any = None
         extracted_blank: Any = None
         extracted_dismiss: Any = None
 
-        for raw_k, raw_v in raw_cases.items():
+        raw_cases_raw: Any = raw_cases
+        raw_cases_dict: Dict[str, Any] = (
+            raw_cases_raw if isinstance(raw_cases_raw, dict) else {}
+        )
+
+        for raw_k, raw_v in raw_cases_dict.items():
             k_clean: str = str(raw_k or "").strip().lower()
+
             if k_clean in ("custom", "default", "else", "other", "*"):
                 extracted_custom = raw_v
                 continue
+
             if k_clean in ("blank", "empty", ""):
                 extracted_blank = raw_v
                 continue
+
             if k_clean in ("dismiss", "esc", "escape", "close", "cancel"):
                 extracted_dismiss = raw_v
                 continue
+
             if isinstance(raw_v, str) and raw_v.strip():
                 norm_cases[k_clean] = raw_v.strip().lower()
             else:
-                norm_cases[k_clean] = _normalize_branch_steps(raw_v, depth=depth + 1)
+                norm_cases[k_clean] = _normalize_branch_steps(
+                    raw_v, depth=depth + 1
+                )
 
         # Support top-level shorthand keys like on_yes / on_no if LLM writes them
         for key_name, key_val in step.items():
@@ -339,23 +368,58 @@ def _normalize_single_step(raw_step: Any, depth: int = 0) -> Optional[Dict[str, 
         }
 
     if step_type == "if":
-        cond_obj = step.get("condition") if isinstance(step.get("condition"), dict) else step
-        left_val: Any = cond_obj.get("left") if "left" in cond_obj else cond_obj.get("var", "")
-        op_val: str = str(cond_obj.get("operator") or cond_obj.get("op") or "==").strip().lower()
-        right_val: Any = cond_obj.get("right") if "right" in cond_obj else cond_obj.get("value", "")
+        condition_raw: Any = step.get("condition")
+        cond_obj: Dict[str, Any] = (
+            condition_raw if isinstance(condition_raw, dict) else step
+        )
+
+        left_val: Any = (
+            cond_obj.get("left")
+            if "left" in cond_obj
+            else cond_obj.get("var", "")
+        )
+
+        op_val: str = str(
+            cond_obj.get("operator") or cond_obj.get("op") or "=="
+        ).strip().lower()
+
+        right_val: Any = (
+            cond_obj.get("right")
+            if "right" in cond_obj
+            else cond_obj.get("value", "")
+        )
 
         elif_list: List[Dict[str, Any]] = []
-        raw_elifs = step.get("elif")
+
+        raw_elifs: Any = step.get("elif")
+
         if isinstance(raw_elifs, list):
             for el in raw_elifs:
                 if not isinstance(el, dict):
                     continue
-                e_cond = el.get("condition") if isinstance(el.get("condition"), dict) else el
+
+                e_condition_raw: Any = el.get("condition")
+                e_cond: Dict[str, Any] = (
+                    e_condition_raw if isinstance(e_condition_raw, dict) else el
+                )
+
                 elif_list.append({
-                    "left": e_cond.get("left") if "left" in e_cond else e_cond.get("var", ""),
-                    "operator": str(e_cond.get("operator") or e_cond.get("op") or "==").strip().lower(),
-                    "right": e_cond.get("right") if "right" in e_cond else e_cond.get("value", ""),
-                    "then": _normalize_branch_steps(el.get("then"), depth=depth + 1),
+                    "left": (
+                        e_cond.get("left")
+                        if "left" in e_cond
+                        else e_cond.get("var", "")
+                    ),
+                    "operator": str(
+                        e_cond.get("operator") or e_cond.get("op") or "=="
+                    ).strip().lower(),
+                    "right": (
+                        e_cond.get("right")
+                        if "right" in e_cond
+                        else e_cond.get("value", "")
+                    ),
+                    "then": _normalize_branch_steps(
+                        el.get("then"), depth=depth + 1
+                    ),
                 })
 
         return {
@@ -363,25 +427,42 @@ def _normalize_single_step(raw_step: Any, depth: int = 0) -> Optional[Dict[str, 
             "left": left_val,
             "operator": op_val,
             "right": right_val,
-            "then": _normalize_branch_steps(step.get("then"), depth=depth + 1),
+            "then": _normalize_branch_steps(
+                step.get("then"), depth=depth + 1
+            ),
             "elif": elif_list,
-            "else": _normalize_branch_steps(step.get("else"), depth=depth + 1),
+            "else": _normalize_branch_steps(
+                step.get("else"), depth=depth + 1
+            ),
         }
 
     if step_type == "switch":
-        val_expr: Any = step.get("value") if "value" in step else step.get("var", "")
-        raw_cases = step.get("cases") if isinstance(step.get("cases"), dict) else {}
-        norm_cases = {}
+        val_expr: Any = (
+            step.get("value") if "value" in step else step.get("var", "")
+        )
+
+        raw_cases_raw: Any = step.get("cases")
+        raw_cases: Dict[str, Any] = (
+            raw_cases_raw if isinstance(raw_cases_raw, dict) else {}
+        )
+
+        norm_cases: Dict[str, Any] = {}
+
         for rk, rv in raw_cases.items():
-            kc = str(rk or "").strip().lower()
+            kc: str = str(rk or "").strip().lower()
+
             if isinstance(rv, str) and rv.strip():
                 norm_cases[kc] = rv.strip().lower()
             else:
-                norm_cases[kc] = _normalize_branch_steps(rv, depth=depth + 1)
+                norm_cases[kc] = _normalize_branch_steps(
+                    rv, depth=depth + 1
+                )
+
         default_steps = _normalize_branch_steps(
             step.get("default") if "default" in step else step.get("else"),
             depth=depth + 1,
         )
+
         return {
             "type": "switch",
             "value": val_expr,
@@ -472,7 +553,11 @@ def _auto_nest_sequential_flow_steps(steps: List[Dict[str, Any]], depth: int = 0
                 n_title: str = str(cur.get("title", "") or "")
                 n_msg: str = str(cur.get("message", "") or "")
             else:
-                t_args = cur.get("tool_args") if isinstance(cur.get("tool_args"), dict) else {}
+                tool_args_raw: Any = cur.get("tool_args")
+                t_args: Dict[str, Any] = (
+                    tool_args_raw if isinstance(tool_args_raw, dict) else {}
+                )
+
                 n_title = str(t_args.get("title", "Ethorax Task") or "Ethorax Task")
                 n_msg = str(t_args.get("message", "") or "")
 
@@ -484,28 +569,41 @@ def _auto_nest_sequential_flow_steps(steps: List[Dict[str, Any]], depth: int = 0
             elif next_is_prompt or _has_click_cue(n_title, n_msg):
                 should_nest_click = True
 
-            if should_nest_click:
-                nested_tail: List[Dict[str, Any]] = _auto_nest_sequential_flow_steps(remaining, depth=depth + 1)
-                if cur_type == "notify":
-                    promoted: Dict[str, Any] = dict(cur)
-                    promoted["on_click"] = nested_tail
-                    promoted.pop("click_required", None)
-                else:
-                    t_args = cur.get("tool_args") if isinstance(cur.get("tool_args"), dict) else {}
-                    lvl: str = str(t_args.get("level", "notify") or "notify").strip().lower()
-                    if lvl not in ("notify", "warning", "error", "success"):
-                        lvl = "notify"
-                    promoted = {
-                        "type": "notify",
-                        "title": n_title,
-                        "message": n_msg,
-                        "level": lvl,
-                        "duration_ms": 15000,
-                        "on_click": nested_tail,
-                        "on_dismiss": [],
-                    }
-                out.append(promoted)
-                break
+        if should_nest_click:
+            nested_tail: List[Dict[str, Any]] = _auto_nest_sequential_flow_steps(
+                remaining, depth=depth + 1
+            )
+
+            if cur_type == "notify":
+                promoted: Dict[str, Any] = dict(cur)
+                promoted["on_click"] = nested_tail
+                promoted.pop("click_required", None)
+
+            else:
+                tool_args_raw: Any = cur.get("tool_args")
+                t_args: Dict[str, Any] = (
+                    tool_args_raw if isinstance(tool_args_raw, dict) else {}
+                )
+
+                lvl: str = str(
+                    t_args.get("level", "notify") or "notify"
+                ).strip().lower()
+
+                if lvl not in ("notify", "warning", "error", "success"):
+                    lvl = "notify"
+
+                promoted = {
+                    "type": "notify",
+                    "title": n_title,
+                    "message": n_msg,
+                    "level": lvl,
+                    "duration_ms": 15000,
+                    "on_click": nested_tail,
+                    "on_dismiss": [],
+                }
+
+            out.append(promoted)
+            break
 
         # 2. Flat prompt with empty cases/on_custom followed by non-conditional action steps
         if (
@@ -636,8 +734,18 @@ def extract_flow_move_destinations(
                 continue
             st_type = str(st.get("type", "")).lower()
             if st_type == "tool" and str(st.get("tool_name", "")).strip() == "move_path":
-                t_args = st.get("tool_args") if isinstance(st.get("tool_args"), dict) else {}
-                raw_dst = str(t_args.get("destination") or t_args.get("dest") or t_args.get("dst") or "").strip()
+                tool_args_raw: Any = st.get("tool_args")
+                t_args: Dict[str, Any] = (
+                    tool_args_raw if isinstance(tool_args_raw, dict) else {}
+                )
+
+                raw_dst: str = str(
+                    t_args.get("destination")
+                    or t_args.get("dest")
+                    or t_args.get("dst")
+                    or ""
+                ).strip()
+
                 if raw_dst and "{" not in raw_dst:
                     resolved = path_resolver(raw_dst)
                     if resolved is not None:
@@ -795,7 +903,7 @@ class _FlowContinuationRunnable(QRunnable):
         steps: List[Dict[str, Any]],
         ctx: Dict[str, Any],
         tool_executor: Callable[[str, Dict[str, Any]], Any],
-        slm_executor: Optional[Callable[[str, List[str]], Dict[str, Any]]],
+        slm_executor: Optional[Callable[[str, List[str], Dict[str, Any]], Dict[str, Any]]],
         arg_preparer: Optional[Callable[[str, Dict[str, Any], Dict[str, Any]], Dict[str, Any]]],
         task_name: str,
         depth: int,
@@ -828,7 +936,7 @@ def _schedule_async_branch(
     steps: List[Dict[str, Any]],
     ctx: Dict[str, Any],
     tool_executor: Callable[[str, Dict[str, Any]], Any],
-    slm_executor: Optional[Callable[[str, List[str]], Dict[str, Any]]],
+    slm_executor: Optional[Callable[[str, List[str], Dict[str, Any]], Dict[str, Any]]],
     arg_preparer: Optional[Callable[[str, Dict[str, Any], Dict[str, Any]], Dict[str, Any]]],
     task_name: str,
     depth: int,
@@ -851,7 +959,7 @@ def execute_flow_steps(
     steps: List[Dict[str, Any]],
     initial_ctx: Dict[str, Any],
     tool_executor: Callable[[str, Dict[str, Any]], Any],
-    slm_executor: Optional[Callable[[str, List[str]], Dict[str, Any]]] = None,
+    slm_executor: Optional[Callable[[str, List[str], Dict[str, Any]], Dict[str, Any]]] = None,
     arg_preparer: Optional[Callable[[str, Dict[str, Any], Dict[str, Any]], Dict[str, Any]]] = None,
     task_name: str = "",
     _depth: int = 0,
@@ -917,7 +1025,7 @@ def execute_flow_steps(
             if slm_executor is not None:
                 slm_prompt: str = str(render_flow_template(step.get("slm_prompt", ""), ctx))
                 allowed: List[str] = list(step.get("allowed_tools") or [])
-                slm_res: Dict[str, Any] = slm_executor(slm_prompt, allowed)
+                slm_res: Dict[str, Any] = slm_executor(slm_prompt, allowed, ctx)
                 ctx["last_result"] = slm_res
                 executed_log.append({"type": "slm", "result": slm_res})
             continue
@@ -957,6 +1065,7 @@ def execute_flow_steps(
 
         if step_type == "switch":
             raw_v = step.get("value", "")
+
             if isinstance(raw_v, str) and "{" in raw_v:
                 eval_v = str(render_flow_template(raw_v, ctx)).strip().lower()
             elif isinstance(raw_v, str):
@@ -965,10 +1074,16 @@ def execute_flow_steps(
             else:
                 eval_v = str(raw_v or "").strip().lower()
 
-            cases: Dict[str, Any] = step.get("cases") if isinstance(step.get("cases"), dict) else {}
+            cases_raw: Any = step.get("cases")
+            cases: Dict[str, Any] = (
+                cases_raw if isinstance(cases_raw, dict) else {}
+            )
+
             branch_steps = _resolve_case_steps(cases, eval_v)
+
             if branch_steps is None:
                 branch_steps = list(step.get("default") or [])
+
             if branch_steps:
                 sub = execute_flow_steps(
                     steps=branch_steps,
@@ -982,10 +1097,13 @@ def execute_flow_steps(
                 )
                 ctx.update(sub.get("ctx") or {})
                 executed_log.extend(sub.get("executed") or [])
+
                 if sub.get("locked"):
                     was_locked = True
+
                 if sub.get("pending_interaction"):
                     pending_interaction = True
+
             continue
 
         if step_type == "notify":
