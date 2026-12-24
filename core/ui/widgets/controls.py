@@ -409,6 +409,7 @@ class JoinedSplitButton(QWidget):
         layout.addWidget(self.arrow_button)
 
         self.setFixedHeight(44)
+        self._base_stylesheet: str = ""
         self.setStyleSheet("")
 
     def setText(self, text: str) -> None:
@@ -424,17 +425,26 @@ class JoinedSplitButton(QWidget):
 
     def setDropDownVisible(self, visible: bool) -> None:
         self.arrow_button.setVisible(visible)
+        self.setStyleSheet(self._base_stylesheet)
+    
 
     def setStyleSheet(self, stylesheet: str) -> None:
+        self._base_stylesheet = stylesheet
         colors = get_colors()
+
+        split_mode = not self.arrow_button.isHidden()
+
+        primary_right_radius = "0px" if split_mode else "10px"
+        primary_left_radius = "10px"
+
         joined_stylesheet = (
             stylesheet
             + f"""
             QPushButton#joinedPrimary {{
-                border-top-left-radius: 10px;
-                border-bottom-left-radius: 10px;
-                border-top-right-radius: 0px;
-                border-bottom-right-radius: 0px;
+                border-top-left-radius: {primary_left_radius};
+                border-bottom-left-radius: {primary_left_radius};
+                border-top-right-radius: {primary_right_radius};
+                border-bottom-right-radius: {primary_right_radius};
                 border-right: none;
                 min-height: 44px;
                 max-height: 44px;
@@ -454,3 +464,4 @@ class JoinedSplitButton(QWidget):
             """
         )
         super().setStyleSheet(joined_stylesheet)
+    
