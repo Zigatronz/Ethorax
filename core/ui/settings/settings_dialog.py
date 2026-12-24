@@ -2,10 +2,12 @@ from __future__ import annotations
 from datetime import datetime
 import socket
 from typing import Any, Dict, List, Optional, Union
-from PySide6.QtCore import QTimer, Qt, Signal, QUrl
+from PySide6.QtCore import QEvent, QTimer, Qt, Signal, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QComboBox,
+    QHeaderView,
+    QTableWidget,
     QDialog,
     QFrame,
     QHBoxLayout,
@@ -99,6 +101,7 @@ class SettingsDialog(SettingsDialogControllerMixin, QDialog):
         self._searxng_status_state: str = "muted"
 
         self._init_ui()
+        self._initialize_table_column_widths()
         self._load_current_values()
         self._fetch_ollama_models_async()
 
@@ -146,6 +149,10 @@ class SettingsDialog(SettingsDialogControllerMixin, QDialog):
             self._has_restored_geometry_once = True
             theme_manager.play_sound("ui_pop")
             self._restore_window_geometry()
+
+        # Apply column proportions after the dialog is visible and its
+        # restored geometry has been processed by Qt's layout system.
+        self._table_width_apply_timer.start()
 
     def _restore_window_geometry(self) -> None:
         # Restores saved Settings size and offset onto the monitor containing the cursor.
@@ -232,11 +239,326 @@ class SettingsDialog(SettingsDialogControllerMixin, QDialog):
         if self.isVisible() and not self._is_restoring_geometry:
             self._geom_save_timer.start()
 
+            # Recalculate against the latest table viewport dimensions.
+            self._table_width_apply_timer.start()
+
     def hideEvent(self, event: Any) -> None:
         self._geom_save_timer.stop()
+        self._table_width_save_timer.stop()
+        self._table_width_apply_timer.stop()
+        self._persist_table_column_widths()
         self._persist_window_geometry()
         super().hideEvent(event)
 
+
+
+    def _get_settings_width_tables(self):
+        """Return the Tasks and Memory tables with their percentage defaults."""
+        tasks_table = getattr(self, "tasks_table", None)
+        memory_table = getattr(self, "memory_table", None)
+
+        if not isinstance(tasks_table, QTableWidget):
+            raise RuntimeError(
+                "Tasks table was not initialized as a QTableWidget."
+            )
+
+        if not isinstance(memory_table, QTableWidget):
+            raise RuntimeError(
+                "Memory table was not initialized as a QTableWidget."
+            )
+
+        return (
+            (
+                tasks_table,
+                "settings_tasks_table_column_widths",
+                [150, 130, 190, 85, 145, 90],
+            ),
+            (
+                memory_table,
+                "settings_memory_table_column_widths",
+                [100, 300, 145, 150, 120],
+            ),
+        )
+
+    @staticmethod
+    def _widths_to_percentages(widths: List[int]) -> List[float]:
+        """Convert absolute widths into normalized percentages."""
+        total = sum(max(1, width) for width in widths)
+        if total <= 0:
+            raise ValueError("Cannot normalize an empty column-width set.")
+
+        percentages = [
+            round(max(1, width) * 100.0 / total, 6)
+            for width in widths
+        ]
+
+        if percentages:
+            percentages[-1] = round(
+                100.0 - sum(percentages[:-1]),
+                6,
+            )
+
+        return percentages
+
+    def _normalize_saved_table_percentages(
+        self,
+        raw_widths: Any,
+        default_widths: List[int],
+        column_count: int,
+    ) -> List[float]:
+        """Load percentages or migrate previously persisted pixel widths."""
+        defaults = self._widths_to_percentages(default_widths)
+
+        if not isinstance(raw_widths, list):
+            return defaults
+
+        if len(raw_widths) != column_count:
+            return defaults
+
+        if not all(
+            isinstance(value, (int, float))
+            and not isinstance(value, bool)
+            and value > 0
+            for value in raw_widths
+        ):
+            return defaults
+
+        # Previous versions stored integer pixel widths.
+        # The new implementation always stores floating-point percentages.
+        if all(isinstance(value, int) for value in raw_widths):
+            return self._widths_to_percentages(
+                [int(value) for value in raw_widths]
+            )
+
+        percentages = [float(value) for value in raw_widths]
+
+        if any(value > 100 for value in percentages):
+            return defaults
+
+        total = sum(percentages)
+        if total <= 0:
+            return defaults
+
+        normalized = [
+            round(value * 100.0 / total, 6)
+            for value in percentages
+        ]
+
+        normalized[-1] = round(
+            100.0 - sum(normalized[:-1]),
+            6,
+        )
+
+        return normalized
+
+    def _initialize_table_column_widths(self) -> None:
+        """Initialize responsive percentage-based table column widths."""
+        self._is_restoring_table_widths: bool = True
+        self._is_applying_table_widths: bool = False
+        self._settings_table_width_ratios: Dict[str, List[float]] = {}
+
+        self._table_width_save_timer: QTimer = QTimer(self)
+        self._table_width_save_timer.setSingleShot(True)
+        self._table_width_save_timer.setInterval(300)
+        self._table_width_save_timer.timeout.connect(
+            self._persist_table_column_widths
+        )
+
+        self._table_width_apply_timer: QTimer = QTimer(self)
+        self._table_width_apply_timer.setSingleShot(True)
+        self._table_width_apply_timer.setInterval(30)
+        self._table_width_apply_timer.timeout.connect(
+            self._apply_all_table_column_widths
+        )
+
+        settings = load_settings()
+
+        for table, key, default_widths in self._get_settings_width_tables():
+            header = table.horizontalHeader()
+
+            header.setSectionResizeMode(
+                QHeaderView.ResizeMode.Interactive
+            )
+            header.setStretchLastSection(False)
+            header.setMinimumSectionSize(1)
+
+            table.setHorizontalScrollBarPolicy(
+                Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+            )
+            table.setTextElideMode(Qt.TextElideMode.ElideRight)
+            table.setWordWrap(False)
+
+            percentages = self._normalize_saved_table_percentages(
+                settings.get(key),
+                default_widths,
+                table.columnCount(),
+            )
+
+            self._settings_table_width_ratios[key] = percentages
+
+            table.viewport().installEventFilter(self)
+
+            header.sectionResized.connect(
+                lambda logical_index, old_size, new_size,
+                current_table=table, current_key=key:
+                self._on_settings_table_section_resized(
+                    current_table,
+                    current_key,
+                    logical_index,
+                    old_size,
+                    new_size,
+                )
+            )
+
+        self._is_restoring_table_widths = False
+
+        # Wait until Qt has completed the initial layout.
+        QTimer.singleShot(
+            0,
+            self._apply_all_table_column_widths,
+        )
+
+    def _apply_table_column_widths(
+        self,
+        table: QTableWidget,
+        key: str,
+    ) -> None:
+        """Apply saved proportions against the current viewport width."""
+        percentages = self._settings_table_width_ratios.get(key)
+
+        if not percentages or table.columnCount() != len(percentages):
+            return
+
+        column_count = table.columnCount()
+        viewport_width = table.viewport().width()
+
+        # Every column needs at least one pixel.
+        if viewport_width < column_count:
+            return
+
+        total_percentage = sum(percentages)
+        if total_percentage <= 0:
+            return
+
+        # Reserve one pixel per column, then distribute the remainder.
+        distributable_width = viewport_width - column_count
+
+        exact_widths = [
+            distributable_width * (percentage / total_percentage)
+            for percentage in percentages
+        ]
+
+        allocated_widths = [
+            int(width)
+            for width in exact_widths
+        ]
+
+        remaining_pixels = (
+            distributable_width - sum(allocated_widths)
+        )
+
+        # Largest-remainder allocation guarantees an exact total.
+        remainder_order = sorted(
+            range(column_count),
+            key=lambda index: (
+                exact_widths[index] - allocated_widths[index]
+            ),
+            reverse=True,
+        )
+
+        for index in remainder_order[:remaining_pixels]:
+            allocated_widths[index] += 1
+
+        widths = [
+            width + 1
+            for width in allocated_widths
+        ]
+
+        self._is_applying_table_widths = True
+        try:
+            for index, width in enumerate(widths):
+                table.setColumnWidth(index, width)
+        finally:
+            self._is_applying_table_widths = False
+
+
+    def _apply_all_table_column_widths(self) -> None:
+        """Recalculate all managed table widths from their viewport sizes."""
+        if self._is_restoring_table_widths:
+            return
+
+        for table, key, _default_widths in self._get_settings_width_tables():
+            self._apply_table_column_widths(table, key)
+
+    def eventFilter(self, watched: Any, event: QEvent) -> bool:
+        """Schedule responsive column sizing when a table viewport changes."""
+        if (
+            event.type() == QEvent.Type.Resize
+            and not self._is_restoring_table_widths
+            and not self._is_applying_table_widths
+        ):
+            for table, _key, _defaults in self._get_settings_width_tables():
+                if watched is table.viewport():
+                    self._table_width_apply_timer.start()
+                    break
+
+        return super().eventFilter(watched, event)
+
+    def _on_settings_table_section_resized(
+        self,
+        table: QTableWidget,
+        key: str,
+        logical_index: int,
+        old_size: int,
+        new_size: int,
+    ) -> None:
+        """Update proportions and redistribute columns after manual resizing."""
+        if (
+            self._is_restoring_table_widths
+            or self._is_applying_table_widths
+        ):
+            return
+
+        column_count = table.columnCount()
+        if column_count <= 0:
+            return
+
+        current_widths = [
+            max(1, table.columnWidth(index))
+            for index in range(column_count)
+        ]
+
+        # Capture the user's manual adjustment as the new proportions.
+        self._settings_table_width_ratios[key] = (
+            self._widths_to_percentages(current_widths)
+        )
+
+        # Apply the updated proportions as soon as the current event finishes.
+        self._table_width_apply_timer.start(0)
+
+        # Keep the existing debounced persistence behavior.
+        self._table_width_save_timer.start()
+
+
+    def _persist_table_column_widths(self) -> None:
+        """Persist normalized column proportions under existing settings keys."""
+        if self._is_restoring_table_widths:
+            return
+
+        settings = load_settings()
+
+        for table, key, _default_widths in self._get_settings_width_tables():
+            current_widths = [
+                max(1, table.columnWidth(index))
+                for index in range(table.columnCount())
+            ]
+
+            percentages = self._widths_to_percentages(current_widths)
+
+            self._settings_table_width_ratios[key] = percentages
+            settings[key] = percentages
+
+        save_settings(settings)
 
     def _set_searxng_status(self, text: str, state: str = "muted") -> None:
         self._searxng_status_state = state
