@@ -2,7 +2,8 @@ from __future__ import annotations
 import ipaddress
 import socket
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
+import threading
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from typing import Any, Dict, List, Optional, Set, cast
 from core.logger import logger
 
@@ -17,6 +18,50 @@ ALLOWED_LAN_NETWORKS: List[ipaddress.IPv4Network] = [
 
 # Backward-compatible alias used by Mesh discovery modules
 ALLOWED_DISCOVERY_NETWORKS: List[ipaddress.IPv4Network] = ALLOWED_LAN_NETWORKS
+
+
+_ICMP_PERMISSION_LOCK = threading.Lock()
+_ICMP_UNPRIVILEGED_AVAILABLE: Optional[bool] = None
+
+
+def _unprivileged_icmp_available() -> bool:
+    """Check and cache whether this process can create unprivileged ICMP sockets."""
+    global _ICMP_UNPRIVILEGED_AVAILABLE
+
+    with _ICMP_PERMISSION_LOCK:
+        if _ICMP_UNPRIVILEGED_AVAILABLE is not None:
+            return _ICMP_UNPRIVILEGED_AVAILABLE
+
+        from importlib import import_module
+
+        sockets_module = import_module("icmplib.sockets")
+        socket_type = getattr(sockets_module, "ICMPv4Socket")
+        probe = None
+
+        try:
+            probe = socket_type(address=None, privileged=False)
+        except Exception as exc:
+            if exc.__class__.__name__ != "SocketPermissionError":
+                raise
+
+            _ICMP_UNPRIVILEGED_AVAILABLE = False
+            logger.warning(
+                "[LANScanner] Unprivileged ICMP is unavailable on this "
+                "system (%s). ICMP discovery will be skipped for this "
+                "process; continuing with getmac.",
+                exc,
+            )
+        else:
+            _ICMP_UNPRIVILEGED_AVAILABLE = True
+            logger.info(
+                "[LANScanner] Unprivileged ICMP socket permission confirmed."
+            )
+        finally:
+            if probe is not None:
+                probe.close()
+
+        return bool(_ICMP_UNPRIVILEGED_AVAILABLE)
+
 
 
 def is_private_lan_or_tailscale_ip(ip_str: str) -> bool:
@@ -121,9 +166,15 @@ def scan_active_lan_peers(
     max_subnet_hosts: int = 254,
     icmp_timeout: float = 0.8,
     icmp_count: int = 1,
+    cancel_event: Optional[threading.Event] = None,
 ) -> List[Dict[str, Any]]:
     # Discovers active LAN peers (IP + MAC) via unprivileged icmplib multiping and getmac
     scan_start: float = time.time()
+
+    if cancel_event is not None and cancel_event.is_set():
+        logger.info("[LANScanner] Scan cancelled before local network discovery.")
+        return []
+
     local_ips: List[str] = get_local_lan_ips()
     local_set: Set[str] = set(local_ips)
     subnet_targets: List[str] = _enumerate_local_subnet_hosts(local_ips, max_subnet_hosts=max_subnet_hosts)
@@ -141,6 +192,10 @@ def scan_active_lan_peers(
             seen_targets.add(subnet_ip)
             ordered_targets.append(subnet_ip)
 
+    if cancel_event is not None and cancel_event.is_set():
+        logger.info("[LANScanner] Scan cancelled during candidate preparation.")
+        return []
+
     if not ordered_targets:
         logger.info("[LANScanner] No candidate private LAN hosts available to scan.")
         return []
@@ -154,38 +209,56 @@ def scan_active_lan_peers(
     icmp_used: bool = False
 
     # Stage 1: Unprivileged ICMP sweep via icmplib (privileged=False) populates OS neighbor cache and finds live IPs
+    if cancel_event is not None and cancel_event.is_set():
+        logger.info("[LANScanner] Scan cancelled before ICMP discovery.")
+        return []
+
     try:
         from icmplib import multiping
 
-        icmp_start: float = time.time()
-        logger.debug(
-            f"[LANScanner] Running icmplib.multiping(privileged=False) on {len(ordered_targets)} host(s)..."
-        )
-        hosts = multiping(
-            ordered_targets,
-            count=max(1, int(icmp_count)),
-            interval=0.1,
-            timeout=cast(int, icmp_timeout),
-            concurrent_tasks=64,
-            privileged=False,
-        )
-        icmp_used = True
-        icmp_ms: float = (time.time() - icmp_start) * 1000.0
-        for host_res in hosts:
-            if getattr(host_res, "is_alive", False):
-                ip_val: str = str(getattr(host_res, "address", "")).strip()
-                rtt_val: float = float(getattr(host_res, "avg_rtt", 0.0) or 0.0)
-                if ip_val:
-                    alive_entries[ip_val] = {
-                        "ip": ip_val,
-                        "mac": "",
-                        "rtt_ms": round(rtt_val, 2),
-                        "icmp_alive": True,
-                    }
-        logger.info(
-            f"[LANScanner] icmplib sweep finished in {icmp_ms:.0f}ms: "
-            f"{len(alive_entries)}/{len(ordered_targets)} host(s) responded to ICMP."
-        )
+        if not _unprivileged_icmp_available():
+            logger.debug(
+                "[LANScanner] Skipping ICMP sweep because unprivileged "
+                "ICMP socket permission is unavailable."
+            )
+        else:
+            icmp_start: float = time.time()
+            logger.debug(
+                f"[LANScanner] Running icmplib.multiping(privileged=False) on {len(ordered_targets)} host(s)..."
+            )
+            hosts = multiping(
+                ordered_targets,
+                count=max(1, int(icmp_count)),
+                interval=0.1,
+                timeout=cast(int, icmp_timeout),
+                concurrent_tasks=64,
+                privileged=False,
+            )
+
+            if cancel_event is not None and cancel_event.is_set():
+                logger.info(
+                    "[LANScanner] Scan cancelled after ICMP discovery; "
+                    "discarding ICMP results."
+                )
+                return []
+
+            icmp_used = True
+            icmp_ms: float = (time.time() - icmp_start) * 1000.0
+            for host_res in hosts:
+                if getattr(host_res, "is_alive", False):
+                    ip_val: str = str(getattr(host_res, "address", "")).strip()
+                    rtt_val: float = float(getattr(host_res, "avg_rtt", 0.0) or 0.0)
+                    if ip_val:
+                        alive_entries[ip_val] = {
+                            "ip": ip_val,
+                            "mac": "",
+                            "rtt_ms": round(rtt_val, 2),
+                            "icmp_alive": True,
+                        }
+            logger.info(
+                f"[LANScanner] icmplib sweep finished in {icmp_ms:.0f}ms: "
+                f"{len(alive_entries)}/{len(ordered_targets)} host(s) responded to ICMP."
+            )
     except ImportError:
         from core.dependencies import notify_missing_dependency
 
@@ -201,6 +274,10 @@ def scan_active_lan_peers(
         )
 
     # Stage 2: Resolve MAC addresses via getmac for alive hosts (and neighbor check for hosts that block ICMP)
+    if cancel_event is not None and cancel_event.is_set():
+        logger.info("[LANScanner] Scan cancelled before MAC resolution.")
+        return []
+
     mac_start: float = time.time()
     mac_targets: List[str] = list(alive_entries.keys())
     if not icmp_used:
@@ -227,22 +304,68 @@ def scan_active_lan_peers(
             return None
 
         max_workers: int = min(32, max(4, len(mac_targets)))
-        with ThreadPoolExecutor(max_workers=max_workers) as pool:
-            futures = [pool.submit(_lookup_pair, ip_addr) for ip_addr in mac_targets]
-            for fut in as_completed(futures):
-                res = fut.result()
-                if res is not None:
-                    ip_key: str = res["ip"]
-                    mac_val: str = res["mac"]
-                    if ip_key in alive_entries:
-                        alive_entries[ip_key]["mac"] = mac_val
-                    else:
-                        alive_entries[ip_key] = {
-                            "ip": ip_key,
-                            "mac": mac_val,
-                            "rtt_ms": None,
-                            "icmp_alive": False,
-                        }
+        pool = ThreadPoolExecutor(max_workers=max_workers)
+        futures = [
+            pool.submit(_lookup_pair, ip_addr)
+            for ip_addr in mac_targets
+        ]
+        pending = set(futures)
+        cancelled = False
+
+        try:
+            while pending:
+                if cancel_event is not None and cancel_event.is_set():
+                    cancelled = True
+                    logger.info(
+                        "[LANScanner] Cancellation detected during MAC resolution; "
+                        "cancelling pending lookups."
+                    )
+                    break
+
+                completed, pending = wait(
+                    pending,
+                    timeout=0.1,
+                    return_when=FIRST_COMPLETED,
+                )
+
+                for fut in completed:
+                    if fut.cancelled():
+                        continue
+
+                    res = fut.result()
+                    if res is not None:
+                        ip_key: str = res["ip"]
+                        mac_val: str = res["mac"]
+                        if ip_key in alive_entries:
+                            alive_entries[ip_key]["mac"] = mac_val
+                        else:
+                            alive_entries[ip_key] = {
+                                "ip": ip_key,
+                                "mac": mac_val,
+                                "rtt_ms": None,
+                                "icmp_alive": False,
+                            }
+        finally:
+            if cancel_event is not None and cancel_event.is_set():
+                cancelled = True
+
+            if cancelled:
+                for fut in pending:
+                    fut.cancel()
+
+            # Running getmac calls cannot be forcibly terminated. Do not block
+            # the caller waiting for them after cancellation.
+            pool.shutdown(
+                wait=not cancelled,
+                cancel_futures=cancelled,
+            )
+
+        if cancelled:
+            logger.info(
+                "[LANScanner] MAC resolution cancelled; "
+                "discarding partial discovery results."
+            )
+            return []
     except ImportError:
         getmac_available = False
         from core.dependencies import notify_missing_dependency
@@ -254,6 +377,10 @@ def scan_active_lan_peers(
         )
     except Exception as exc:
         logger.warning(f"[LANScanner] getmac batch resolution failed: {exc}")
+
+    if cancel_event is not None and cancel_event.is_set():
+        logger.info("[LANScanner] Scan cancelled after MAC resolution.")
+        return []
 
     mac_ms: float = (time.time() - mac_start) * 1000.0
     if getmac_available:

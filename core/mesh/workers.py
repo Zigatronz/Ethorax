@@ -15,7 +15,13 @@ class MeshScanWorker(QThread):
         self.manager: MeshManager = manager
 
     def run(self) -> None:
+        generation: int = self.manager.get_discovery_generation()
         results: List[Dict[str, Any]] = self.manager.discover_lan_peers()
+
+        # A scan invalidated by manager shutdown must not report normal completion.
+        if not self.manager.is_discovery_generation_current(generation):
+            return
+
         self.scan_completed.emit(results)
 
 
