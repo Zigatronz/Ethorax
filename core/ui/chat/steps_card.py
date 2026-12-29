@@ -6,6 +6,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QPlainTextEdit,
     QSizePolicy,
     QVBoxLayout,
     QWidget,
@@ -203,6 +204,71 @@ class AIStepsCard(QFrame):
 
         self.steps_layout.addWidget(row_frame)
         self._sync_header()
+
+    def update_step(self, title: str, detail: str) -> bool:
+        # Updates the most recent matching step without creating another row.
+        clean_title: str = str(title or "Step").strip()
+        clean_detail: str = str(detail or "").strip()
+
+        for index in range(len(self._steps) - 1, -1, -1):
+            if self._steps[index].get("title") != clean_title:
+                continue
+
+            item = self.steps_layout.itemAt(index)
+            row_frame = item.widget() if item is not None else None
+            if not isinstance(row_frame, QFrame):
+                return False
+
+            detail_label = row_frame.findChild(QLabel, "aiStepDetail")
+            detail_edit = row_frame.findChild(QPlainTextEdit, "aiStepDetailEdit")
+            layout = row_frame.layout()
+
+            if not clean_detail:
+                detail_widget = detail_label or detail_edit
+                if detail_widget is not None and layout is not None:
+                    layout.removeWidget(detail_widget)
+                    detail_widget.deleteLater()
+            elif detail_edit is not None:
+                detail_edit.setPlainText(clean_detail)
+            elif detail_label is not None and (
+                len(clean_detail) <= 1800 and clean_detail.count("\\n") <= 28
+            ):
+                detail_label.setText(clean_detail)
+            else:
+                if detail_label is not None and layout is not None:
+                    layout.removeWidget(detail_label)
+                    detail_label.deleteLater()
+
+                if layout is not None:
+                    if len(clean_detail) <= 1800 and clean_detail.count("\\n") <= 28:
+                        detail_widget = QLabel(clean_detail)
+                        detail_widget.setObjectName("aiStepDetail")
+                        detail_widget.setMinimumWidth(0)
+                        detail_widget.setSizePolicy(
+                            QSizePolicy.Policy.Ignored,
+                            QSizePolicy.Policy.Preferred,
+                        )
+                        detail_widget.setWordWrap(True)
+                        detail_widget.setTextInteractionFlags(
+                            Qt.TextInteractionFlag.TextSelectableByMouse
+                        )
+                    else:
+                        detail_widget = QPlainTextEdit(clean_detail)
+                        detail_widget.setObjectName("aiStepDetailEdit")
+                        detail_widget.setReadOnly(True)
+                        detail_widget.setMinimumWidth(0)
+                        detail_widget.setFixedHeight(260)
+                        detail_widget.setStyleSheet(
+                            "QPlainTextEdit { background: transparent; color: #94a3b8; border: none; "
+                            "font-family: monospace; font-size: 10px; padding: 0px; }"
+                        )
+                    layout.addWidget(detail_widget)
+
+            self._steps[index]["detail"] = clean_detail
+            self._sync_header()
+            return True
+
+        return False
 
     def set_expanded(self, expanded: bool) -> None:
         self._is_expanded = bool(expanded)

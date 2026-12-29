@@ -2,14 +2,22 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+import threading
 import urllib.request
 from datetime import datetime
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 from PySide6.QtCore import QObject, QThread, Signal
 from core.llm.submodels import generate_session_title_via_slm
 from core.logger import logger
+from core.llm.model_lifecycle import (
+    ModelKey,
+    ModelLifecycleState,
+    ModelLifecycleTransition,
+    model_request_registry,
+)
 from core.ui.settings.config_store import (
     get_configured_main_model,
+    get_configured_slm_model,
     get_configured_tool_filter_model,
     get_os_username,
     load_settings,
@@ -18,6 +26,11 @@ from core.ui.settings.config_store import (
 
 # Global pool of background threads to prevent premature C++ QThread destruction while running
 _ACTIVE_KEEP_ALIVE_THREADS: Set[QThread] = set()
+_ACTIVE_MODEL_WARMUP_BATCHES: Set[QObject] = set()
+
+# One in-flight initialization worker per canonical Ollama model identity.
+_WARMUP_JOBS_LOCK = threading.RLock()
+_ACTIVE_MODEL_WARMUP_JOBS: Dict[ModelKey, "_ModelWarmupJob"] = {}
 
 # Cached hardware VRAM (MB) and per-model native context lengths
 _DETECTED_VRAM_MB_CACHE: Optional[int] = None
@@ -441,22 +454,119 @@ class OllamaKeepAliveWorker(QThread):
         model_name: str,
         keep_alive: str = "10m",
         parent: Optional[QObject] = None,
+        unload: bool = False,
     ) -> None:
         super().__init__(parent)
         self.host: str = host
         self.port: int = port
         self.model_name: str = model_name
         self.keep_alive: str = keep_alive
+        self.unload: bool = unload
 
     def run(self) -> None:
-        # Sends empty token prompt with keep_alive to lock model into GPU VRAM
+        """Load or unload one model under registry transition ownership."""
         endpoint: str = f"http://{self.host}:{self.port}/api/generate"
+        transition: Optional[ModelLifecycleTransition] = None
+
+        operation: str = "unload" if self.unload else "load/keep-alive"
+        keep_alive_value: str = "0" if self.unload else self.keep_alive
+
+        # Claim lifecycle ownership before making any Ollama request.
+        try:
+            if self.unload:
+                logger.info(
+                    f"[ModelLifecycle] Waiting to unload '{self.model_name}' "
+                    f"at {self.host}:{self.port}."
+                )
+                transition = model_request_registry.begin_unload_transition(
+                    self.host,
+                    self.port,
+                    self.model_name,
+                    timeout=120.0,
+                )
+            else:
+                logger.info(
+                    f"[ModelLifecycle] Requesting load ownership for "
+                    f"'{self.model_name}' at {self.host}:{self.port}."
+                )
+                transition = model_request_registry.begin_load_transition(
+                    self.host,
+                    self.port,
+                    self.model_name,
+                    timeout=120.0,
+                )
+
+        except Exception as exc:
+            logger.error(
+                f"[ModelLifecycle] Could not claim {operation} transition "
+                f"for '{self.model_name}': {exc}",
+                exc_info=True,
+            )
+            self.keep_alive_finished.emit(
+                False,
+                self.model_name,
+                str(exc),
+            )
+            return
+
+        if transition is None:
+            if not self.unload:
+                try:
+                    current_state = model_request_registry.get_state(
+                        self.host,
+                        self.port,
+                        self.model_name,
+                    )
+                except Exception as exc:
+                    logger.error(
+                        f"[ModelLifecycle] Could not inspect state for "
+                        f"'{self.model_name}': {exc}",
+                        exc_info=True,
+                    )
+                    self.keep_alive_finished.emit(
+                        False, self.model_name, str(exc)
+                    )
+                    return
+
+                if current_state == ModelLifecycleState.READY:
+                    message = "Model is already ready."
+                    logger.info(
+                        f"[ModelLifecycle] Skipping duplicate load for "
+                        f"'{self.model_name}': already ready."
+                    )
+                    self.keep_alive_finished.emit(
+                        True, self.model_name, message
+                    )
+                    return
+
+                message = (
+                    "Model initialization is already in progress; "
+                    "this worker did not acquire ownership."
+                )
+            else:
+                message = (
+                    "Unload could not acquire transition ownership, "
+                    "or active requests did not finish within 120 seconds."
+                )
+
+            logger.warning(
+                f"[ModelLifecycle] {message} Model='{self.model_name}'."
+            )
+            self.keep_alive_finished.emit(
+                False, self.model_name, message
+            )
+            return
+
+        logger.info(
+            f"[ModelLifecycle] Starting {operation} for '{self.model_name}' "
+            f"with keep_alive={keep_alive_value} at {endpoint}."
+        )
+
         payload: Dict[str, Any] = {
             "model": self.model_name,
             "prompt": "",
-            "keep_alive": self.keep_alive,
+            "keep_alive": keep_alive_value,
         }
-        logger.debug(f"Pre-warming model '{self.model_name}' with keep_alive={self.keep_alive} at {endpoint}")
 
         try:
             raw_data: bytes = json.dumps(payload).encode("utf-8")
@@ -466,47 +576,539 @@ class OllamaKeepAliveWorker(QThread):
                 headers={"Content-Type": "application/json"},
                 method="POST",
             )
+
             with urllib.request.urlopen(req, timeout=60.0) as resp:
                 resp.read()
-                logger.info(
-                    f"Model '{self.model_name}' successfully pre-warmed and kept alive in VRAM for {self.keep_alive}."
-                )
-                self.keep_alive_finished.emit(True, self.model_name, "Model kept alive in VRAM")
+
         except Exception as exc:
-            logger.debug(f"Keep-alive ping for '{self.model_name}' returned: {exc}")
-            self.keep_alive_finished.emit(False, self.model_name, str(exc))
+            logger.error(
+                f"[ModelLifecycle] {operation} failed for "
+                f"'{self.model_name}': {exc}",
+                exc_info=True,
+            )
 
+            try:
+                if self.unload:
+                    model_request_registry.complete_unload_transition(
+                        transition,
+                        success=False,
+                        error=str(exc),
+                    )
+                else:
+                    model_request_registry.complete_load_transition(
+                        transition,
+                        success=False,
+                        error=str(exc),
+                    )
+            except Exception:
+                logger.exception(
+                    f"[ModelLifecycle] Failed to record {operation} "
+                    f"failure for '{self.model_name}'."
+                )
 
-def warm_up_both_models(keep_alive: str = "10m") -> None:
-    # Pre-warms Main LLM (and optional dedicated Tool Filter model only if explicitly configured) in VRAM
-    settings: Dict[str, Any] = load_settings()
-    host: str = str(settings.get("ollama_host", "127.0.0.1"))
-    port: int = int(settings.get("ollama_port", 11434))
-    filter_model: str = get_configured_tool_filter_model(settings)
-    main_model: str = get_configured_main_model(settings)
+            self.keep_alive_finished.emit(
+                False, self.model_name, str(exc)
+            )
+            return
 
-    models_to_warm: Set[str] = {main_model}
-    if filter_model and filter_model != main_model:
-        models_to_warm.add(filter_model)
+        # Commit the registry state only after the HTTP request succeeds.
+        try:
+            if self.unload:
+                model_request_registry.complete_unload_transition(
+                    transition,
+                    success=True,
+                )
+                message = "Model unloaded from Ollama."
+            else:
+                model_request_registry.complete_load_transition(
+                    transition,
+                    success=True,
+                )
+                message = (
+                    f"Model kept alive with keep_alive={keep_alive_value}."
+                )
 
-    for model_name in models_to_warm:
-        if not model_name.strip():
-            continue
-        worker = OllamaKeepAliveWorker(
-            host=host,
-            port=port,
-            model_name=model_name,
-            keep_alive=keep_alive,
-            parent=None,
+        except Exception as exc:
+            logger.error(
+                f"[ModelLifecycle] Could not commit successful {operation} "
+                f"for '{self.model_name}': {exc}",
+                exc_info=True,
+            )
+            self.keep_alive_finished.emit(
+                False, self.model_name, str(exc)
+            )
+            return
+
+        logger.info(
+            f"[ModelLifecycle] {operation} completed for "
+            f"'{self.model_name}': {message}"
         )
-        _ACTIVE_KEEP_ALIVE_THREADS.add(worker)
+        self.keep_alive_finished.emit(
+            True, self.model_name, message
+        )
 
-        def _cleanup(w: QThread = worker) -> None:
-            _ACTIVE_KEEP_ALIVE_THREADS.discard(w)
-            w.deleteLater()
 
-        worker.finished.connect(_cleanup)
-        worker.start()
+class _ModelWarmupJob:
+    """Shared ownership of one in-flight model initialization."""
+
+    def __init__(
+        self,
+        key: ModelKey,
+        worker: OllamaKeepAliveWorker,
+        keep_alive: str,
+    ) -> None:
+        self.key: ModelKey = key
+        self.worker: OllamaKeepAliveWorker = worker
+        self.keep_alive: str = keep_alive
+        self.subscribers: Set["_ModelWarmupBatch"] = set()
+
+
+class _ModelWarmupBatch(QObject):
+    """Collects independent model results for one caller's warmup batch."""
+
+    progress: Signal = Signal(int, int, str)
+    completed: Signal = Signal(bool, str)
+    result_received: Signal = Signal(bool, str, str)
+
+    def __init__(
+        self,
+        total: int,
+        on_progress: Optional[Callable[[int, int, str], None]] = None,
+        on_complete: Optional[Callable[[bool, str], None]] = None,
+    ) -> None:
+        super().__init__()
+
+        self._total: int = total
+        self._completed_count: int = 0
+        self._failures: List[str] = []
+        self._on_progress: Optional[
+            Callable[[int, int, str], None]
+        ] = on_progress
+        self._on_complete: Optional[
+            Callable[[bool, str], None]
+        ] = on_complete
+
+        # Serializes cancellation against callback delivery and result handling.
+        self._subscription_lock = threading.RLock()
+        self._cancelled: bool = False
+        self._finished: bool = False
+
+        self.progress.connect(self._forward_progress)
+        self.completed.connect(self._forward_completion)
+
+        # The batch QObject receives results on its owning Qt thread.
+        self.result_received.connect(self._record_result)
+
+    def cancel(self) -> None:
+        """Detach this subscriber without stopping shared workers."""
+
+        with self._subscription_lock:
+            if self._cancelled or self._finished:
+                return
+
+            self._cancelled = True
+            self._on_progress = None
+            self._on_complete = None
+
+            # Lock ordering is batch lock -> global jobs lock.
+            # Completion distribution never acquires the batch lock while
+            # holding the global jobs lock.
+            with _WARMUP_JOBS_LOCK:
+                detached_jobs = 0
+
+                for job in tuple(_ACTIVE_MODEL_WARMUP_JOBS.values()):
+                    if self in job.subscribers:
+                        job.subscribers.discard(self)
+                        detached_jobs += 1
+
+                _ACTIVE_MODEL_WARMUP_BATCHES.discard(self)
+
+            logger.info(
+                "[ModelLifecycle] Warmup subscription cancelled: "
+                f"detached_jobs={detached_jobs}, "
+                f"completed={self._completed_count}/{self._total}."
+            )
+
+        # Do not interrupt workers. They may have other subscribers.
+        # Deferred deletion lets Qt finish processing already-posted events.
+        try:
+            self.deleteLater()
+        except RuntimeError:
+            logger.debug(
+                "[ModelLifecycle] Warmup batch QObject was already deleted."
+            )
+
+    def _forward_progress(
+        self,
+        completed: int,
+        total: int,
+        model_name: str,
+    ) -> None:
+        with self._subscription_lock:
+            if self._cancelled or self._finished:
+                return
+
+            callback = self._on_progress
+            if callback is not None:
+                callback(completed, total, model_name)
+
+    def _forward_completion(
+        self,
+        success: bool,
+        message: str,
+    ) -> None:
+        with self._subscription_lock:
+            if self._cancelled:
+                return
+
+            callback = self._on_complete
+            if callback is not None:
+                callback(success, message)
+
+    def _record_result(
+        self,
+        success: bool,
+        model_name: str,
+        message: str,
+    ) -> None:
+        with self._subscription_lock:
+            if self._cancelled or self._finished:
+                logger.debug(
+                    "[ModelLifecycle] Ignoring result for inactive "
+                    "warmup subscription: model='%s'.",
+                    model_name,
+                )
+                return
+
+            self._completed_count += 1
+
+            if success:
+                logger.info(
+                    f"[ModelLifecycle] Initialization completed for "
+                    f"'{model_name}'."
+                )
+            else:
+                detail: str = (
+                    message.strip() or "No error details returned."
+                )
+                self._failures.append(f"{model_name}: {detail}")
+
+                logger.warning(
+                    f"[ModelLifecycle] Initialization failed for "
+                    f"'{model_name}': {detail}"
+                )
+
+            self.progress.emit(
+                self._completed_count,
+                self._total,
+                model_name,
+            )
+
+            # A progress callback is allowed to cancel this subscription.
+            if self._cancelled:
+                return
+
+            if self._completed_count < self._total:
+                return
+
+            self._finished = True
+
+            all_successful: bool = not self._failures
+            summary: str = "; ".join(self._failures)
+
+            if all_successful:
+                logger.info(
+                    f"[ModelLifecycle] All {self._total} configured "
+                    "models initialized successfully."
+                )
+            else:
+                logger.warning(
+                    f"[ModelLifecycle] Initialization finished with "
+                    f"{len(self._failures)} failure(s): {summary}"
+                )
+
+            self.completed.emit(all_successful, summary)
+
+            # Clear callback references after completion.
+            self._on_progress = None
+            self._on_complete = None
+
+            with _WARMUP_JOBS_LOCK:
+                _ACTIVE_MODEL_WARMUP_BATCHES.discard(self)
+            self.deleteLater()
+
+
+def _complete_model_warmup_job(
+    job: _ModelWarmupJob,
+    success: bool,
+    model_name: str,
+    message: str,
+) -> None:
+    """Publish one worker result to every batch subscribed to its job."""
+
+    with _WARMUP_JOBS_LOCK:
+        current = _ACTIVE_MODEL_WARMUP_JOBS.get(job.key)
+
+        # Ignore duplicate or stale completion notifications.
+        if current is not job:
+            logger.warning(
+                "[ModelLifecycle] Ignoring stale warmup completion "
+                f"for model='{model_name}', key={job.key}."
+            )
+            return
+
+        _ACTIVE_MODEL_WARMUP_JOBS.pop(job.key, None)
+
+        subscribers = tuple(job.subscribers)
+        job.subscribers.clear()
+
+    logger.info(
+        "[ModelLifecycle] Distributing shared warmup result: "
+        f"model='{model_name}', subscribers={len(subscribers)}, "
+        f"success={success}."
+    )
+
+    for batch in subscribers:
+        batch.result_received.emit(
+            success,
+            model_name,
+            message,
+        )
+
+
+def warm_up_both_models(
+    keep_alive: str = "10m",
+    on_progress: Optional[Callable[[int, int, str], None]] = None,
+    on_complete: Optional[Callable[[bool, str], None]] = None,
+) -> Optional[_ModelWarmupBatch]:
+    """Warm the Main LLM and effective router SLM with shared workers."""
+
+    settings: Dict[str, Any] = load_settings()
+    host: str = str(
+        settings.get("ollama_host", "127.0.0.1")
+    ).strip() or "127.0.0.1"
+    port: int = int(settings.get("ollama_port", 11434))
+
+    main_model: str = get_configured_main_model(settings).strip()
+    router_model: str = (
+        get_configured_tool_filter_model(settings)
+        or get_configured_slm_model(settings)
+    ).strip()
+
+    # Resolve and deduplicate by the same identity used by the lifecycle
+    # registry. This also handles normalized host/model identity consistently.
+    models_to_warm: List[Tuple[ModelKey, str]] = []
+    seen_keys: Set[ModelKey] = set()
+
+    for model_name in (main_model, router_model):
+        if not model_name:
+            continue
+
+        try:
+            key = model_request_registry.make_key(
+                host,
+                port,
+                model_name,
+            )
+        except Exception as exc:
+            message = (
+                f"Invalid Ollama model identity for '{model_name}': {exc}"
+            )
+            logger.error(f"[ModelLifecycle] {message}")
+
+            if on_complete is not None:
+                on_complete(False, message)
+            return
+
+        if key not in seen_keys:
+            seen_keys.add(key)
+            models_to_warm.append((key, model_name))
+
+    if not models_to_warm:
+        message = "No Main LLM or router SLM model is configured."
+        logger.error(f"[ModelLifecycle] {message}")
+
+        if on_complete is not None:
+            on_complete(False, message)
+        return
+
+    logger.info(
+        "[ModelLifecycle] Starting or joining initialization for "
+        f"{len(models_to_warm)} unique model identity(ies): "
+        f"{[model_name for _, model_name in models_to_warm]}"
+    )
+
+    batch = _ModelWarmupBatch(
+        total=len(models_to_warm),
+        on_progress=on_progress,
+        on_complete=on_complete,
+    )
+    with _WARMUP_JOBS_LOCK:
+        _ACTIVE_MODEL_WARMUP_BATCHES.add(batch)
+
+    workers_to_start: List[OllamaKeepAliveWorker] = []
+    started_workers: Set[OllamaKeepAliveWorker] = set()
+
+    try:
+        for key, model_name in models_to_warm:
+            with _WARMUP_JOBS_LOCK:
+                job = _ACTIVE_MODEL_WARMUP_JOBS.get(key)
+
+                if job is not None:
+                    job.subscribers.add(batch)
+
+                    if job.keep_alive != keep_alive:
+                        logger.warning(
+                            "[ModelLifecycle] Warmup request joined an "
+                            "existing job with a different keep_alive value. "
+                            f"Model='{model_name}', "
+                            f"active='{job.keep_alive}', "
+                            f"requested='{keep_alive}'. "
+                            "The existing job's value takes precedence."
+                        )
+                    else:
+                        logger.info(
+                            "[ModelLifecycle] Joining existing warmup job "
+                            f"for '{model_name}'."
+                        )
+
+                    continue
+
+                worker = OllamaKeepAliveWorker(
+                    host=host,
+                    port=port,
+                    model_name=model_name,
+                    keep_alive=keep_alive,
+                    parent=None,
+                )
+
+                job = _ModelWarmupJob(
+                    key=key,
+                    worker=worker,
+                    keep_alive=keep_alive,
+                )
+                job.subscribers.add(batch)
+
+                # Publish the job before starting the thread. A concurrent
+                # batch can now subscribe instead of creating another worker.
+                _ACTIVE_MODEL_WARMUP_JOBS[key] = job
+                _ACTIVE_KEEP_ALIVE_THREADS.add(worker)
+                workers_to_start.append(worker)
+
+                def _cleanup(
+                    w: QThread = worker,
+                ) -> None:
+                    with _WARMUP_JOBS_LOCK:
+                        _ACTIVE_KEEP_ALIVE_THREADS.discard(w)
+                    w.deleteLater()
+
+                worker.finished.connect(_cleanup)
+
+                worker.keep_alive_finished.connect(
+                    lambda success, completed_model, message,
+                    shared_job=job: _complete_model_warmup_job(
+                        shared_job,
+                        success,
+                        completed_model,
+                        message,
+                    )
+                )
+
+        logger.info(
+            "[ModelLifecycle] Warmup batch registered: "
+            f"models={len(models_to_warm)}, "
+            f"new_workers={len(workers_to_start)}, "
+            f"joined_jobs={len(models_to_warm) - len(workers_to_start)}."
+        )
+
+        # Start only newly created workers. Existing jobs already have an
+        # active worker and will notify every subscribed batch on completion.
+        for worker in workers_to_start:
+            try:
+                worker.start()
+            except Exception:
+                # QThread.start() may raise after the underlying thread has
+                # already begun. Preserve that worker if it is running.
+                if worker.isRunning():
+                    started_workers.add(worker)
+                raise
+            else:
+                started_workers.add(worker)
+
+    except Exception as exc:
+        logger.exception(
+            "[ModelLifecycle] Failed to register or start warmup batch."
+        )
+
+        # Successfully started workers must remain registered. Workers that
+        # never started cannot produce a completion signal, so invalidate
+        # only their own jobs and release their references.
+        failed_jobs = []
+
+        with _WARMUP_JOBS_LOCK:
+            for job in tuple(_ACTIVE_MODEL_WARMUP_JOBS.values()):
+                job.subscribers.discard(batch)
+
+            for worker in workers_to_start:
+                if worker in started_workers or worker.isRunning():
+                    continue
+
+                for key, job in tuple(_ACTIVE_MODEL_WARMUP_JOBS.items()):
+                    if job.worker is not worker:
+                        continue
+
+                    # Identity check prevents deleting a replacement job.
+                    if _ACTIVE_MODEL_WARMUP_JOBS.get(key) is job:
+                        _ACTIVE_MODEL_WARMUP_JOBS.pop(key, None)
+
+                    other_subscribers = tuple(
+                        subscriber
+                        for subscriber in job.subscribers
+                        if subscriber is not batch
+                    )
+                    job.subscribers.clear()
+
+                    _ACTIVE_KEEP_ALIVE_THREADS.discard(worker)
+                    failed_jobs.append(
+                        (worker, other_subscribers, job.key[2])
+                    )
+                    break
+
+        # Notify other batches that joined a worker which never started.
+        # The failed batch receives its existing direct failure callback.
+        failure_message = (
+            "Warmup worker could not be started: "
+            f"{exc}"
+        )
+
+        for worker, subscribers, failed_model in failed_jobs:
+            logger.error(
+                "[ModelLifecycle] Removed unstarted warmup worker and "
+                f"invalidated its job: model='{failed_model}'."
+            )
+
+            for subscriber in subscribers:
+                subscriber.result_received.emit(
+                    False,
+                    failed_model,
+                    failure_message,
+                )
+
+            worker.deleteLater()
+
+        with _WARMUP_JOBS_LOCK:
+            _ACTIVE_MODEL_WARMUP_BATCHES.discard(batch)
+        batch.deleteLater()
+
+        if on_complete is not None:
+            on_complete(
+                False,
+                f"Could not start model initialization: {exc}",
+            )
+
+        return None
+
+    return batch
 
 
 class OllamaHealthCheckWorker(QThread):

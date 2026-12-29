@@ -26,7 +26,6 @@ from core.chat import (
     OllamaChatWorker,
     ThinkingEffortWorker,
     chat_session_manager,
-    warm_up_both_models,
 )
 from core.create_extension import CreateExtensionDialog
 from core.deep_research import DeepResearchWorker
@@ -186,6 +185,25 @@ class ChatOverlayWindow(
         self._geom_save_timer.setInterval(250)
         self._geom_save_timer.timeout.connect(self._persist_window_geometry)
 
+        # Delayed model lifecycle transitions.
+        self._model_lifecycle_stopping: bool = False
+        self._model_load_in_progress: bool = False
+        self._model_warmup_subscription: Optional[Any] = None
+
+        self._model_load_timer: QTimer = QTimer(self)
+        self._model_load_timer.setSingleShot(True)
+        self._model_load_timer.setInterval(5000)
+        self._model_load_timer.timeout.connect(
+            self._on_model_load_timeout
+        )
+
+        self._model_unload_timer: QTimer = QTimer(self)
+        self._model_unload_timer.setSingleShot(True)
+        self._model_unload_timer.setInterval(30000)
+        self._model_unload_timer.timeout.connect(
+            self._on_model_unload_timeout
+        )
+
         self._init_ui()
         self.installEventFilter(self)
         self.input_field.installEventFilter(self)
@@ -264,35 +282,140 @@ class ChatOverlayWindow(
 
         worker.finished.connect(_cleanup)
 
-    def stop_all_running_workers(self, timeout_ms: int = 2000) -> None:
-        # Stops active generation and waits briefly for tracked QThreads to finish before teardown
+    def stop_all_running_workers(self, timeout_ms: int = 2000) -> bool:
+        import time as _time
+
+        # One shared deadline prevents N workers from each consuming the full timeout.
+        timeout_ms = max(0, int(timeout_ms))
+        deadline = _time.monotonic() + timeout_ms / 1000.0
+
+        self._model_lifecycle_stopping = True
+        self._model_load_timer.stop()
+        self._model_unload_timer.stop()
+        self._cancel_model_warmup_subscription("application shutdown")
+
+        workers: List[QThread] = list(getattr(self, "_running_workers", set()))
+
+        def _worker_name(worker: QThread) -> str:
+            try:
+                name_method = getattr(worker, "objectName", None)
+                name = name_method() if callable(name_method) else ""
+                if isinstance(name, str) and name:
+                    return name
+                return type(worker).__name__
+            except RuntimeError:
+                return "<unavailable Qt worker>"
+
+        logger.info(
+            "[Shutdown] Beginning overlay worker shutdown: "
+            f"{len(workers)} tracked worker(s), timeout={timeout_ms}ms."
+        )
+
+        # Request cancellation before waiting, so every worker gets a chance to stop.
         if getattr(self, "_is_processing", False) and hasattr(self, "_on_stop_generation"):
             try:
                 self._on_stop_generation()
             except Exception as exc:
-                logger.debug(f"Error while stopping generation during cleanup: {exc}")
+                logger.warning(
+                    "[Shutdown] Error while requesting generation stop: "
+                    f"{type(exc).__name__}: {exc}"
+                )
 
         live_workers: List[QThread] = []
-        for w in list(getattr(self, "_running_workers", set())):
+
+        for worker in workers:
             try:
-                if w is not None and w.isRunning():
-                    abort_fn = getattr(w, "abort", None)
-                    if callable(abort_fn):
-                        try:
-                            abort_fn()
-                        except Exception:
-                            pass
-                    w.requestInterruption()
-                    live_workers.append(w)
+                if worker is None or not worker.isRunning():
+                    continue
+
+                worker_name = _worker_name(worker)
+
+                abort_fn = getattr(worker, "abort", None)
+                if callable(abort_fn):
+                    try:
+                        abort_fn()
+                    except Exception as exc:
+                        logger.warning(
+                            f"[Shutdown] Abort request failed for {worker_name}: "
+                            f"{type(exc).__name__}: {exc}"
+                        )
+
+                try:
+                    worker.requestInterruption()
+                except RuntimeError as exc:
+                    logger.debug(
+                        f"[Shutdown] Could not request interruption for "
+                        f"{worker_name}: {exc}"
+                    )
+
+                live_workers.append(worker)
+
             except RuntimeError:
                 continue
 
-        for w in live_workers:
+        # Every wait uses only the time remaining on the same deadline.
+        for worker in live_workers:
             try:
-                if w.isRunning():
-                    w.wait(max(100, int(timeout_ms)))
+                if not worker.isRunning():
+                    continue
+
+                remaining_ms = int(
+                    max(0.0, deadline - _time.monotonic()) * 1000.0
+                )
+
+                worker_name = _worker_name(worker)
+
+                if remaining_ms <= 0:
+                    logger.warning(
+                        f"[Shutdown] Deadline exhausted before waiting for "
+                        f"{worker_name}."
+                    )
+                    continue
+
+                wait_result = worker.wait(remaining_ms)
+
+                if wait_result or not worker.isRunning():
+                    logger.info(
+                        f"[Shutdown] Worker stopped: {worker_name}."
+                    )
+                else:
+                    logger.warning(
+                        f"[Shutdown] Worker remains active after its "
+                        f"{remaining_ms}ms remaining wait: {worker_name}."
+                    )
+
+            except RuntimeError as exc:
+                logger.debug(
+                    f"[Shutdown] Qt worker object became unavailable "
+                    f"during wait: {exc}"
+                )
+
+        # Recheck the original snapshot; report anything still running.
+        residual_workers: List[QThread] = []
+
+        for worker in workers:
+            try:
+                if worker is not None and worker.isRunning():
+                    residual_workers.append(worker)
             except RuntimeError:
                 continue
+
+        if residual_workers:
+            residual_names = [
+                _worker_name(worker) for worker in residual_workers
+            ]
+
+            logger.warning(
+                "[Shutdown] Overlay shutdown incomplete. "
+                f"{len(residual_workers)} worker(s) still running: "
+                f"{residual_names}"
+            )
+            return False
+
+        logger.info(
+            "[Shutdown] All workers in the shutdown snapshot have stopped."
+        )
+        return True
 
     def _init_ui(self) -> None:
         # Edge-to-edge full-window container for the bordered resizable 3-pane workspace
@@ -974,6 +1097,7 @@ class ChatOverlayWindow(
             self._set_send_button_running(self._is_processing)
         if self.isVisible():
             self._refresh_pending_attachments_bar()
+            self._schedule_model_load()
 
     def _matches_configured_shortcut(self, event: QKeyEvent, shortcut_text: str) -> bool:
         clean_sc: str = str(shortcut_text or "").strip()
@@ -1097,9 +1221,151 @@ class ChatOverlayWindow(
         if not self._is_restoring_geometry and self.isVisible():
             self._geom_save_timer.start()
 
+    def _schedule_model_load(self) -> None:
+        """Schedule model loading after a stable Chat open."""
+        if self._model_lifecycle_stopping:
+            return
+
+        self._model_unload_timer.stop()
+
+        if self.isVisible():
+            self._model_load_timer.start()
+            logger.debug(
+                "[ModelLifecycle] Model loading scheduled in 5 seconds."
+            )
+
+    def _schedule_model_unload(self) -> None:
+        """Schedule the post-hide lifecycle transition."""
+        if self._model_lifecycle_stopping:
+            return
+
+        self._model_load_timer.stop()
+        self._model_unload_timer.start()
+        logger.debug(
+            "[ModelLifecycle] Unload transition scheduled in 30 seconds."
+        )
+
+    def _cancel_model_warmup_subscription(self, reason: str) -> None:
+        """Detach the overlay from its current shared warmup batch."""
+        subscription = self._model_warmup_subscription
+        self._model_warmup_subscription = None
+
+        if subscription is None:
+            return
+
+        self._model_load_in_progress = False
+
+        try:
+            subscription.cancel()
+            logger.info(
+                "[ModelLifecycle] Overlay warmup subscription cancelled: "
+                f"reason='{reason}'."
+            )
+        except RuntimeError:
+            logger.debug(
+                "[ModelLifecycle] Warmup subscription was already deleted."
+            )
+
+    def _on_model_load_timeout(self) -> None:
+        """Load configured models after a stable Chat open."""
+        if self._model_lifecycle_stopping or not self.isVisible():
+            logger.debug(
+                "[ModelLifecycle] Skipping load: Chat hidden or shutting down."
+            )
+            return
+
+        if self._model_load_in_progress:
+            logger.debug(
+                "[ModelLifecycle] Initialization is already in progress; "
+                "not starting a duplicate batch."
+            )
+            self.input_field.setPlaceholderText("Initializing AI models…")
+            return
+
+        logger.info(
+            "[ModelLifecycle] Chat remained visible for 5 seconds; "
+            "initializing configured models."
+        )
+
+        self._model_load_in_progress = True
+        self.input_field.setPlaceholderText("Initializing AI models…")
+
+        from core.llm.context_and_health import warm_up_both_models
+
+        self._model_warmup_subscription = warm_up_both_models(
+            "-1",
+            on_progress=self._on_model_load_progress,
+            on_complete=self._on_model_load_finished,
+        )
+
+        if self._model_warmup_subscription is None:
+            self._model_load_in_progress = False
+
+    def _on_model_load_progress(
+        self,
+        completed: int,
+        total: int,
+        model_name: str,
+    ) -> None:
+        if self._model_lifecycle_stopping or not self.isVisible():
+            return
+
+        logger.debug(
+            f"[ModelLifecycle] Initialization progress: "
+            f"{completed}/{total}; model='{model_name}'."
+        )
+        self.input_field.setPlaceholderText(
+            f"Initializing AI models ({completed}/{total})…"
+        )
+
+    def _on_model_load_finished(
+        self,
+        success: bool,
+        message: str,
+    ) -> None:
+        # Always clear the in-flight state, including when Chat is hidden.
+        self._model_load_in_progress = False
+        self._model_warmup_subscription = None
+
+        if self._model_lifecycle_stopping or not self.isVisible():
+            logger.debug(
+                "[ModelLifecycle] Ignoring initialization UI result: "
+                "Chat is hidden or shutting down."
+            )
+            return
+
+        if success:
+            logger.info("[ModelLifecycle] Configured models are ready.")
+            self._refresh_input_placeholder()
+        else:
+            logger.warning(
+                f"[ModelLifecycle] Initialization did not fully succeed: "
+                f"{message}"
+            )
+            self.input_field.setPlaceholderText(
+                "AI initialization failed — check Ollama connection"
+            )
+
+    def _on_model_unload_timeout(self) -> None:
+        """Handle the stable-hide transition without unsafe unloading."""
+        if self._model_lifecycle_stopping or self.isVisible():
+            logger.debug(
+                "[ModelLifecycle] Skipping unload transition: "
+                "Chat reopened or application is shutting down."
+            )
+            return
+
+        logger.info(
+            "[ModelLifecycle] Chat remained hidden for 30 seconds. "
+            "Actual unloading is deferred until request leases are "
+            "integrated in Stage 7."
+        )
+
     def hideEvent(self, event: Any) -> None:
         self._persist_window_geometry()
         super().hideEvent(event)
+        self._cancel_model_warmup_subscription("Chat hidden")
+        self._schedule_model_unload()
 
     def closeEvent(self, event: QCloseEvent) -> None:
         # Clicking the OS titlebar close button hides Ethorax to tray and remembers window geometry
@@ -1112,4 +1378,4 @@ class ChatOverlayWindow(
         super().showEvent(event)
         QTimer.singleShot(0, self._reflow_transcript_bubbles)
         self.input_field.setFocus()
-        warm_up_both_models("10m")
+        self._schedule_model_load()

@@ -392,7 +392,12 @@ class CenterPaneTranscriptMixin():
     def _on_llm_thinking_extracted(self, thinking_text: str) -> None:
         clean_think: str = str(thinking_text or "").strip()
         if clean_think:
-            self._ensure_active_ai_steps_card("🧠 Model Reasoning", clean_think)
+            card = self._ensure_active_ai_steps_card()
+            if card is not None and not card.update_step(
+                "🧠 Model Reasoning",
+                clean_think,
+            ):
+                card.add_step("🧠 Model Reasoning", clean_think)
 
     def _on_llm_memory_injected(self, count: int, preview: str) -> None:
         if count > 0:

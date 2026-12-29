@@ -50,7 +50,7 @@ from core.messagebox import show_error_dialog, show_warning_dialog
 from core.tray import SystemTrayManager
 from core.hotkey import GlobalHotkeyEngine
 from core.ui.chat.overlay_window import ChatOverlayWindow
-from core.chat import OllamaHealthCheckWorker, warm_up_both_models
+from core.chat import OllamaHealthCheckWorker
 from core.extension_manager import extension_manager, extension_watcher
 from core.startup import SingleInstanceGuard, StartupSplashScreen, ExitingOverlayWindow
 from core.prompt_overlay import prompt_overlay
@@ -227,10 +227,12 @@ class EthoraxApplication:
             logger.debug("Hotkey 2nd stage: Switched from Prompt Overlay to 3-Pane Chat GUI.")
             return
 
-        # 1st stage: pre-warm both SLM and Main LLM for 10m in VRAM and summon Prompt Overlay
-        warm_up_both_models("10m")
+        # 1st stage: summon Prompt Overlay without loading Chat models.
         prompt_overlay.show_standard_launcher()
-        logger.debug("Hotkey 1st stage: Prompt Overlay summoned and models warmed up for 10m.")
+        logger.debug(
+            "Hotkey 1st stage: Prompt Overlay summoned; "
+            "Chat model loading remains deferred."
+        )
 
     def summon_chat_directly(self) -> None:
         # Summons the 3-Pane Chat GUI directly on the monitor containing the mouse cursor
@@ -888,9 +890,13 @@ class EthoraxApplication:
         self.quit_app(restart=True, as_admin=as_admin)
 
     def quit_app(self, restart: bool = False, as_admin: bool = False) -> None:
-        # Displays a borderless centered Exiting/Restarting floating card until shutdown completes
+        shutdown_budget_seconds: float = 6.0
+        watchdog_seconds: float = 8.0
+
+        # Preserve existing re-entrant exit/restart behavior.
         if self._is_exiting:
             return
+
         self._is_exiting = True
         self._is_restarting = bool(restart)
         self._restart_as_admin = bool(restart and as_admin)
@@ -901,6 +907,7 @@ class EthoraxApplication:
             action_label = "Restarting Ethorax..."
         else:
             action_label = "Exiting Ethorax..."
+
         logger.info(action_label)
 
         exiting_win: ExitingOverlayWindow = ExitingOverlayWindow(
@@ -911,100 +918,382 @@ class EthoraxApplication:
         exiting_win.show_exiting()
 
         shutdown_start: float = time.monotonic()
+        shutdown_deadline: float = (
+            shutdown_start + shutdown_budget_seconds
+        )
 
-        # Hard watchdog fallback so no hanging socket/thread can ever leave a zombie pythonw process
+        # The watchdog and normal finalizer must never both launch a restart.
+        exit_claim_lock = threading.Lock()
+        exit_claimed = False
+
+        def _claim_exit_owner(owner: str) -> bool:
+            nonlocal exit_claimed
+
+            with exit_claim_lock:
+                if exit_claimed:
+                    logger.warning(
+                        f"[ShutdownDiag] Exit ownership already claimed; "
+                        f"{owner} will not launch another process."
+                    )
+                    return False
+
+                exit_claimed = True
+                logger.info(
+                    f"[ShutdownDiag] Exit ownership claimed by {owner}."
+                )
+                return True
+
+        def _remaining_shutdown_ms() -> int:
+            remaining = shutdown_deadline - time.monotonic()
+            return max(0, int(remaining * 1000))
+
+        def _log_budget(stage: str) -> None:
+            elapsed_ms = (time.monotonic() - shutdown_start) * 1000
+            remaining_ms = _remaining_shutdown_ms()
+
+            logger.info(
+                f"[ShutdownDiag] {stage}: "
+                f"elapsed={elapsed_ms:.0f}ms, "
+                f"remaining={remaining_ms}ms."
+            )
+
         def _force_process_terminate() -> None:
-            logger.warning(f"[RestartDiag] WATCHDOG 4.0s fired before normal exit! restart={restart}, pid={os.getpid()}")
-            if restart:
-                try:
-                    self._launch_restarted_process()
-                except Exception as wd_exc:
-                    logger.error(f"[RestartDiag] Watchdog restart launch failed: {wd_exc}", exc_info=True)
-            self._flush_logs()
-            os._exit(0)
+            logger.warning(
+                f"[ShutdownDiag] WATCHDOG fired: "
+                f"elapsed={(time.monotonic() - shutdown_start) * 1000:.0f}ms, "
+                f"restart={restart}, pid={os.getpid()}."
+            )
 
-        watchdog_timer: threading.Timer = threading.Timer(4.0, _force_process_terminate)
+            # Ownership prevents duplicate restart launches, but must
+            # never prevent the watchdog from enforcing process termination.
+            watchdog_owns_exit = _claim_exit_owner("watchdog")
+
+            if watchdog_owns_exit and restart:
+                try:
+                    self._launch_restarted_process(
+                        as_admin=as_admin
+                    )
+                except Exception as wd_exc:
+                    logger.error(
+                        "[ShutdownDiag] Watchdog restart launch failed: "
+                        f"{wd_exc}",
+                        exc_info=True,
+                    )
+            elif not watchdog_owns_exit:
+                logger.warning(
+                    "[ShutdownDiag] Normal finalizer already owns exit; "
+                    "watchdog will terminate without launching another process."
+                )
+
+            try:
+                self._flush_logs()
+            finally:
+                os._exit(0)
+
+        watchdog_timer: threading.Timer = threading.Timer(
+            watchdog_seconds,
+            _force_process_terminate,
+        )
         watchdog_timer.daemon = True
         watchdog_timer.start()
 
-        def _perform_shutdown() -> None:
-            logger.info(f"[RestartDiag] _perform_shutdown() started (+{(time.monotonic() - shutdown_start)*1000:.0f}ms, restart={restart})")
+        def _run_shutdown_step(
+            name: str,
+            callback: Any,
+            *,
+            allow_after_deadline: bool = False,
+        ) -> bool:
+            remaining_ms = _remaining_shutdown_ms()
+
+            if remaining_ms <= 0 and not allow_after_deadline:
+                logger.warning(
+                    f"[ShutdownDiag] SKIPPED {name}: "
+                    "application shutdown deadline exhausted."
+                )
+                return False
+
+            started = time.monotonic()
+
+            logger.info(
+                f"[ShutdownDiag] START {name}: "
+                f"remaining={remaining_ms}ms."
+            )
+
             try:
-                logger.debug("[RestartDiag] Stopping hotkey_engine...")
-                self.hotkey_engine.stop()
-                logger.debug("[RestartDiag] hotkey_engine stopped.")
-                if prompt_overlay.is_visible():
-                    logger.debug("[RestartDiag] Hiding prompt_overlay...")
-                    prompt_overlay.hide_current()
-                logger.debug("[RestartDiag] Hiding tray_manager & stopping overlay workers...")
-                self.tray_manager.hide()
-                if hasattr(self.overlay, "stop_all_running_workers"):
-                    try:
-                        self.overlay.stop_all_running_workers(timeout_ms=2000)
-                    except Exception as w_exc:
-                        logger.warning(f"[RestartDiag] stop_all_running_workers warning: {w_exc}")
-                self.overlay.hide()
-                self.overlay.deleteLater()
-
-                exiting_win.set_status("Stopping extension file watcher...")
-                logger.debug("[RestartDiag] Stopping extension_watcher...")
-                extension_watcher.stop()
-                logger.debug("[RestartDiag] extension_watcher stopped.")
-
-                exiting_win.set_status("Stopping Task & Automation engine...")
-                logger.debug("[RestartDiag] Stopping task_engine...")
-                task_engine.stop()
-                logger.debug("[RestartDiag] task_engine stopped.")
-
-                exiting_win.set_status("Shutting down Peer-to-Peer Mesh server...")
-                logger.debug("[RestartDiag] Stopping mesh_manager...")
-                mesh_manager.stop()
-                logger.debug("[RestartDiag] mesh_manager stopped.")
-
-                if hasattr(searxng_manager, "stop"):
-                    try:
-                        logger.debug("[RestartDiag] Stopping searxng_manager...")
-                        searxng_manager.stop()
-                        logger.debug("[RestartDiag] searxng_manager stopped.")
-                    except Exception as sx_exc:
-                        logger.warning(f"[RestartDiag] searxng_manager.stop() warning: {sx_exc}")
-
-                exiting_win.set_status("Deactivating active extensions...")
-                logger.info("[RestartDiag] Deactivating active extensions...")
-                extension_manager.deactivate_all_active_extensions()
-                logger.info(f"[RestartDiag] Deactivated all active extensions (+{(time.monotonic() - shutdown_start)*1000:.0f}ms).")
-
-                exiting_win.set_status("Releasing single-instance lock...")
-                try:
-                    self.instance_guard.release()
-                except Exception as lock_exc:
-                    logger.warning(f"Single-instance release warning during shutdown: {lock_exc}")
-
-                if restart:
-                    exiting_win.set_status("Shutting down services before relaunch...")
-                else:
-                    exiting_win.set_status("Shutdown complete.")
+                callback()
             except Exception as exc:
-                logger.error(f"Error during shutdown sequence: {exc}", exc_info=True)
+                logger.error(
+                    f"[ShutdownDiag] FAILED {name}: {exc}",
+                    exc_info=True,
+                )
+                return False
+
+            elapsed_ms = (time.monotonic() - started) * 1000
+
+            logger.info(
+                f"[ShutdownDiag] COMPLETE {name}: "
+                f"elapsed={elapsed_ms:.0f}ms, "
+                f"remaining={_remaining_shutdown_ms()}ms."
+            )
+            return True
+
+        def _perform_shutdown() -> None:
+            _log_budget("_perform_shutdown started")
+
+            try:
+                exiting_win.set_status("Stopping global hotkey...")
+            except Exception:
+                pass
+
+            _run_shutdown_step(
+                "hotkey_engine.stop",
+                self.hotkey_engine.stop,
+            )
+
+            _run_shutdown_step(
+                "prompt_overlay.hide",
+                lambda: (
+                    prompt_overlay.hide_current()
+                    if prompt_overlay.is_visible()
+                    else None
+                ),
+            )
+
+            _run_shutdown_step(
+                "tray_manager.hide",
+                self.tray_manager.hide,
+            )
+
+            def _stop_overlay_workers() -> None:
+                if not hasattr(
+                    self.overlay,
+                    "stop_all_running_workers",
+                ):
+                    logger.debug(
+                        "[ShutdownDiag] Overlay worker shutdown "
+                        "method is unavailable."
+                    )
+                    return
+
+                remaining_ms = _remaining_shutdown_ms()
+
+                if remaining_ms <= 0:
+                    logger.warning(
+                        "[ShutdownDiag] Overlay worker wait skipped: "
+                        "no remaining budget."
+                    )
+                    return
+
+                completed = self.overlay.stop_all_running_workers(
+                    timeout_ms=remaining_ms
+                )
+
+                if completed is False:
+                    logger.warning(
+                        "[ShutdownDiag] Overlay workers remain active "
+                        "after the shared shutdown deadline."
+                    )
+
+            _run_shutdown_step(
+                "overlay.stop_all_running_workers",
+                _stop_overlay_workers,
+            )
+
+            # Hide and schedule deletion even if worker waiting was skipped.
+            _run_shutdown_step(
+                "overlay.hide",
+                self.overlay.hide,
+                allow_after_deadline=True,
+            )
+
+            _run_shutdown_step(
+                "overlay.deleteLater",
+                self.overlay.deleteLater,
+                allow_after_deadline=True,
+            )
+
+            try:
+                exiting_win.set_status(
+                    "Stopping extension file watcher..."
+                )
+            except Exception:
+                pass
+
+            _run_shutdown_step(
+                "extension_watcher.stop",
+                extension_watcher.stop,
+            )
+
+            try:
+                exiting_win.set_status(
+                    "Stopping Task & Automation engine..."
+                )
+            except Exception:
+                pass
+
+            _run_shutdown_step(
+                "task_engine.stop",
+                lambda: task_engine.stop(
+                    timeout_ms=_remaining_shutdown_ms()
+                ),
+            )
+
+            try:
+                exiting_win.set_status(
+                    "Shutting down Peer-to-Peer Mesh server..."
+                )
+            except Exception:
+                pass
+
+            _run_shutdown_step(
+                "mesh_manager.stop",
+                lambda: mesh_manager.stop(
+                    timeout=max(
+                        0.0,
+                        _remaining_shutdown_ms() / 1000.0,
+                    )
+                ),
+            )
+
+            searxng_stop = getattr(
+                searxng_manager,
+                "stop",
+                None,
+            )
+            if callable(searxng_stop):
+                _run_shutdown_step(
+                    "searxng_manager.stop",
+                    lambda: searxng_stop(
+                        timeout_ms=_remaining_shutdown_ms()
+                    ),
+                )
+            else:
+                logger.debug(
+                    "[ShutdownDiag] SearXNG manager has no stop method."
+                )
+
+            try:
+                exiting_win.set_status(
+                    "Deactivating active extensions..."
+                )
+            except Exception:
+                pass
+
+            _run_shutdown_step(
+                "extension_manager.deactivate_all_active_extensions",
+                extension_manager.deactivate_all_active_extensions,
+            )
+
+            # Releasing the single-instance lock is mandatory even if
+            # the optional shutdown budget has been exhausted.
+            try:
+                exiting_win.set_status(
+                    "Releasing single-instance lock..."
+                )
+            except Exception:
+                pass
+
+            _run_shutdown_step(
+                "instance_guard.release",
+                self.instance_guard.release,
+                allow_after_deadline=True,
+            )
+
+            _log_budget("_perform_shutdown finished")
+
+            if restart:
+                try:
+                    exiting_win.set_status(
+                        "Shutting down services before relaunch..."
+                    )
+                except Exception:
+                    pass
+            else:
+                try:
+                    exiting_win.set_status("Shutdown complete.")
+                except Exception:
+                    pass
 
             def _finalize_exit() -> None:
-                logger.info(f"[RestartDiag] _finalize_exit() entered (+{(time.monotonic() - shutdown_start)*1000:.0f}ms, restart={restart})")
+                logger.info(
+                    f"[ShutdownDiag] _finalize_exit entered: "
+                    f"elapsed={(time.monotonic() - shutdown_start) * 1000:.0f}ms, "
+                    f"remaining={_remaining_shutdown_ms()}ms, "
+                    f"restart={restart}."
+                )
+
+                if not _claim_exit_owner("normal finalizer"):
+                    return
+
                 watchdog_timer.cancel()
-                exiting_win.close_exiting()
+
+                try:
+                    exiting_win.close_exiting()
+                except Exception as close_exc:
+                    logger.warning(
+                        f"[ShutdownDiag] Exiting window close warning: "
+                        f"{close_exc}"
+                    )
+
                 self._exiting_window = None
-                self.app.processEvents()
-                self.app.quit()
-                self._flush_logs()
+
+                try:
+                    self.app.processEvents()
+                except Exception as event_exc:
+                    logger.warning(
+                        f"[ShutdownDiag] processEvents warning: "
+                        f"{event_exc}"
+                    )
+
+                try:
+                    self.app.quit()
+                except Exception as quit_exc:
+                    logger.warning(
+                        f"[ShutdownDiag] QApplication.quit warning: "
+                        f"{quit_exc}"
+                    )
+
+                try:
+                    self._flush_logs()
+                except Exception:
+                    pass
+
                 if restart:
-                    self._launch_restarted_process(as_admin=as_admin)
-                logger.info(f"[RestartDiag] Calling os._exit(0) from pid={os.getpid()}")
-                self._flush_logs()
-                os._exit(0)
+                    try:
+                        self._launch_restarted_process(
+                            as_admin=as_admin
+                        )
+                    except Exception as launch_exc:
+                        logger.error(
+                            "[ShutdownDiag] Normal restart launch failed: "
+                            f"{launch_exc}",
+                            exc_info=True,
+                        )
 
-            logger.debug("[RestartDiag] Scheduling _finalize_exit in 180ms...")
-            QTimer.singleShot(180, _finalize_exit)
+                logger.info(
+                    f"[ShutdownDiag] Calling os._exit(0) "
+                    f"from pid={os.getpid()}."
+                )
 
-        logger.debug("[RestartDiag] Scheduling _perform_shutdown in 60ms...")
+                try:
+                    self._flush_logs()
+                finally:
+                    os._exit(0)
+
+            logger.debug(
+                "[ShutdownDiag] Scheduling normal finalizer in 100ms."
+            )
+            QTimer.singleShot(100, _finalize_exit)
+
+        logger.info(
+            f"[ShutdownDiag] Application shutdown budget: "
+            f"{shutdown_budget_seconds:.1f}s; "
+            f"watchdog: {watchdog_seconds:.1f}s."
+        )
+
+        logger.debug(
+            "[ShutdownDiag] Scheduling _perform_shutdown in 60ms."
+        )
         QTimer.singleShot(60, _perform_shutdown)
 
 

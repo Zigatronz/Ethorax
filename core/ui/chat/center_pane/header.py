@@ -27,7 +27,6 @@ from PySide6.QtWidgets import (
 from core.chat import (
     OllamaHealthCheckWorker,
     chat_session_manager,
-    warm_up_both_models,
 )
 from core.llm.thinking_engine import (
     THINKING_EFFORT_LABELS,
@@ -219,7 +218,6 @@ class CenterPaneHeaderMixin():
         if clean_model != current_saved:
             logger.info(f"Center pane quick-pick changed main_model to '{clean_model}'")
             update_setting("main_model", clean_model)
-            warm_up_both_models("10m")
 
     def _fetch_available_ollama_models(self) -> None:
         # Queries local Ollama server in background to populate installed models into quick-pick dropdown
