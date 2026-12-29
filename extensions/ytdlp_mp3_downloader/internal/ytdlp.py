@@ -153,16 +153,15 @@ def ytdlp(
     
     if has_cookies and cookie_file.is_file():
         ydl_params['cookiefile'] = str(cookie_file)
-        
-        # Force yt-dlp to use the standard desktop web player clients
-        # This prevents YouTube from serving DRM-protected TV/Mobile streams to the account.
+
+        # Avoid forcing player_js_variant='web', which triggers yt-dlp's
+        # 'new_player_ytcfg' UnboundLocalError on YouTube extractor paths.
         ydl_params['extractor_args'] = {
             'youtube': {
                 'player_client': ['web', 'android'],
-                'player_js_variant': ['web']
             }
         }
-        
+
         # Mimic a standard Windows Firefox browser to align perfectly with cookies
         ydl_params['http_headers'] = {
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:125.0) Gecko/20100101 Firefox/125.0',
@@ -176,9 +175,28 @@ def ytdlp(
         if progress_callback:
             progress_callback("Downloading...")
         logger.info(f"Starting download for URL: {url}")
-        with yt_dlp.YoutubeDL(ydl_params) as ydl:
-            start_time = time.time()
-            info_dict = ydl.extract_info(url, download=True)
+        start_time = time.time()
+        try:
+            with yt_dlp.YoutubeDL(ydl_params) as ydl:
+                info_dict = ydl.extract_info(url, download=True)
+        except Exception as extract_exc:
+            err_text = str(extract_exc)
+            should_retry = (
+                "new_player_ytcfg" in err_text
+                or "player_js_variant" in err_text
+                or "cookiefile" in ydl_params
+            )
+            if not should_retry:
+                raise
+            logger.warning(
+                f"yt-dlp extraction failed ({extract_exc}); retrying with default extractor args."
+            )
+            fallback_params = dict(ydl_params)
+            fallback_params.pop("cookiefile", None)
+            fallback_params.pop("extractor_args", None)
+            fallback_params.pop("http_headers", None)
+            with yt_dlp.YoutubeDL(fallback_params) as ydl:
+                info_dict = ydl.extract_info(url, download=True)
             if isinstance(info_dict, dict) and info_dict.get('entries'):
                 info_dict = next((entry for entry in info_dict['entries'] if entry), info_dict)
             requested_downloads = info_dict.get('requested_downloads', [])
