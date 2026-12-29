@@ -1,0 +1,111 @@
+{
+    "id": "youtube_downloader",
+    "name": "YouTube Downloader",
+    "version": "1.0.0",
+    "author": "OpenAI",
+    "type": "utility",
+    "description": "Download YouTube videos and playlists with configurable quality, browser cookies and optional soft subtitles. MP4 is preferred with a playable-container fallback.",
+    "tools": [
+        {
+            "type": "function",
+            "targets": [
+                "llm"
+            ],
+            "notify_on_complete": false,
+            "keywords": [
+                "youtube",
+                "youtu.be",
+                "youtube video",
+                "youtube playlist",
+                "youtube downloader",
+                "download youtube",
+                "download video",
+                "download playlist",
+                "yt-dlp",
+                "ytdlp",
+                "video information",
+                "video metadata",
+                "video resolution",
+                "video quality",
+                "youtube subtitles"
+            ],
+            "function": {
+                "name": "youtube_get_info",
+                "description": "Get metadata for a YouTube video or playlist, including title, uploader, duration, thumbnail, available formats, resolutions and subtitle languages.",
+                "requires_ui_thread": false,
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "url": {
+                            "type": "string",
+                            "description": "YouTube video or playlist URL."
+                        }
+                    },
+                    "required": [
+                        "url"
+                    ]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "targets": [
+                "llm"
+            ],
+            "notify_on_complete": true,
+            "keywords": [
+                "youtube download",
+                "download youtube video",
+                "download youtube playlist",
+                "save youtube video",
+                "save youtube playlist",
+                "video downloader",
+                "playlist downloader",
+                "yt-dlp",
+                "ytdlp",
+                "download subtitles"
+            ],
+            "function": {
+                "name": "youtube_download",
+                "description": "Download a YouTube video or playlist. Playlist detection is automatic. Supports selectable quality, optional subtitles and MP4 preference with fallback to another playable container.",
+                "requires_ui_thread": false,
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "url": {
+                            "type": "string",
+                            "description": "YouTube video or playlist URL."
+                        },
+                        "quality": {
+                            "type": "string",
+                            "description": "Desired maximum quality: best, 2160p, 1440p, 1080p, 720p, 480p or 360p.",
+                            "enum": [
+                                "best",
+                                "2160p",
+                                "1440p",
+                                "1080p",
+                                "720p",
+                                "480p",
+                                "360p"
+                            ],
+                            "default": "best"
+                        },
+                        "output_path": {
+                            "type": "string",
+                            "description": "Optional destination directory. Leave empty to use the extension's default downloads directory.",
+                            "default": ""
+                        },
+                        "subtitle_language": {
+                            "type": "string",
+                            "description": "Optional comma-separated subtitle language codes, such as en or en,ms. Leave empty to skip subtitles.",
+                            "default": ""
+                        }
+                    },
+                    "required": [
+                        "url"
+                    ]
+                }
+            }
+        }
+    ]
+}
