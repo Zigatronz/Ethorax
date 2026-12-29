@@ -19,6 +19,7 @@ from PySide6.QtCore import (
 from core.logger import logger
 from core.task.executor import (
     _TaskExecutionRunnable,
+    _FileWatchTaskRunnable,
     _WatchTaskRunnable,
     _execute_tool_safely,
     _run_on_main_thread,
@@ -92,6 +93,7 @@ def _validate_task_schedule(schedule: Any) -> Optional[str]:
         "calendar",
         "watch",
         "process",
+        "file",
     }
 
     if schedule_type not in supported_types:
@@ -139,6 +141,17 @@ class TaskEngine(QObject):
         self._watch_pending_recheck: Set[str] = set()
         self._watch_retry_counts: Dict[Tuple[str, str], int] = {}
         self._task_watch_removed_grace: Dict[str, Dict[str, float]] = {}
+
+        # File Watch state is intentionally separate from Folder Watch state.
+        self._file_watch_dir_to_tasks: Dict[str, Set[str]] = {}
+        self._task_file_watch_dirs: Dict[str, Set[str]] = {}
+        self._task_file_watch_paths: Dict[str, str] = {}
+        self._file_watch_snapshots: Dict[str, Optional[Tuple[int, int, int]]] = {}
+        self._file_watch_debounce_timers: Dict[str, QTimer] = {}
+        self._file_watch_pending_events: Dict[str, List[Tuple[str, bool]]] = {}
+        self._file_watch_retry_counts: Dict[Tuple[str, str], int] = {}
+        self._file_watch_retry_waiting: Set[str] = set()
+        self._task_file_watch_process_existing: Dict[str, bool] = {}
         self._running: bool = False
         self._process_trigger_provider = ProcessTriggerProvider(
             self.process_triggered.emit
@@ -153,6 +166,7 @@ class TaskEngine(QObject):
         if self._fs_watcher is None:
             self._fs_watcher = QFileSystemWatcher(self)
             self._fs_watcher.directoryChanged.connect(self._on_watch_directory_changed)
+            self._fs_watcher.fileChanged.connect(self._on_watch_file_changed)
 
         now: datetime = _now_dt()
         catchup_ids: List[str] = []
@@ -163,7 +177,7 @@ class TaskEngine(QObject):
                     continue
                 sched: Dict[str, Any] = task.get("schedule", {})
                 sched_type: str = str(sched.get("type", "once")).lower()
-                if sched_type in ("watch", "process"):
+                if sched_type in ("watch", "process", "file"):
                     task["next_run"] = ""
                     continue
                 stored_next: Optional[datetime] = _parse_dt(task.get("next_run"))
@@ -210,17 +224,38 @@ class TaskEngine(QObject):
             f"[TaskEngine] Started with {len(self._tasks)} task(s) loaded (single-timer + OS event watcher, 0% idle CPU)."
         )
 
-    def stop(self) -> None:
-        # Cleanly halts the scheduler timer, OS folder watcher, and process trigger provider
+    def stop(self, timeout_ms: Optional[int] = None) -> None:
+        # Stop scheduling and share one deadline across owned workers.
+        deadline: Optional[float] = None
+
+        if timeout_ms is not None:
+            deadline = (
+                time.monotonic()
+                + max(0, int(timeout_ms)) / 1000.0
+            )
+
+        def remaining_timeout() -> Optional[float]:
+            if deadline is None:
+                return None
+            return max(0.0, deadline - time.monotonic())
+
         self._running = False
-        self._process_trigger_provider.stop()
+
+        process_timeout = remaining_timeout()
+        self._process_trigger_provider.stop(timeout=process_timeout)
 
         try:
             from core.services.suspended_process_service import (
                 stop_suspended_process_recovery,
             )
 
-            stop_suspended_process_recovery()
+            recovery_timeout = remaining_timeout()
+            if recovery_timeout is None:
+                recovery_timeout = 2.0
+
+            stop_suspended_process_recovery(
+                timeout=recovery_timeout
+            )
         except Exception as exc:
             logger.exception(
                 f"[TaskEngine] Suspended-process recovery shutdown failed: {exc}"
@@ -230,31 +265,56 @@ class TaskEngine(QObject):
             self._timer.stop()
         except Exception as exc:
             logger.debug(f"[TaskEngine] Timer stop notice: {exc}")
+
         for tmr in list(self._watch_debounce_timers.values()):
             try:
                 tmr.stop()
                 tmr.deleteLater()
             except Exception:
                 pass
+
         self._watch_debounce_timers.clear()
+
+        for tmr in list(self._file_watch_debounce_timers.values()):
+            try:
+                tmr.stop()
+                tmr.deleteLater()
+            except Exception:
+                pass
+        self._file_watch_debounce_timers.clear()
+        self._file_watch_pending_events.clear()
+
         if self._fs_watcher is not None:
             try:
                 existing_dirs: List[str] = self._fs_watcher.directories()
+                existing_files: List[str] = self._fs_watcher.files()
                 if existing_dirs:
                     self._fs_watcher.removePaths(existing_dirs)
+                if existing_files:
+                    self._fs_watcher.removePaths(existing_files)
                 self._fs_watcher.deleteLater()
             except Exception as exc:
                 logger.debug(f"[TaskEngine] Watcher stop notice: {exc}")
             self._fs_watcher = None
+
         with self._lock:
             self._watch_dir_to_tasks.clear()
             self._task_watch_dirs.clear()
             self._task_watch_snapshots.clear()
+            self._file_watch_dir_to_tasks.clear()
+            self._task_file_watch_dirs.clear()
+            self._task_file_watch_paths.clear()
+            self._file_watch_snapshots.clear()
+            self._file_watch_pending_events.clear()
+            self._file_watch_retry_counts.clear()
+            self._file_watch_retry_waiting.clear()
+            self._task_file_watch_process_existing.clear()
             self._watch_pending_recheck.clear()
             self._watch_retry_counts.clear()
             self._task_watch_removed_grace.clear()
             self._process_condition_state.clear()
             self._process_event_fire_state.clear()
+
         logger.info("[TaskEngine] Stopped cleanly.")
 
     def _task_path(self, task_id: str) -> Path:
@@ -1027,7 +1087,7 @@ class TaskEngine(QObject):
             for task in self._tasks.values():
                 if not task.get("enabled", True):
                     continue
-                if str(task.get("schedule", {}).get("type", "")).lower() in ("watch", "process"):
+                if str(task.get("schedule", {}).get("type", "")).lower() in ("watch", "process", "file"):
                     continue
                 next_dt: Optional[datetime] = _parse_dt(task.get("next_run"))
                 if next_dt is None:
@@ -1099,6 +1159,7 @@ class TaskEngine(QObject):
         if self._fs_watcher is None:
             self._fs_watcher = QFileSystemWatcher(self)
             self._fs_watcher.directoryChanged.connect(self._on_watch_directory_changed)
+            self._fs_watcher.fileChanged.connect(self._on_watch_file_changed)
 
         desired_dir_to_tasks: Dict[str, Set[str]] = {}
         desired_task_dirs: Dict[str, Set[str]] = {}
@@ -1155,8 +1216,139 @@ class TaskEngine(QObject):
                 tmr.stop()
                 tmr.deleteLater()
 
+        # Build File Watch parent-directory registrations separately.
+        # Their directories are included in the same reconciliation as Folder Watch.
+        desired_file_dir_to_tasks: Dict[str, Set[str]] = {}
+        desired_file_task_dirs: Dict[str, Set[str]] = {}
+        desired_file_paths: Dict[str, str] = {}
+        active_file_ids: Set[str] = set()
+        process_existing_file_ids: List[str] = []
+
+        with self._lock:
+            enabled_file_tasks: List[Tuple[str, Dict[str, Any]]] = [
+                (tid, copy.deepcopy(task))
+                for tid, task in self._tasks.items()
+                if task.get("enabled", True)
+                and str(task.get("schedule", {}).get("type", "")).lower() == "file"
+            ]
+
+        for tid, task in enabled_file_tasks:
+            file_cfg: Dict[str, Any] = (
+                task.get("schedule", {}).get("file_watch", {}) or {}
+            )
+            file_path = _resolve_watch_path(
+                str(file_cfg.get("path", "") or "")
+            )
+            if file_path is None:
+                logger.warning(
+                    f"[TaskEngine] File Watch task '{task.get('name', tid)}' "
+                    "skipped: empty or invalid file path."
+                )
+                continue
+
+            parent_dir = file_path.parent
+            if not parent_dir.is_dir():
+                logger.warning(
+                    f"[TaskEngine] File Watch task '{task.get('name', tid)}' "
+                    f"skipped: parent directory does not exist ({parent_dir})."
+                )
+                continue
+
+            if file_path.exists() and not file_path.is_file():
+                logger.warning(
+                    f"[TaskEngine] File Watch task '{task.get('name', tid)}' "
+                    f"skipped: selected path is not a file ({file_path})."
+                )
+                continue
+
+            normalized_file = str(file_path)
+            normalized_parent = str(parent_dir)
+
+            active_file_ids.add(tid)
+            desired_file_paths[tid] = normalized_file
+            desired_file_task_dirs[tid] = {normalized_parent}
+            desired_file_dir_to_tasks.setdefault(
+                normalized_parent, set()
+            ).add(tid)
+
+            # Establish a baseline only on first attachment or when the
+            # selected path changes. Never erase a pending deletion by
+            # refreshing the baseline during ordinary watcher synchronization.
+            with self._lock:
+                previous_path = self._task_file_watch_paths.get(tid)
+                has_snapshot = tid in self._file_watch_snapshots
+                process_existing = bool(file_cfg.get("process_existing", False))
+                previous_process_existing = (
+                    self._task_file_watch_process_existing.get(tid)
+                )
+                path_changed = previous_path != normalized_file
+
+                if path_changed or not has_snapshot:
+                    signature = None
+                    try:
+                        stat_result = file_path.stat()
+                        signature = (
+                            int(stat_result.st_mtime_ns),
+                            int(stat_result.st_size),
+                            int(stat_result.st_ino),
+                        )
+                    except FileNotFoundError:
+                        signature = None
+                    except OSError as exc:
+                        logger.debug(
+                            f"[TaskEngine] File Watch baseline unavailable "
+                            f"for '{normalized_file}': {exc}"
+                        )
+
+                    self._file_watch_snapshots[tid] = signature
+
+                current_signature = self._file_watch_snapshots.get(tid)
+                if (
+                    current_signature is not None
+                    and process_existing
+                    and (path_changed or previous_process_existing is not True)
+                ):
+                    process_existing_file_ids.append(tid)
+
+                self._task_file_watch_process_existing[tid] = process_existing
+
+        with self._lock:
+            stale_file_ids = [
+                tid
+                for tid in list(self._file_watch_snapshots)
+                if tid not in active_file_ids
+            ]
+            for tid in stale_file_ids:
+                self._file_watch_snapshots.pop(tid, None)
+                self._task_file_watch_paths.pop(tid, None)
+                self._task_file_watch_process_existing.pop(tid, None)
+                self._file_watch_retry_waiting.discard(tid)
+                for retry_key in list(self._file_watch_retry_counts):
+                    if retry_key[0] == tid:
+                        self._file_watch_retry_counts.pop(retry_key, None)
+                self._task_file_watch_dirs.pop(tid, None)
+
+            self._file_watch_dir_to_tasks = desired_file_dir_to_tasks
+            self._task_file_watch_dirs = desired_file_task_dirs
+            self._task_file_watch_paths = desired_file_paths
+
+        for tid in list(self._file_watch_debounce_timers):
+            if tid not in active_file_ids:
+                tmr = self._file_watch_debounce_timers.pop(tid, None)
+                if tmr is not None:
+                    tmr.stop()
+                    tmr.deleteLater()
+                self._file_watch_pending_events.pop(tid, None)
+
+        for tid in list(self._file_watch_pending_events):
+            if tid not in active_file_ids:
+                self._file_watch_pending_events.pop(tid, None)
+
         current_watched: Set[str] = set(self._fs_watcher.directories())
-        desired_watched: Set[str] = set(desired_dir_to_tasks.keys())
+        desired_watched: Set[str] = (
+            set(desired_dir_to_tasks.keys())
+            | set(desired_file_dir_to_tasks.keys())
+        )
 
         to_remove: List[str] = list(current_watched - desired_watched)
         if to_remove:
@@ -1166,6 +1358,39 @@ class TaskEngine(QObject):
         if to_add:
             self._fs_watcher.addPaths(to_add)
 
+        current_files: Set[str] = set(self._fs_watcher.files())
+        desired_files: Set[str] = set()
+
+        for tid, file_path_str in desired_file_paths.items():
+            file_path = Path(file_path_str)
+            try:
+                if file_path.is_file():
+                    desired_files.add(file_path_str)
+            except OSError:
+                continue
+
+        files_to_remove = list(current_files - desired_files)
+        if files_to_remove:
+            self._fs_watcher.removePaths(files_to_remove)
+
+        files_to_add = list(desired_files - current_files)
+        if files_to_add:
+            add_results = self._fs_watcher.addPaths(files_to_add)
+            failed_additions = set(files_to_add) - set(add_results)
+            if failed_additions:
+                logger.debug(
+                    "[TaskEngine] File Watch handles not added: "
+                    f"{sorted(failed_additions)}"
+                )
+
+        if active_file_ids:
+            logger.debug(
+                f"[TaskEngine] Synced File Watch registrations: "
+                f"{len(active_file_ids)} task(s), "
+                f"{len(desired_file_dir_to_tasks)} parent directory handle(s), "
+                f"{len(desired_files)} file handle(s)."
+            )
+
         if active_watch_ids:
             logger.debug(
                 f"[TaskEngine] Synced OS folder watcher: {len(active_watch_ids)} watch task(s), "
@@ -1174,6 +1399,16 @@ class TaskEngine(QObject):
 
         for tid in process_existing_ids:
             self._dispatch_watch_worker(tid, force_existing=True, bypass_condition=False)
+
+        for tid in process_existing_file_ids:
+            with self._lock:
+                self._file_watch_pending_events.setdefault(
+                    tid, []
+                ).append(("existing", False))
+            logger.debug(
+                f"[TaskEngine] File Watch Process Existing queued for task {tid}."
+            )
+            self._dispatch_file_watch_worker(tid)
 
     def _schedule_watch_debounce_threadsafe(self, task_id: str, delay_ms: Optional[int] = None) -> None:
         if not self._running:
@@ -1199,23 +1434,251 @@ class TaskEngine(QObject):
         tmr.start(max(100, wait_ms))
 
     def _on_watch_directory_changed(self, changed_dir: str) -> None:
-        # Native OS directory event callback — simply arms lightweight per-task debounce timers
+        # Route the same native directory event to Folder Watch and File Watch.
         if not self._running:
             return
+
+        norm_changed = os.path.normcase(os.path.abspath(changed_dir))
+
         with self._lock:
-            task_ids: List[str] = list(self._watch_dir_to_tasks.get(changed_dir, set()))
-            if not task_ids:
-                norm_changed: str = os.path.normcase(os.path.abspath(changed_dir))
-                for d_key, tids in self._watch_dir_to_tasks.items():
-                    if os.path.normcase(os.path.abspath(d_key)) == norm_changed:
-                        task_ids.extend(tids)
-        for tid in set(task_ids):
+            folder_task_ids: Set[str] = set(
+                self._watch_dir_to_tasks.get(changed_dir, set())
+            )
+            file_task_ids: Set[str] = set(
+                self._file_watch_dir_to_tasks.get(changed_dir, set())
+            )
+
+            if not folder_task_ids or not file_task_ids:
+                for directory, task_ids in self._watch_dir_to_tasks.items():
+                    if os.path.normcase(os.path.abspath(directory)) == norm_changed:
+                        folder_task_ids.update(task_ids)
+
+                for directory, task_ids in self._file_watch_dir_to_tasks.items():
+                    if os.path.normcase(os.path.abspath(directory)) == norm_changed:
+                        file_task_ids.update(task_ids)
+
+        # Keep the existing Folder Watch debounce path unchanged.
+        for tid in folder_task_ids:
             self._schedule_watch_debounce(tid)
+
+        # File Watch has its own debounce timers and event classification.
+        for tid in file_task_ids:
+            self._schedule_file_watch_debounce(tid)
+
+    def _on_watch_file_changed(self, changed_file: str) -> None:
+        # QFileSystemWatcher may drop a file handle after replacement/deletion.
+        # The parent directory handle remains responsible for detecting recreation.
+        if not self._running:
+            return
+
+        norm_changed = os.path.normcase(os.path.abspath(changed_file))
+        task_ids: Set[str] = set()
+
+        with self._lock:
+            for tid, file_path in self._task_file_watch_paths.items():
+                if os.path.normcase(os.path.abspath(file_path)) == norm_changed:
+                    task_ids.add(tid)
+
+        for tid in task_ids:
+            self._schedule_file_watch_debounce(tid)
+
+    def _schedule_file_watch_debounce(self, task_id: str) -> None:
+        if not self._running:
+            return
+
+        with self._lock:
+            task = self._tasks.get(task_id)
+            if (
+                not task
+                or not task.get("enabled", True)
+                or str(task.get("schedule", {}).get("type", "")).lower() != "file"
+            ):
+                return
+
+            file_cfg = task.get("schedule", {}).get("file_watch", {}) or {}
+            wait_ms = max(100, int(file_cfg.get("debounce_ms", 600) or 600))
+
+        timer = self._file_watch_debounce_timers.get(task_id)
+        if timer is None:
+            timer = QTimer(self)
+            timer.setSingleShot(True)
+            timer.timeout.connect(
+                lambda tid=task_id: self._on_file_watch_debounce_timeout(tid)
+            )
+            self._file_watch_debounce_timers[task_id] = timer
+
+        timer.start(wait_ms)
+
+    def _on_file_watch_debounce_timeout(self, task_id: str) -> None:
+        if not self._running:
+            return
+
+        with self._lock:
+            task = self._tasks.get(task_id)
+            if (
+                not task
+                or not task.get("enabled", True)
+                or str(task.get("schedule", {}).get("type", "")).lower() != "file"
+            ):
+                self._file_watch_pending_events.pop(task_id, None)
+                return
+
+            file_path = self._task_file_watch_paths.get(task_id)
+            if not file_path:
+                self._file_watch_pending_events.pop(task_id, None)
+                return
+
+            previous_signature = self._file_watch_snapshots.get(task_id)
+            file_cfg = task.get("schedule", {}).get("file_watch", {}) or {}
+            enabled_events = file_cfg.get("events", ["created", "modified"])
+
+        current_signature = None
+        try:
+            path_obj = Path(file_path)
+            if path_obj.is_file():
+                stat_result = path_obj.stat()
+                current_signature = (
+                    int(stat_result.st_mtime_ns),
+                    int(stat_result.st_size),
+                    int(stat_result.st_ino),
+                )
+        except FileNotFoundError:
+            current_signature = None
+        except OSError as exc:
+            logger.debug(
+                f"[TaskEngine] File Watch signature check failed for "
+                f"'{file_path}': {exc}"
+            )
+            return
+
+        dispatch_event = False
+        event_type = None
+        if previous_signature is None and current_signature is not None:
+            event_type = "created"
+        elif previous_signature is not None and current_signature is None:
+            event_type = "deleted"
+        elif (
+            previous_signature is not None
+            and current_signature is not None
+            and previous_signature != current_signature
+        ):
+            event_type = "modified"
+
+        with self._lock:
+            # Do not overwrite state if the task was changed or removed while
+            # the filesystem signature was being inspected.
+            if (
+                task_id not in self._tasks
+                or self._task_file_watch_paths.get(task_id) != file_path
+            ):
+                return
+
+            self._file_watch_snapshots[task_id] = current_signature
+
+            if event_type is not None:
+                if isinstance(enabled_events, (list, tuple, set)):
+                    event_enabled = event_type in enabled_events
+                else:
+                    event_enabled = False
+
+                if event_enabled:
+                    self._file_watch_pending_events.setdefault(
+                        task_id, []
+                    ).append((event_type, False))
+                    dispatch_event = True
+
+        if event_type is not None:
+            logger.debug(
+                f"[TaskEngine] File Watch detected '{event_type}' for "
+                f"task {task_id}: {file_path}"
+            )
+
+        # Reconcile file handles after deletion, rename, or atomic replacement.
+        # This does not reset the signature because the task already has a baseline.
+        self._sync_watchers_threadsafe()
+        if dispatch_event:
+            self._dispatch_file_watch_worker(task_id)
+
 
     def _on_watch_debounce_timeout(self, task_id: str) -> None:
         if not self._running:
             return
         self._dispatch_watch_worker(task_id, force_existing=False, bypass_condition=False)
+
+    def _release_file_watch_retry(self, task_id: str) -> None:
+        """Release a delayed retry and dispatch its queued event."""
+        with self._lock:
+            self._file_watch_retry_waiting.discard(task_id)
+
+            task = self._tasks.get(task_id)
+            task_is_active = bool(
+                task
+                and task.get("enabled", True)
+                and str(
+                    task.get("schedule", {}).get("type", "")
+                ).lower() == "file"
+            )
+
+        if task_is_active and self._running:
+            self._dispatch_file_watch_worker(task_id)
+
+    def _dispatch_file_watch_worker(
+        self,
+        task_id: str,
+        event_type: Optional[str] = None,
+        bypass_condition: bool = False,
+    ) -> bool:
+        """Queue and dispatch an exact-file event."""
+        with self._lock:
+            task = self._tasks.get(task_id)
+            if (
+                task is None
+                or not bool(task.get("enabled", True))
+                or str(task.get("schedule", {}).get("type", "")).lower() != "file"
+            ):
+                return False
+
+            if event_type is not None:
+                self._file_watch_pending_events.setdefault(
+                    task_id, []
+                ).append((str(event_type), bool(bypass_condition)))
+
+            runtime = self._get_runtime_state_unlocked(task_id)
+            if runtime["is_running"]:
+                return event_type is not None
+
+            if task_id in self._file_watch_retry_waiting:
+                return event_type is not None
+
+            pending = self._file_watch_pending_events.get(task_id, [])
+            if not pending:
+                return False
+
+            selected_event, selected_bypass = pending.pop(0)
+            if not pending:
+                self._file_watch_pending_events.pop(task_id, None)
+
+            runtime["is_running"] = True
+
+        try:
+            runnable = _FileWatchTaskRunnable(
+                self,
+                task_id,
+                selected_event,
+                bypass_condition=selected_bypass,
+            )
+            QThreadPool.globalInstance().start(runnable)
+            return True
+        except Exception:
+            with self._lock:
+                self._get_runtime_state_unlocked(task_id)["is_running"] = False
+                self._file_watch_pending_events.setdefault(
+                    task_id, []
+                ).insert(0, (selected_event, selected_bypass))
+            logger.exception(
+                f"[TaskEngine] File Watch dispatch failed for task {task_id}."
+            )
+            return False
 
     def _dispatch_watch_worker(
         self,
@@ -1240,6 +1703,271 @@ class TaskEngine(QObject):
         )
         QThreadPool.globalInstance().start(runnable)
         return True
+
+    def _run_file_watch_task_worker(
+        self,
+        task_id: str,
+        event_type: str,
+        bypass_condition: bool = False,
+    ) -> None:
+        """Evaluate conditions and execute one File Watch event."""
+        retry_needed = False
+        should_dispatch_next = False
+        task_still_active = False
+        compared_keys = (
+            "enabled",
+            "name",
+            "schedule",
+            "condition",
+            "fire_policy",
+            "process",
+            "auto_disable_on_fire",
+        )
+        retry_key = (task_id, event_type)
+
+        try:
+            with self._lock:
+                task = self._tasks.get(task_id)
+                if task is None:
+                    return
+
+                task_snapshot = copy.deepcopy(task)
+                schedule = task_snapshot.get("schedule", {})
+                if (
+                    not task_snapshot.get("enabled", True)
+                    or not isinstance(schedule, dict)
+                    or str(schedule.get("type", "")).lower() != "file"
+                ):
+                    return
+
+                file_cfg = schedule.get("file_watch", {}) or {}
+                configured_events = file_cfg.get(
+                    "events", ["created", "modified"]
+                )
+                if not isinstance(configured_events, (list, tuple, set)):
+                    configured_events = []
+
+                if (
+                    event_type not in ("manual", "existing")
+                    and event_type not in configured_events
+                ):
+                    logger.info(
+                        f"[TaskEngine] Ignoring queued File Watch event "
+                        f"'{event_type}' for task {task_id}; event is no "
+                        "longer enabled."
+                    )
+                    return
+
+                file_path_value = str(file_cfg.get("path", "") or "")
+                if not file_path_value:
+                    logger.warning(
+                        f"[TaskEngine] File Watch task {task_id} has no path."
+                    )
+                    return
+
+                task_name = str(task_snapshot.get("name", task_id))
+
+            file_path = Path(file_path_value)
+            try:
+                file_exists = file_path.is_file()
+            except OSError:
+                file_exists = False
+
+            event_ctx: Dict[str, Any] = {
+                "event_type": event_type,
+                "task_id": task_id,
+                "task_name": task_name,
+                "file_path": str(file_path),
+                "filepath": str(file_path),
+                "path": str(file_path),
+                "file_name": file_path.name,
+                "filename": file_path.name,
+                "file_stem": file_path.stem,
+                "file_ext": file_path.suffix,
+                "ext": file_path.suffix,
+                "watch_dir": str(file_path.parent),
+                "folder": str(file_path.parent),
+                "file_exists": file_exists,
+            }
+
+            if not bypass_condition:
+                condition_result = self._evaluate_task_conditions(
+                    task_snapshot.get("condition", {}) or {},
+                    event_ctx,
+                    _render_template_value,
+                    task_name,
+                )
+                conditions_passed = (
+                    True if condition_result is None else bool(condition_result)
+                )
+
+                if not self._should_fire_task(
+                    task_id,
+                    task_name,
+                    conditions_passed,
+                    "always",
+                    1800,
+                ):
+                    logger.debug(
+                        f"[TaskEngine] File Watch conditions prevented "
+                        f"task {task_id} for event {event_type}."
+                    )
+                    return
+
+            with self._lock:
+                live_task = self._tasks.get(task_id)
+
+                if live_task is not None and event_type not in (
+                    "manual", "existing"
+                ):
+                    live_schedule = live_task.get("schedule", {})
+                    live_file_cfg = (
+                        live_schedule.get("file_watch", {})
+                        if isinstance(live_schedule, dict)
+                        else {}
+                    ) or {}
+                    live_events = live_file_cfg.get(
+                        "events", ["created", "modified"]
+                    )
+                    if not isinstance(live_events, (list, tuple, set)):
+                        live_events = []
+
+                    if event_type not in live_events:
+                        logger.info(
+                            f"[TaskEngine] Rejecting File Watch event "
+                            f"'{event_type}' for task {task_id}; its event "
+                            "filter changed before action execution."
+                        )
+                        return
+
+                if live_task is None or any(
+                    live_task.get(key) != task_snapshot.get(key)
+                    for key in compared_keys
+                ):
+                    logger.info(
+                        f"[TaskEngine] File Watch task {task_id} changed "
+                        "during evaluation; execution cancelled."
+                    )
+                    return
+
+                process = copy.deepcopy(task_snapshot.get("process", {}) or {})
+
+            def prepare_file_args(
+                _tool_name: str,
+                raw_args: Dict[str, Any],
+                context: Dict[str, Any],
+            ) -> Dict[str, Any]:
+                rendered = render_flow_template(dict(raw_args or {}), context)
+                return rendered if isinstance(rendered, dict) else {}
+
+            outcome, was_locked = self._execute_task_process(
+                process,
+                event_ctx,
+                task_name,
+                arg_preparer=prepare_file_args,
+                include_tool_args=True,
+            )
+
+            if was_locked:
+                with self._lock:
+                    retries = self._file_watch_retry_counts.get(retry_key, 0) + 1
+                    if retries <= 5:
+                        self._file_watch_retry_counts[retry_key] = retries
+                        self._file_watch_pending_events.setdefault(
+                            task_id, []
+                        ).insert(0, (event_type, bypass_condition))
+                        self._file_watch_retry_waiting.add(task_id)
+                        retry_needed = True
+                    else:
+                        self._file_watch_retry_counts.pop(retry_key, None)
+
+                if retry_needed:
+                    logger.warning(
+                        f"[TaskEngine] File Watch task {task_id} locked; "
+                        f"retry {retries}/5 scheduled."
+                    )
+                else:
+                    logger.error(
+                        f"[TaskEngine] File Watch task {task_id} exhausted "
+                        "five retries."
+                    )
+                return
+
+            with self._lock:
+                self._file_watch_retry_counts.pop(retry_key, None)
+                live_task = self._tasks.get(task_id)
+
+                if live_task is None or any(
+                    live_task.get(key) != task_snapshot.get(key)
+                    for key in compared_keys
+                ):
+                    logger.info(
+                        f"[TaskEngine] File Watch task {task_id} changed "
+                        "during action execution; task state not updated."
+                    )
+                    return
+
+                live_task["last_run"] = datetime.now().isoformat(timespec="seconds")
+
+                if (
+                    not bypass_condition
+                    and event_type != "manual"
+                    and bool(live_task.get("auto_disable_on_fire", False))
+                ):
+                    live_task["enabled"] = False
+
+                _atomic_write_json(self._task_path(task_id), live_task)
+                should_sync = not bool(live_task.get("enabled", True))
+
+            logger.info(
+                f"[TaskEngine] File Watch task '{task_name}' executed "
+                f"for event '{event_type}'."
+            )
+            self.task_fired.emit(task_id, outcome)
+            self.tasks_changed.emit()
+
+            if should_sync:
+                self._sync_watchers_threadsafe()
+                self._arm_next_timer_threadsafe()
+
+        except Exception:
+            logger.exception(
+                f"[TaskEngine] File Watch worker failed for task {task_id}."
+            )
+
+        finally:
+            with self._lock:
+                runtime = self._runtime_state.get(task_id)
+                if runtime is not None:
+                    runtime["is_running"] = False
+
+                current_task = self._tasks.get(task_id)
+                task_still_active = bool(
+                    current_task
+                    and current_task.get("enabled", True)
+                    and str(
+                        current_task.get("schedule", {}).get("type", "")
+                    ).lower() == "file"
+                )
+                should_dispatch_next = bool(
+                    task_still_active
+                    and self._file_watch_pending_events.get(task_id)
+                )
+
+            if self._running and task_still_active:
+                if retry_needed:
+                    _run_on_main_thread(
+                        lambda tid=task_id: QTimer.singleShot(
+                            1500,
+                            lambda queued_id=tid: self._release_file_watch_retry(
+                                queued_id
+                            ),
+                        )
+                    )
+                elif should_dispatch_next:
+                    _run_on_main_thread(
+                        lambda tid=task_id: self._dispatch_file_watch_worker(tid)
+                    )
 
     def _run_watch_task_worker(
         self,
@@ -2017,6 +2745,7 @@ class TaskEngine(QObject):
         )
 
         sched_type: str = str(task_payload.get("schedule", {}).get("type", "")).lower()
+        initial_watch_snap = None
         if sched_type == "watch":
             watch_cfg: Dict[str, Any] = task_payload["schedule"].get("watch", {}) or {}
             watch_dir: Optional[Path] = _resolve_watch_path(str(watch_cfg.get("path", "")))
@@ -2043,6 +2772,29 @@ class TaskEngine(QObject):
                     watch_dir,
                     recursive=bool(watch_cfg.get("recursive", False)),
                 )
+        elif sched_type == "file":
+            file_cfg = task_payload["schedule"].get("file_watch", {}) or {}
+            file_path = _resolve_watch_path(str(file_cfg.get("path", "") or ""))
+
+            if file_path is None:
+                return {
+                    "status": "error",
+                    "message": "File Watch requires a non-empty file path.",
+                }
+            if not file_path.parent.is_dir():
+                return {
+                    "status": "error",
+                    "message": f"File Watch parent directory does not exist: '{file_path.parent}'.",
+                }
+            if file_path.exists() and not file_path.is_file():
+                return {
+                    "status": "error",
+                    "message": f"File Watch path is not a file: '{file_path}'.",
+                }
+
+            file_cfg["path"] = str(file_path)
+            task_payload["schedule"]["file_watch"] = file_cfg
+            task_payload["next_run"] = ""
         elif sched_type == "process":
             process_cfg: Dict[str, Any] = task_payload["schedule"].get("process", {}) or {}
             process_name: str = str(process_cfg.get("process_name", "") or "").strip()
@@ -2141,6 +2893,29 @@ class TaskEngine(QObject):
                         "message": f"Watch folder does not exist or is not a directory: '{watch_cfg.get('path', '')}'.",
                     }
                 normalized["schedule"]["watch"]["path"] = str(watch_dir)
+                normalized["next_run"] = ""
+            elif sched_type == "file":
+                file_cfg = normalized["schedule"].get("file_watch", {}) or {}
+                file_path = _resolve_watch_path(str(file_cfg.get("path", "") or ""))
+
+                if file_path is None:
+                    return {
+                        "status": "error",
+                        "message": "File Watch requires a non-empty file path.",
+                    }
+                if not file_path.parent.is_dir():
+                    return {
+                        "status": "error",
+                        "message": f"File Watch parent directory does not exist: '{file_path.parent}'.",
+                    }
+                if file_path.exists() and not file_path.is_file():
+                    return {
+                        "status": "error",
+                        "message": f"File Watch path is not a file: '{file_path}'.",
+                    }
+
+                file_cfg["path"] = str(file_path)
+                normalized["schedule"]["file_watch"] = file_cfg
                 normalized["next_run"] = ""
             elif sched_type == "process":
                 process_cfg = normalized["schedule"].get("process", {}) or {}
@@ -2464,6 +3239,25 @@ class TaskEngine(QObject):
             if task is None:
                 return {"status": "error", "message": f"Task '{clean_id}' not found."}
             sched_type: str = str(task.get("schedule", {}).get("type", "")).lower()
+
+        if sched_type == "file":
+            started = self._dispatch_file_watch_worker(
+                clean_id,
+                event_type="manual",
+                bypass_condition=True,
+            )
+            if not started:
+                return {
+                    "status": "warning",
+                    "message": "File Watch task could not be queued.",
+                }
+            return {
+                "status": "success",
+                "message": (
+                    f"Triggered File Watch task '{clean_id}' "
+                    "in background worker."
+                ),
+            }
 
         if sched_type == "watch":
             started = self._dispatch_watch_worker(

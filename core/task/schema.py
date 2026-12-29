@@ -219,6 +219,28 @@ def describe_schedule(schedule: Dict[str, Any]) -> str:
             mode_tag = ", existing+new+modified"
         rec_tag: str = ", recursive" if watch_cfg.get("recursive") else ""
         return f"Watch {w_path} ({filter_lbl}{mode_tag}{rec_tag})"
+    if sched_type == "file":
+        file_watch_raw: Any = sched.get("file_watch")
+        file_watch_cfg: Dict[str, Any] = (
+            file_watch_raw if isinstance(file_watch_raw, dict) else {}
+        )
+        file_path: str = str(
+            file_watch_cfg.get("path", "") or "unset"
+        ).strip()
+        file_events: List[str] = list(
+            file_watch_cfg.get("events") or ["created", "modified"]
+        )
+        event_label: str = ", ".join(file_events)
+        existing_label: str = (
+            ", process existing once"
+            if file_watch_cfg.get("process_existing")
+            else ""
+        )
+        return (
+            f"File Watch {file_path} "
+            f"({event_label}{existing_label})"
+        )
+
     if sched_type == "process":
         process_raw: Any = sched.get("process")
         process_cfg: Dict[str, Any] = (
@@ -505,6 +527,12 @@ def _merge_task_updates(existing: Dict[str, Any], updates: Dict[str, Any]) -> Di
                     )
                     base_process_trigger.update(sv)
                     base_sched["process"] = base_process_trigger
+                elif sk == "file_watch" and isinstance(sv, dict):
+                    base_file_watch: Dict[str, Any] = dict(
+                        base_sched.get("file_watch") or {}
+                    )
+                    base_file_watch.update(sv)
+                    base_sched["file_watch"] = base_file_watch
 
                 else:
                     base_sched[sk] = sv
@@ -575,7 +603,7 @@ def _normalize_task_payload(raw: Dict[str, Any], existing_id: Optional[str] = No
     if sched_type in _WATCH_SCHEDULE_ALIASES:
         sched_type = "watch"
     elif sched_type not in (
-        "once", "interval", "calendar", "watch", "process"
+        "once", "interval", "calendar", "watch", "process", "file"
     ):
         sched_type = "once"
 
@@ -681,6 +709,74 @@ def _normalize_task_payload(raw: Dict[str, Any], existing_id: Optional[str] = No
     except Exception:
         debounce_ms_val = 600
 
+    raw_file_watch_value: Any = raw_sched.get("file_watch")
+    if not isinstance(raw_file_watch_value, dict):
+        raw_file_watch_value = raw.get("file_watch")
+
+    raw_file_watch: Dict[str, Any] = (
+        raw_file_watch_value
+        if isinstance(raw_file_watch_value, dict)
+        else {}
+    )
+
+    file_watch_path: str = str(
+        raw_file_watch.get("path")
+        or raw_file_watch.get("file_path")
+        or ""
+    ).strip()
+
+    raw_file_events: Any = raw_file_watch.get(
+        "events",
+        ["created", "modified"],
+    )
+    if isinstance(raw_file_events, str):
+        raw_file_events = [
+            part.strip()
+            for part in re.split(r"[,;\s]+", raw_file_events)
+            if part.strip()
+        ]
+
+    file_event_aliases: Dict[str, str] = {
+        "created": "created",
+        "create": "created",
+        "new": "created",
+        "added": "created",
+        "modified": "modified",
+        "modify": "modified",
+        "changed": "modified",
+        "change": "modified",
+        "updated": "modified",
+        "deleted": "deleted",
+        "delete": "deleted",
+        "removed": "deleted",
+        "remove": "deleted",
+    }
+
+    file_watch_events: List[str] = []
+    if isinstance(raw_file_events, list):
+        for raw_event in raw_file_events:
+            mapped_event = file_event_aliases.get(
+                str(raw_event or "").strip().lower()
+            )
+            if mapped_event and mapped_event not in file_watch_events:
+                file_watch_events.append(mapped_event)
+
+    if not file_watch_events:
+        file_watch_events = ["created", "modified"]
+
+    file_watch_process_existing: bool = _coerce_bool(
+        raw_file_watch.get("process_existing", False),
+        default=False,
+    )
+
+    try:
+        file_watch_debounce_ms: int = max(
+            100,
+            min(30000, int(raw_file_watch.get("debounce_ms", 600) or 600)),
+        )
+    except (TypeError, ValueError, OverflowError):
+        file_watch_debounce_ms = 600
+
     raw_process_trigger_value: Any = raw_sched.get("process")
     raw_process_trigger: Dict[str, Any] = (
         raw_process_trigger_value
@@ -731,6 +827,12 @@ def _normalize_task_payload(raw: Dict[str, Any], existing_id: Optional[str] = No
             "ignore_temp": _coerce_bool(raw_watch.get("ignore_temp", raw_sched.get("ignore_temp", True)), default=True),
         },
         "process": process_trigger,
+        "file_watch": {
+            "path": file_watch_path,
+            "events": file_watch_events,
+            "process_existing": file_watch_process_existing,
+            "debounce_ms": file_watch_debounce_ms,
+        },
     }
 
     condition: Optional[Dict[str, Any]] = None

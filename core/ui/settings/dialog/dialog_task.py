@@ -3,8 +3,10 @@ import json
 from typing import Any, Dict, List, Optional
 from PySide6.QtCore import QTimer, Qt
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QDialog,
+    QFileDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -90,6 +92,7 @@ class TaskEditorDialog(QDialog):
         self.combo_sched_type.addItem("Interval (Every X Seconds/Minutes)", "interval")
         self.combo_sched_type.addItem("Calendar (Daily / Weekly / Monthly / Annually)", "calendar")
         self.combo_sched_type.addItem("Folder Watchdog (OS Event — Zero Idle CPU)", "watch")
+        self.combo_sched_type.addItem("File Watchdog (Single File)", "file")
         self.combo_sched_type.addItem("Process Trigger (Process Starts / Existing Processes)", "process")
         self.combo_sched_type.currentIndexChanged.connect(self._sync_visibility)
         sched_lay.addWidget(self.combo_sched_type)
@@ -215,6 +218,60 @@ class TaskEditorDialog(QDialog):
         watch_hint.setWordWrap(True)
         w_lay.addWidget(watch_hint)
         sched_lay.addWidget(self.watch_box)
+
+        self.file_watch_box: QWidget = QWidget()
+        self.file_watch_box.setObjectName("taskSubContainer")
+        file_watch_lay: QVBoxLayout = QVBoxLayout(self.file_watch_box)
+        file_watch_lay.setContentsMargins(0, 0, 0, 0)
+        file_watch_lay.setSpacing(8)
+
+        file_path_row: QHBoxLayout = QHBoxLayout()
+        file_path_row.addWidget(QLabel("File Path:"))
+        self.edit_file_watch_path: QLineEdit = QLineEdit()
+        self.edit_file_watch_path.setPlaceholderText(
+            "Absolute path to the file (it may not exist yet)"
+        )
+        file_path_row.addWidget(self.edit_file_watch_path, 1)
+        self.btn_file_watch_browse: QPushButton = QPushButton("Browse")
+        self.btn_file_watch_browse.clicked.connect(
+            self._browse_file_watch_path
+        )
+        file_path_row.addWidget(self.btn_file_watch_browse)
+        file_watch_lay.addLayout(file_path_row)
+
+        file_events_row: QHBoxLayout = QHBoxLayout()
+        file_events_row.addWidget(QLabel("Trigger On:"))
+        self.check_file_created: QCheckBox = QCheckBox("Created")
+        self.check_file_modified: QCheckBox = QCheckBox("Modified")
+        self.check_file_deleted: QCheckBox = QCheckBox("Deleted")
+        self.check_file_created.setChecked(True)
+        self.check_file_modified.setChecked(True)
+        file_events_row.addWidget(self.check_file_created)
+        file_events_row.addWidget(self.check_file_modified)
+        file_events_row.addWidget(self.check_file_deleted)
+        file_events_row.addStretch()
+        file_watch_lay.addLayout(file_events_row)
+
+        file_options_row: QHBoxLayout = QHBoxLayout()
+        self.toggle_file_process_existing: ModernToggleSwitch = (
+            ModernToggleSwitch("Process Existing File Once")
+        )
+        file_options_row.addWidget(self.toggle_file_process_existing)
+        file_options_row.addStretch()
+        file_options_row.addWidget(QLabel("Debounce (ms):"))
+        self.spin_file_watch_debounce: QSpinBox = QSpinBox()
+        self.spin_file_watch_debounce.setRange(100, 30000)
+        self.spin_file_watch_debounce.setValue(600)
+        file_options_row.addWidget(self.spin_file_watch_debounce)
+        file_watch_lay.addLayout(file_options_row)
+
+        file_watch_hint: QLabel = QLabel(
+            "Placeholders: {file_path}, {file_name}, {file_stem}, "
+            "{file_ext}, {file_exists}, {watch_dir}"
+        )
+        file_watch_hint.setWordWrap(True)
+        file_watch_lay.addWidget(file_watch_hint)
+        sched_lay.addWidget(self.file_watch_box)
 
         self.process_box: QWidget = QWidget()
         self.process_box.setObjectName("taskSubContainer")
@@ -729,6 +786,16 @@ QPushButton {{
             "items": items,
         }
 
+    def _browse_file_watch_path(self) -> None:
+        current_path: str = self.edit_file_watch_path.text().strip()
+        selected_path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Select File to Watch",
+            current_path,
+        )
+        if selected_path:
+            self.edit_file_watch_path.setText(selected_path)
+
     def _populate(self, task: Dict[str, Any]) -> None:
         self.edit_name.setText(str(task.get("name", "")))
         self.toggle_enabled.setChecked(bool(task.get("enabled", True)))
@@ -778,6 +845,31 @@ QPushButton {{
         self.combo_watch_mode.setCurrentIndex(idx_wm if idx_wm >= 0 else 0)
         self.toggle_watch_recursive.setChecked(bool(watch_cfg.get("recursive", False)))
         self.spin_watch_debounce.setValue(max(100, min(30000, int(watch_cfg.get("debounce_ms", 600) or 600))))
+
+        raw_file_watch_cfg = sched.get("file_watch", {})
+        file_watch_cfg: Dict[str, Any] = (
+            raw_file_watch_cfg
+            if isinstance(raw_file_watch_cfg, dict)
+            else {}
+        )
+        self.edit_file_watch_path.setText(
+            str(file_watch_cfg.get("path", ""))
+        )
+        file_events: List[str] = list(
+            file_watch_cfg.get("events") or ["created", "modified"]
+        )
+        self.check_file_created.setChecked("created" in file_events)
+        self.check_file_modified.setChecked("modified" in file_events)
+        self.check_file_deleted.setChecked("deleted" in file_events)
+        self.toggle_file_process_existing.setChecked(
+            bool(file_watch_cfg.get("process_existing", False))
+        )
+        self.spin_file_watch_debounce.setValue(
+            max(
+                100,
+                min(30000, int(file_watch_cfg.get("debounce_ms", 600) or 600)),
+            )
+        )
 
         raw_process_cfg = sched.get("process", {})
         process_cfg: Dict[str, Any] = (
@@ -848,6 +940,7 @@ QPushButton {{
         self.interval_box.setVisible(st == "interval")
         self.calendar_box.setVisible(st == "calendar")
         self.watch_box.setVisible(st == "watch")
+        self.file_watch_box.setVisible(st == "file")
         self.process_box.setVisible(st == "process")
 
         self.cond_frame.setVisible(True)
@@ -889,6 +982,33 @@ QPushButton {{
             notification_manager.notify(
                 "Invalid Watch Task",
                 "Please provide a Watch Folder path.",
+                level="warning",
+            )
+            return
+
+        file_watch_path: str = self.edit_file_watch_path.text().strip()
+        file_watch_events: List[str] = [
+            event_name
+            for event_name, checked in (
+                ("created", self.check_file_created.isChecked()),
+                ("modified", self.check_file_modified.isChecked()),
+                ("deleted", self.check_file_deleted.isChecked()),
+            )
+            if checked
+        ]
+
+        if sched_type == "file" and not file_watch_path:
+            notification_manager.notify(
+                "Invalid File Watch Task",
+                "Please provide the exact file path to watch.",
+                level="warning",
+            )
+            return
+
+        if sched_type == "file" and not file_watch_events:
+            notification_manager.notify(
+                "Invalid File Watch Task",
+                "Select at least one file event: Created, Modified, or Deleted.",
                 level="warning",
             )
             return
@@ -949,6 +1069,14 @@ QPushButton {{
                 ) in ("existing_and_new", "all"),
                 "debounce_ms": self.spin_watch_debounce.value(),
                 "ignore_temp": True,
+            },
+            "file_watch": {
+                "path": file_watch_path,
+                "events": file_watch_events,
+                "process_existing": (
+                    self.toggle_file_process_existing.isChecked()
+                ),
+                "debounce_ms": self.spin_file_watch_debounce.value(),
             },
         }
 

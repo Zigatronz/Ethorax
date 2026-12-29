@@ -391,9 +391,18 @@ def _recovery_loop() -> None:
 
 def start_suspended_process_recovery() -> bool:
     global _RECOVERY_THREAD
+
     with _RECOVERY_LOCK:
-        if _RECOVERY_THREAD is not None and _RECOVERY_THREAD.is_alive():
+        if (
+            _RECOVERY_THREAD is not None
+            and _RECOVERY_THREAD.is_alive()
+        ):
+            logger.debug(
+                "[SuspendedProcess] Recovery start rejected: "
+                "an existing recovery thread is still active."
+            )
             return False
+
         _RECOVERY_STOP.clear()
         _RECOVERY_THREAD = threading.Thread(
             target=_recovery_loop,
@@ -401,16 +410,54 @@ def start_suspended_process_recovery() -> bool:
             daemon=True,
         )
         _RECOVERY_THREAD.start()
+
+    logger.info("[SuspendedProcess] Recovery thread started.")
     return True
 
 
-def stop_suspended_process_recovery() -> bool:
+def stop_suspended_process_recovery(
+    timeout: float = 2.0,
+) -> bool:
     global _RECOVERY_THREAD
-    _RECOVERY_STOP.set()
+
+    bounded_timeout = max(0.0, float(timeout))
+
     with _RECOVERY_LOCK:
+        _RECOVERY_STOP.set()
         worker = _RECOVERY_THREAD
-        _RECOVERY_THREAD = None
-    was_running = bool(worker is not None and worker.is_alive())
+
+    was_running = bool(
+        worker is not None and worker.is_alive()
+    )
+
     if worker is not None and worker.is_alive():
-        worker.join(timeout=2.0)
+        worker.join(timeout=bounded_timeout)
+
+    worker_alive = bool(
+        worker is not None and worker.is_alive()
+    )
+
+    with _RECOVERY_LOCK:
+        if (
+            _RECOVERY_THREAD is worker
+            and worker is not None
+            and not worker_alive
+        ):
+            _RECOVERY_THREAD = None
+
+    if worker_alive:
+        logger.warning(
+            "[SuspendedProcess] Recovery thread remains active "
+            f"after its {bounded_timeout:.3f}s join allowance. "
+            "Its ownership reference has been retained."
+        )
+    elif was_running:
+        logger.info(
+            "[SuspendedProcess] Recovery thread stopped cleanly."
+        )
+    else:
+        logger.debug(
+            "[SuspendedProcess] No active recovery thread required stopping."
+        )
+
     return was_running

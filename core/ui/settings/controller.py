@@ -74,26 +74,58 @@ class SettingsDialogControllerMixin:
         _populate_combo(self.combo_vlm_model, include_blank=True)
 
     def _ping_searxng_now(self) -> None:
-        from core.searxng import SearxngPingWorker, searxng_manager
-
-        raw_url: str = self.edit_searxng_url.text().strip() or searxng_manager.get_active_url()
+        from core.searxng import (
+            SearxngPingWorker,
+            searxng_manager,
+        )
+    
+        if searxng_manager.is_stopping():
+            logger.debug(
+                "[SearXNG] Settings ping ignored during shutdown."
+            )
+            return
+    
+        raw_url: str = (
+            self.edit_searxng_url.text().strip()
+            or searxng_manager.get_active_url()
+        )
+    
         if not raw_url:
             notification_manager.notify(
                 title="SearXNG URL Required",
-                message="Enter a SearXNG URL (e.g. http://127.0.0.1:8080) or click Scan Localhost & LAN first.",
+                message=(
+                    "Enter a SearXNG URL "
+                    "(e.g. http://127.0.0.1:8080) "
+                    "or click Scan Localhost & LAN first."
+                ),
                 level="warning",
             )
             return
-
+    
         if hasattr(self, "btn_ping_searxng"):
             self.btn_ping_searxng.setEnabled(False)
             self.btn_ping_searxng.setText("Pinging...")
-        self._set_searxng_status(f"● Pinging {raw_url}...", "warning")
-
-        worker = SearxngPingWorker(searxng_manager, raw_url=raw_url, parent=self)
+    
+        self._set_searxng_status(
+            f"● Pinging {raw_url}...",
+            "warning",
+        )
+    
+        # The settings dialog is delete-on-close. The manager is the
+        # longer-lived QObject owner of this worker.
+        worker = SearxngPingWorker(
+            searxng_manager,
+            raw_url=raw_url,
+            parent=searxng_manager,
+        )
+    
         self._searxng_ping_worker = worker
-        worker.ping_completed.connect(self._on_searxng_ping_completed)
-        worker.start()
+        worker.ping_completed.connect(
+            self._on_searxng_ping_completed
+        )
+        if not searxng_manager.start_ping_worker(worker):
+            self._searxng_ping_worker = None
+            return
 
     def _on_searxng_ping_completed(
         self,
@@ -103,23 +135,45 @@ class SettingsDialogControllerMixin:
         candidate: Any,
     ) -> None:
         from core.searxng import searxng_manager
-
+    
+        # Receiver may still exist while application shutdown is underway.
+        # Check before touching any dialog widgets.
+        if searxng_manager.is_stopping():
+            return
+    
         if hasattr(self, "btn_ping_searxng"):
             self.btn_ping_searxng.setEnabled(True)
             self.btn_ping_searxng.setText("Ping / Test")
-
+    
         if is_online and candidate is not None:
             self.edit_searxng_url.setText(candidate.base_url)
+    
             if self.toggle_searxng_enabled.isChecked():
-                searxng_manager._activate_candidate(candidate, persist=True)
-            self._set_searxng_status(f"● Active: {candidate.base_url} ({latency_ms:.0f}ms)", "success")
+                searxng_manager._activate_candidate(
+                    candidate,
+                    persist=True,
+                )
+    
+            if searxng_manager.is_stopping():
+                return
+    
+            self._set_searxng_status(
+                f"● Active: {candidate.base_url} "
+                f"({latency_ms:.0f}ms)",
+                "success",
+            )
+    
             notification_manager.notify(
                 title="SearXNG Online",
                 message=status_msg,
                 level="notify",
             )
         else:
-            self._set_searxng_status(f"✕ Offline ({latency_ms:.0f}ms)", "error")
+            self._set_searxng_status(
+                f"✕ Offline ({latency_ms:.0f}ms)",
+                "error",
+            )
+    
             notification_manager.notify(
                 title="SearXNG Ping Failed",
                 message=status_msg,

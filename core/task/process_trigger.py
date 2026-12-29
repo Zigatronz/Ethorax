@@ -262,15 +262,21 @@ class ProcessTriggerProvider:
             f"(poll={self.POLL_INTERVAL_SECONDS}s)."
         )
 
-    def stop(self) -> None:
+    def stop(self, timeout: Optional[float] = None) -> None:
         self._stop_event.set()
         self._wake_event.set()
+
+        timeout_seconds = (
+            self.POLL_INTERVAL_SECONDS + 2.0
+            if timeout is None
+            else max(0.0, float(timeout))
+        )
 
         with self._lock:
             thread = self._thread
 
         if thread is not None and thread.is_alive():
-            thread.join(timeout=self.POLL_INTERVAL_SECONDS + 2.0)
+            thread.join(timeout=timeout_seconds)
 
         with self._lock:
             if self._thread is thread:
@@ -281,11 +287,14 @@ class ProcessTriggerProvider:
                         entry["active"] = {}
                 else:
                     logger.warning(
-                        "[ProcessTrigger] Provider thread did not stop "
-                        "within the join timeout."
+                        "[ProcessTrigger] Provider thread remains active "
+                        f"after its {timeout_seconds:.3f}s join allowance."
                     )
 
-        logger.info("[ProcessTrigger] Provider stop requested.")
+        logger.info(
+            "[ProcessTrigger] Provider stop requested "
+            f"(join allowance={timeout_seconds:.3f}s)."
+        )
 
     def _run(self) -> None:
         next_discovery = 0.0

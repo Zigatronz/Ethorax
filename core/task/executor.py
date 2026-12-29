@@ -265,6 +265,30 @@ class _TaskExecutionRunnable(QRunnable):
         )
 
 
+class _FileWatchTaskRunnable(QRunnable):
+    """Execute one File Watch event outside the GUI thread."""
+
+    def __init__(
+        self,
+        engine: "TaskEngine",
+        task_id: str,
+        event_type: str,
+        bypass_condition: bool = False,
+    ) -> None:
+        super().__init__()
+        self._engine = engine
+        self._task_id = task_id
+        self._event_type = event_type
+        self._bypass_condition = bypass_condition
+
+    def run(self) -> None:
+        self._engine._run_file_watch_task_worker(
+            self._task_id,
+            self._event_type,
+            bypass_condition=self._bypass_condition,
+        )
+
+
 class _WatchTaskRunnable(QRunnable):
     # Evaluates debounced OS folder watch events and runs matching actions off the GUI thread
     def __init__(
