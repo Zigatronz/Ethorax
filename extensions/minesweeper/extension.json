@@ -1,0 +1,68 @@
+{
+    "id": "minesweeper",
+    "name": "Minesweeper",
+    "version": "1.0.0",
+    "author": "Zigatronz",
+    "type": "entertainment",
+    "description": "Minesweeper extension with first-click solvability verification, focus-pause, audio cues, scaling, and persistent saves. Extension inspired by Zigatronz's Android app project.",
+    "tools": [
+        {
+            "type": "function",
+            "targets": [
+                "llm",
+                "prompt_overlay"
+            ],
+            "prompt_overlay_label": "Open Minesweeper",
+            "ui_bound": true,
+            "notify_on_complete": false,
+            "keywords": [
+                "minesweeper",
+                "mine",
+                "game",
+                "play",
+                "open"
+            ],
+            "function": {
+                "name": "open_minesweeper",
+                "description": "Open the Minesweeper window and resume any saved in-progress game or finished screen.",
+                "requires_ui_thread": true,
+                "parameters": {
+                    "type": "object",
+                    "properties": {},
+                    "required": []
+                }
+            }
+        },
+        {
+            "type": "function",
+            "targets": [
+                "llm",
+                "prompt_overlay"
+            ],
+            "prompt_overlay_label": "Minesweeper: New Game",
+            "ui_bound": true,
+            "notify_on_complete": false,
+            "keywords": [
+                "minesweeper",
+                "new game",
+                "restart",
+                "difficulty"
+            ],
+            "function": {
+                "name": "minesweeper_new_game",
+                "description": "Start a new Minesweeper game, prompting via overlay to confirm if an active game is unfinished and to choose a difficulty.",
+                "requires_ui_thread": true,
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "difficulty": {
+                            "type": "string",
+                            "description": "Optional difficulty preset: easy, medium, or hard."
+                        }
+                    },
+                    "required": []
+                }
+            }
+        }
+    ]
+}

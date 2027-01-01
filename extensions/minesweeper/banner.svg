@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 320" width="1200" height="320" role="img" aria-label="Minesweeper Banner">
+    <defs>
+        <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stop-color="#D86B3E" />
+            <stop offset="58%" stop-color="#B8532A" />
+            <stop offset="100%" stop-color="#262626" />
+        </linearGradient>
+        <filter id="emblemShadow" x="-25%" y="-25%" width="150%" height="150%">
+            <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#141414" flood-opacity="0.38" />
+        </filter>
+    </defs>
+    <rect width="1200" height="320" rx="20" fill="url(#bgGrad)" />
+    <g opacity="0.1" stroke="#ffffff" stroke-width="2" fill="none">
+        <rect x="750" y="50" width="60" height="60" rx="6" />
+        <rect x="825" y="50" width="60" height="60" rx="6" />
+        <rect x="900" y="50" width="60" height="60" rx="6" />
+        <rect x="975" y="50" width="60" height="60" rx="6" />
+        <rect x="1050" y="50" width="60" height="60" rx="6" />
+        <rect x="750" y="125" width="60" height="60" rx="6" />
+        <rect x="825" y="125" width="60" height="60" rx="6" />
+        <rect x="900" y="125" width="60" height="60" rx="6" />
+        <rect x="975" y="125" width="60" height="60" rx="6" />
+        <rect x="1050" y="125" width="60" height="60" rx="6" />
+        <rect x="750" y="200" width="60" height="60" rx="6" />
+        <rect x="825" y="200" width="60" height="60" rx="6" />
+        <rect x="900" y="200" width="60" height="60" rx="6" />
+        <rect x="975" y="200" width="60" height="60" rx="6" />
+        <rect x="1050" y="200" width="60" height="60" rx="6" />
+    </g>
+    <g transform="translate(45, 32)" filter="url(#emblemShadow)">
+        <circle cx="128" cy="128" r="92" fill="#262626" stroke="#F4E0D6" stroke-opacity="0.22" stroke-width="3" />
+        <polygon points="128,65 182.56,96.5 182.56,159.5 128,191 73.44,159.5 73.44,96.5" fill="#D86B3E" />
+    </g>
+    <text x="315" y="152" fill="#ffffff" font-family="Segoe UI, -apple-system, Inter, Arial, sans-serif" font-size="72" font-weight="800" letter-spacing="1.5">Minesweeper</text>
+    <text x="319" y="208" fill="#F4E0D6" font-family="Segoe UI, -apple-system, Inter, Arial, sans-serif" font-size="28" font-weight="500" letter-spacing="0.4">First-click solvable. Built for coffee breaks.</text>
+</svg>
