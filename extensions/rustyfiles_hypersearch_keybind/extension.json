@@ -1,0 +1,88 @@
+{
+    "id": "rustyfiles_hypersearch_keybind",
+    "name": "RustyFiles HyperSearch Keybind",
+    "version": "1.0.0",
+    "author": "Azfar",
+    "type": "system",
+    "description": "Intercepts Win+Space via a lightweight Win32 low-level keyboard hook and remaps it to Ctrl+Alt+Shift+R for RustyFiles HyperSearch without triggering Windows input language switching.",
+    "tools": [
+        {
+            "type": "function",
+            "targets": [
+                "llm"
+            ],
+            "ui_bound": false,
+            "notify_on_complete": true,
+            "keywords": [
+                "rustyfiles",
+                "hypersearch",
+                "win+space",
+                "hotkey",
+                "keybind"
+            ],
+            "function": {
+                "name": "get_rustyfiles_hypersearch_keybind_status",
+                "description": "Check whether the Win+Space to Ctrl+Alt+Shift+R low-level keyboard hook for RustyFiles HyperSearch is currently active.",
+                "requires_ui_thread": false,
+                "parameters": {
+                    "type": "object",
+                    "properties": {},
+                    "required": []
+                }
+            }
+        },
+        {
+            "type": "function",
+            "targets": [
+                "llm",
+                "prompt_overlay"
+            ],
+            "ui_bound": false,
+            "notify_on_complete": true,
+            "prompt_overlay_label": "Trigger RustyFiles HyperSearch",
+            "keywords": [
+                "trigger",
+                "hypersearch",
+                "rustyfiles",
+                "search"
+            ],
+            "function": {
+                "name": "trigger_rustyfiles_hypersearch",
+                "description": "Manually send the Ctrl+Alt+Shift+R shortcut to open RustyFiles HyperSearch immediately.",
+                "requires_ui_thread": false,
+                "parameters": {
+                    "type": "object",
+                    "properties": {},
+                    "required": []
+                }
+            }
+        },
+        {
+            "type": "function",
+            "targets": [
+                "llm",
+                "prompt_overlay"
+            ],
+            "ui_bound": false,
+            "notify_on_complete": true,
+            "prompt_overlay_label": "Restart Win+Space HyperSearch Hook",
+            "keywords": [
+                "restart",
+                "reload",
+                "hook",
+                "win+space",
+                "hypersearch"
+            ],
+            "function": {
+                "name": "restart_rustyfiles_hypersearch_hook",
+                "description": "Restart the Win+Space low-level keyboard hook if Windows dropped or timed out the hook.",
+                "requires_ui_thread": false,
+                "parameters": {
+                    "type": "object",
+                    "properties": {},
+                    "required": []
+                }
+            }
+        }
+    ]
+}
