@@ -1,0 +1,35 @@
+<svg xmlns="http://w3.org" viewBox="0 0 800 220" width="800" height="220">
+  <defs>
+    <linearGradient id="bannerBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#090D16"/>
+      <stop offset="55%" stop-color="#131C2E"/>
+      <stop offset="100%" stop-color="#1E1B4B"/>
+    </linearGradient>
+    <linearGradient id="glassPane" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#818CF8" stop-opacity="0.06"/>
+    </linearGradient>
+    <linearGradient id="glowLine" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#F97316" stop-opacity="0.85"/>
+      <stop offset="50%" stop-color="#38BDF8" stop-opacity="0.95"/>
+      <stop offset="100%" stop-color="#818CF8" stop-opacity="0.25"/>
+    </linearGradient>
+  </defs>
+  <rect width="800" height="220" rx="16" fill="url(#bannerBg)"/>
+  <line x1="0" y1="218" x2="800" y2="218" stroke="url(#glowLine)" stroke-width="4"/>
+  <g transform="translate(52, 46)">
+    <rect x="0" y="0" width="140" height="96" rx="11" fill="#0F172A" stroke="#38BDF8" stroke-width="2.5"/>
+    <rect x="13" y="13" width="78" height="52" rx="6" fill="url(#glassPane)" stroke="#7DD3FC" stroke-width="1.6" stroke-dasharray="5 3"/>
+    <path d="M 102 85 L 129 85 L 129 58" fill="none" stroke="#F97316" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="122" cy="78" r="6" fill="#38BDF8"/>
+    <path d="M 50 112 L 90 112 M 70 96 L 70 112" stroke="#475569" stroke-width="4" stroke-linecap="round"/>
+  </g>
+  <text x="228" y="94" font-family="Segoe UI, system-ui, sans-serif" font-size="34" font-weight="700" fill="#F8FAFC">Corner Peek Desktop</text>
+  <text x="228" y="130" font-family="Segoe UI, system-ui, sans-serif" font-size="16" fill="#94A3B8">Windows DWM Aero Peek Hot-Corner for rustyfiles</text>
+  <rect x="228" y="152" width="154" height="28" rx="6" fill="#1E293B" stroke="#334155" stroke-width="1"/>
+  <text x="305" y="171" text-anchor="middle" font-family="Segoe UI, system-ui, sans-serif" font-size="12" font-weight="600" fill="#38BDF8">Windows DWM Native</text>
+  <rect x="394" y="152" width="162" height="28" rx="6" fill="#1E293B" stroke="#334155" stroke-width="1"/>
+  <text x="475" y="171" text-anchor="middle" font-family="Segoe UI, system-ui, sans-serif" font-size="12" font-weight="600" fill="#FB923C">rustyfiles.exe Exclusive</text>
+  <rect x="568" y="152" width="168" height="28" rx="6" fill="#1E293B" stroke="#334155" stroke-width="1"/>
+  <text x="652" y="171" text-anchor="middle" font-family="Segoe UI, system-ui, sans-serif" font-size="12" font-weight="600" fill="#818CF8">Multi-Screen &amp; Key-Idle</text>
+</svg>

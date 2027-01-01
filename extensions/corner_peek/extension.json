@@ -1,0 +1,75 @@
+{
+    "id": "corner_peek",
+    "name": "Corner Peek Desktop",
+    "version": "1.1.0",
+    "author": "Zigatronz",
+    "type": "utility",
+    "description": "Windows-only native DWM Aero Peek hot-corner across all displays that activates exclusively when rustyfiles.exe is running, with keyboard-idle detection and instant key-press interruption.",
+    "tools": [
+        {
+            "type": "function",
+            "targets": [
+                "llm",
+                "prompt_overlay"
+            ],
+            "ui_bound": false,
+            "notify_on_complete": true,
+            "prompt_overlay_label": "Toggle Corner Desktop Peek",
+            "keywords": [
+                "peek",
+                "desktop",
+                "corner",
+                "hover",
+                "aero peek",
+                "rustyfiles"
+            ],
+            "function": {
+                "name": "toggle_corner_peek",
+                "description": "Enable or disable the Windows-only bottom-right DWM Aero Peek hot-corner for rustyfiles across all monitors.",
+                "requires_ui_thread": false,
+                "parameters": {
+                    "type": "object",
+                    "properties": {},
+                    "required": []
+                }
+            }
+        },
+        {
+            "type": "function",
+            "targets": [
+                "llm"
+            ],
+            "ui_bound": false,
+            "notify_on_complete": true,
+            "keywords": [
+                "corner peek settings",
+                "peek delay",
+                "peek corner size",
+                "configure corner peek"
+            ],
+            "function": {
+                "name": "configure_corner_peek",
+                "description": "Configure hover dwell delay (ms), corner trigger size (px), or enabled state for Corner Peek Desktop on Windows.",
+                "requires_ui_thread": false,
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "enabled": {
+                            "type": "boolean",
+                            "description": "Whether corner hover-to-peek is active when rustyfiles.exe is running."
+                        },
+                        "dwell_ms": {
+                            "type": "integer",
+                            "description": "Milliseconds to hover in the corner before peeking (100 to 5000)."
+                        },
+                        "corner_size_px": {
+                            "type": "integer",
+                            "description": "Width and height in pixels of the bottom-right trigger zone (4 to 64)."
+                        }
+                    },
+                    "required": []
+                }
+            }
+        }
+    ]
+}
